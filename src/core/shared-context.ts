@@ -1,0 +1,67 @@
+import { RomInfo, ExtractedAsset, GameConfig } from "../types";
+
+export interface SharedContext {
+  romPath: string;
+  romInfo?: RomInfo;
+  extractedAssets: ExtractedAsset[];
+  currentGame: string;
+  gameConfig?: GameConfig;
+}
+
+export class SharedContextManager {
+  private context: SharedContext;
+
+  constructor() {
+    this.context = {
+      romPath: "",
+      extractedAssets: [],
+      currentGame: "",
+    };
+  }
+
+  setRomPath(path: string): void {
+    this.context.romPath = path;
+  }
+
+  setRomInfo(info: RomInfo): void {
+    this.context.romInfo = info;
+  }
+
+  addExtractedAsset(asset: ExtractedAsset): void {
+    this.context.extractedAssets.push(asset);
+  }
+
+  setCurrentGame(game: string): void {
+    this.context.currentGame = game;
+  }
+
+  setGameConfig(config: GameConfig): void {
+    this.context.gameConfig = config;
+  }
+
+  getContext(): SharedContext {
+    return { ...this.context };
+  }
+
+  getRomPath(): string {
+    return this.context.romPath;
+  }
+
+  getRomInfo(): RomInfo | undefined {
+    return this.context.romInfo;
+  }
+
+  getExtractedAssets(): ExtractedAsset[] {
+    return [...this.context.extractedAssets];
+  }
+
+  reset(): void {
+    this.context = {
+      romPath: "",
+      extractedAssets: [],
+      currentGame: "",
+    };
+  }
+}
+
+export const sharedContext = new SharedContextManager();

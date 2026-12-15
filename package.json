@@ -1,0 +1,48 @@
+{
+  "name": "ai-gen-reverser",
+  "version": "0.1.0",
+  "description": "AI agents system for reverse engineering Sega Genesis ROMs",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "node --loader ts-node/esm src/index.ts",
+    "start": "node dist/index.js",
+    "inspect": "node dist/index.js inspect",
+    "extract-graphics": "node dist/index.js extract-graphics",
+    "extract-sounds": "node dist/index.js extract-sounds",
+    "analyze-logic": "node dist/index.js analyze-logic",
+    "full-reverse": "node dist/index.js full-reverse",
+    "extract-palette": "node dist/index.js extract-palette",
+    "analyze-function": "node dist/index.js analyze-function"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "reverse-engineering",
+    "sega-genesis",
+    "rom",
+    "typescript",
+    "m68k"
+  ],
+  "author": "Sergey Sigida",
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.30.0",
+    "openai": "^4.70.0",
+    "zod": "^3.23.8",
+    "pngjs": "^7.0.0",
+    "midi-writer-js": "^3.1.0",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "^5.7.2",
+    "ts-node": "^10.9.2",
+    "tslib": "^2.8.1"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

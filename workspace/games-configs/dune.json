@@ -1,0 +1,15 @@
+{
+  "id": "dune",
+  "name": "Dune: The Battle for Arrakis",
+  "romFile": "dune.gen",
+  "soundDriver": "GEMS",
+  "knownCompression": ["kosinski", "nemesis"],
+  "knownAddresses": {
+    "titleScreenGraphics": "0x1A0000",
+    "titleScreenPalette": "0x1A0000",
+    "mainTheme": "0x1B0000",
+    "unitStructs": "0xFF0000",
+    "gameLoop": "0x4000"
+  },
+  "notes": "RTS game by Cryo Interactive / Virgin Games. Uses GEMS sound driver. Graphics compressed with Kosinski."
+}
