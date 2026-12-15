@@ -1,81 +1,82 @@
 import * as fs from "fs";
-import { Tool, ToolResult } from "../types";
+import * as path from "path";
+import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
+import { resolveInsideWorkspace } from "./path-guard.js";
+
+const MAX_EXTRACT = 4 * 1024 * 1024; // 4 MB за вызов
+const BASE64_LIMIT = 1024; // base64 в ответ только для маленьких кусков (токены LLM)
 
 export class AssetExtractorTool implements Tool {
   name = "extract_bytes";
   description =
-    "Извлекает сырые байты из ROM файла по указанному диапазону адресов. Может сохранить в файл или вернуть hex-представление.";
+    "Извлекает сырые байты из ROM (внутри workspace). Возвращает hex-превью 64 байта, base64 для кусков ≤1024 байт и/или сохраняет в файл внутри workspace.";
 
   parameters = {
     type: "object",
     properties: {
-      romPath: {
-        type: "string",
-        description: "Путь к ROM файлу",
-      },
-      startAddress: {
-        type: "number",
-        description: "Начальный адрес (в десятичном формате)",
-      },
-      length: {
-        type: "number",
-        description: "Количество байт для извлечения",
-      },
-      outputPath: {
-        type: "string",
-        description: "Путь для сохранения извлечённых байт (опционально)",
-      },
+      romPath: { type: "string", description: "Путь к ROM внутри workspace" },
+      startAddress: { type: "number", description: "Начальный адрес (десятичное число)" },
+      length: { type: "number", description: "Количество байт (1–4194304)" },
+      outputPath: { type: "string", description: "Куда сохранить (внутри workspace, опционально)" },
     },
     required: ["romPath", "startAddress", "length"],
   };
 
   async execute(args: Record<string, unknown>): Promise<ToolResult> {
     const romPath = args.romPath as string;
-    const startAddress = args.startAddress as number;
-    const length = args.length as number;
-    const outputPath = args.outputPath as string;
+    const startAddress = Number(args.startAddress);
+    const length = Number(args.length);
+    const outputPath = args.outputPath as string | undefined;
+    const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
+
+    const absRom = resolveInsideWorkspace(romPath);
+    if (!absRom) return fail(`ROM path must be inside workspace: ${romPath}`);
+    if (!Number.isInteger(startAddress) || startAddress < 0) return fail("startAddress must be a non-negative integer");
+    if (!Number.isInteger(length) || length < 1 || length > MAX_EXTRACT)
+      return fail(`length must be an integer in 1..${MAX_EXTRACT}`);
+
+    let absOut: string | null = null;
+    if (outputPath !== undefined) {
+      absOut = resolveInsideWorkspace(outputPath);
+      if (!absOut) return fail(`outputPath must be inside workspace: ${outputPath}`);
+    }
 
     try {
-      const buffer = fs.readFileSync(romPath);
-
-      if (startAddress < 0 || startAddress >= buffer.length) {
-        return {
-          toolCallId: "",
-          success: false,
-          error: `Start address 0x${startAddress.toString(16)} is out of bounds (ROM size: ${buffer.length} bytes)`,
-        };
+      const buffer = fs.readFileSync(absRom);
+      if (startAddress >= buffer.length) {
+        return fail(`Start address 0x${startAddress.toString(16)} out of bounds (ROM size: ${buffer.length} bytes)`);
       }
-
       const endAddress = Math.min(startAddress + length, buffer.length);
-      const extractedBytes = buffer.subarray(startAddress, endAddress);
+      const bytes = buffer.subarray(startAddress, endAddress);
+      const truncated = bytes.length < length;
 
-      let savedPath = null;
-      if (outputPath) {
-        fs.writeFileSync(outputPath, extractedBytes);
-        savedPath = outputPath;
-        messageBus.log("AssetExtractorTool", "info", `Saved ${extractedBytes.length} bytes to ${outputPath}`);
+      let savedPath: string | null = null;
+      if (absOut) {
+        fs.mkdirSync(path.dirname(absOut), { recursive: true });
+        fs.writeFileSync(absOut, bytes);
+        savedPath = absOut;
+        messageBus.log("AssetExtractorTool", "info", `Saved ${bytes.length} bytes to ${absOut}`);
       }
 
       return {
         toolCallId: "",
         success: true,
         data: {
-          startAddress: startAddress,
+          startAddress,
           startAddressHex: "0x" + startAddress.toString(16),
-          endAddress: endAddress,
+          endAddress,
           endAddressHex: "0x" + endAddress.toString(16),
-          length: extractedBytes.length,
-          hexPreview: extractedBytes.subarray(0, 64).toString("hex"),
-          savedPath: savedPath,
+          length: bytes.length,
+          requestedLength: length,
+          truncated,
+          hexPreview: bytes.subarray(0, 64).toString("hex"),
+          base64: bytes.length <= BASE64_LIMIT ? bytes.toString("base64") : undefined,
+          savedPath,
         },
       };
     } catch (error) {
-      return {
-        toolCallId: "",
-        success: false,
-        error: `Extraction failed: ${error}`,
-      };
+      return fail(`Extraction failed: ${error}`);
     }
   }
 }

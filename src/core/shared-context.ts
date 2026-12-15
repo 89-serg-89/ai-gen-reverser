@@ -1,4 +1,4 @@
-import { RomInfo, ExtractedAsset, GameConfig } from "../types";
+import { RomInfo, ExtractedAsset, GameConfig } from "../types/index.js";
 
 export interface SharedContext {
   romPath: string;

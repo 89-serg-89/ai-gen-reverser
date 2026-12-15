@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
-import { Tool, ToolResult } from "../types";
+import { getWorkspaceRoot, isInside } from "./path-guard.js";
+import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
 
 export class WorkspaceTool implements Tool {
@@ -31,8 +32,11 @@ export class WorkspaceTool implements Tool {
     const action = args.action as string;
     const filePath = args.path as string;
     const fileContent = args.content as string;
-    const basePath = process.env.WORKSPACE_PATH || "/app/workspace";
+    const basePath = getWorkspaceRoot();
     const fullPath = path.resolve(basePath, filePath);
+    if (!isInside(basePath, fullPath)) {
+      return { toolCallId: "", success: false, error: `Path escapes workspace: ${filePath}` };
+    }
 
     try {
       switch (action) {

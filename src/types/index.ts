@@ -47,6 +47,7 @@ export interface RomInfo {
   domesticName: string;
   overseasName: string;
   productType: string;
+  region: string;
   romStart: number;
   romEnd: number;
   ramStart: number;
@@ -54,6 +55,10 @@ export interface RomInfo {
   checksum: number;
   calculatedChecksum: number;
   isValid: boolean;
+  fileSize: number;
+  entryPoint: number; // reset PC из вектора 0x4
+  initialStackPointer: number; // SSP из 0x0
+  warnings: string[];
 }
 
 export interface ExtractedAsset {

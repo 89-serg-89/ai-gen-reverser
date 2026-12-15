@@ -1,79 +1,51 @@
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
-import { Tool, ToolResult } from "../types/";
+import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
 import { commandPolicy } from "./command-policy.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class CommandTool implements Tool {
   name = "execute_command";
   description =
-    "Безопасно выполняет CLI команду в изолированном окружении. Команда должна быть в белом списке (r2, git, cat, ls и т.д.)";
+    "Безопасно выполняет CLI-команду из белого списка (r2, git, cat, ls...). Без shell: аргументы передаются напрямую. r2 — только для файлов внутри workspace.";
 
   parameters = {
     type: "object",
     properties: {
-      command: {
-        type: "string",
-        description: 'Команда для выполнения (например, "r2", "git", "cat")',
-      },
-      args: {
-        type: "array",
-        items: { type: "string" },
-        description: "Аргументы команды",
-      },
-      cwd: {
-        type: "string",
-        description: "Рабочая директория (по умолчанию /app)",
-      },
+      command: { type: "string", description: 'Команда ("r2", "git", "cat"...)' },
+      args: { type: "array", items: { type: "string" }, description: "Аргументы команды" },
+      cwd: { type: "string", description: "Рабочая директория внутри /app (по умолчанию cwd процесса)" },
     },
     required: ["command", "args"],
   };
 
   async execute(args: Record<string, unknown>): Promise<ToolResult> {
     const command = args.command as string;
-    const commandArgs = args.args as string[];
-    const cwd = (args.cwd as string) || "/app";
+    const commandArgs = (args.args as string[]) ?? [];
+    const cwd = (args.cwd as string) || process.cwd();
 
-    if (!commandPolicy.isAllowed(command, commandArgs)) {
-      return {
-        toolCallId: "",
-        success: false,
-        error: `Command '${command}' is not allowed by security policy`,
-      };
+    if (!commandPolicy.isAllowed(command, commandArgs, cwd)) {
+      return { toolCallId: "", success: false, error: `Command '${command}' is not allowed by security policy` };
     }
 
-    const fullCommand = `${command} ${commandArgs.join(" ")}`;
-    messageBus.log("CommandTool", "debug", `Executing: ${fullCommand}`);
-
+    messageBus.log("CommandTool", "debug", `Executing: ${command} ${commandArgs.join(" ")}`);
     try {
-      const { stdout, stderr } = await execAsync(fullCommand, {
+      // execFile: без shell, ";" и "$()" в аргументах безвредны
+      const { stdout, stderr } = await execFileAsync(command, commandArgs, {
         cwd,
         timeout: 30000,
         maxBuffer: 10 * 1024 * 1024,
       });
-
-      return {
-        toolCallId: "",
-        success: true,
-        data: {
-          stdout: stdout.trim(),
-          stderr: stderr.trim(),
-          exitCode: 0,
-        },
-      };
+      return { toolCallId: "", success: true, data: { stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 } };
     } catch (error) {
-      const execError = error as any;
+      const e = error as any;
       return {
         toolCallId: "",
         success: false,
-        error: execError.message || "Command execution failed",
-        data: {
-          stdout: execError.stdout || "",
-          stderr: execError.stderr || "",
-          exitCode: execError.code,
-        },
+        error: e.message || "Command execution failed",
+        data: { stdout: e.stdout || "", stderr: e.stderr || "", exitCode: e.code ?? null },
       };
     }
   }

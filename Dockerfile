@@ -17,6 +17,7 @@ RUN npm ci --production=false
 
 # Исходный код
 COPY src/ ./src/
+COPY tests/ ./tests/
 COPY tsconfig.json ./
 
 # База знаний для RAG

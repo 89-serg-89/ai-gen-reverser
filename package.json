@@ -14,7 +14,10 @@
     "analyze-logic": "node dist/index.js analyze-logic",
     "full-reverse": "node dist/index.js full-reverse",
     "extract-palette": "node dist/index.js extract-palette",
-    "analyze-function": "node dist/index.js analyze-function"
+    "analyze-function": "node dist/index.js analyze-function",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tests/tsconfig.json"
   },
   "keywords": [
     "ai",
@@ -29,18 +32,19 @@
   "license": "MIT",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
-    "openai": "^4.70.0",
-    "zod": "^3.23.8",
-    "pngjs": "^7.0.0",
+    "dotenv": "^16.4.5",
     "midi-writer-js": "^3.1.0",
-    "dotenv": "^16.4.5"
+    "openai": "^4.70.0",
+    "pngjs": "^7.0.0",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pngjs": "^6.0.5",
-    "typescript": "^5.7.2",
     "ts-node": "^10.9.2",
-    "tslib": "^2.8.1"
+    "tslib": "^2.8.1",
+    "typescript": "^5.7.2",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22.0.0"
