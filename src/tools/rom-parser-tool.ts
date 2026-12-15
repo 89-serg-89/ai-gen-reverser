@@ -48,11 +48,11 @@ export class RomParserTool implements Tool {
     // Sega Genesis ROM Header format
     // https://segaretro.org/ROM_header
 
-    const consoleName = buffer.slice(0x100, 0x110).toString("ascii").replace(/\0/g, "").trim();
-    const copyright = buffer.slice(0x110, 0x120).toString("ascii").replace(/\0/g, "").trim();
-    const domesticName = buffer.slice(0x120, 0x150).toString("ascii").replace(/\0/g, "").trim();
-    const overseasName = buffer.slice(0x150, 0x180).toString("ascii").replace(/\0/g, "").trim();
-    const productType = buffer.slice(0x180, 0x18c).toString("ascii").replace(/\0/g, "").trim();
+    const consoleName = buffer.subarray(0x100, 0x110).toString("ascii").replace(/\0/g, "").trim();
+    const copyright = buffer.subarray(0x110, 0x120).toString("ascii").replace(/\0/g, "").trim();
+    const domesticName = buffer.subarray(0x120, 0x150).toString("ascii").replace(/\0/g, "").trim();
+    const overseasName = buffer.subarray(0x150, 0x180).toString("ascii").replace(/\0/g, "").trim();
+    const productType = buffer.subarray(0x180, 0x18c).toString("ascii").replace(/\0/g, "").trim();
 
     // Контрольная сумма (big-endian на 0x18E)
     const checksum = buffer.readUInt16BE(0x18e);

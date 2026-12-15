@@ -48,7 +48,7 @@ export class AssetExtractorTool implements Tool {
       }
 
       const endAddress = Math.min(startAddress + length, buffer.length);
-      const extractedBytes = buffer.slice(startAddress, endAddress);
+      const extractedBytes = buffer.subarray(startAddress, endAddress);
 
       let savedPath = null;
       if (outputPath) {
@@ -66,7 +66,7 @@ export class AssetExtractorTool implements Tool {
           endAddress: endAddress,
           endAddressHex: "0x" + endAddress.toString(16),
           length: extractedBytes.length,
-          hexPreview: extractedBytes.slice(0, 64).toString("hex"),
+          hexPreview: extractedBytes.subarray(0, 64).toString("hex"),
           savedPath: savedPath,
         },
       };
