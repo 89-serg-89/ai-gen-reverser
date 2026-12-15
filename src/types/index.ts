@@ -35,9 +35,8 @@ export interface Agent {
 }
 
 export interface LLMConfig {
-  provider: "openai" | "anthropic" | "ollama";
+  provider: "openai";
   apiKey?: string;
-  baseUrl?: string;
   model: string;
 }
 
@@ -70,5 +69,5 @@ export interface GameConfig {
   romFile: string;
   soundDriver: "GEMS" | "SMPS" | "custom";
   knownCompression: string[];
-  knownAddresses?: Record<string, number>;
+  knownAddresses?: Record<string, string>;
 }

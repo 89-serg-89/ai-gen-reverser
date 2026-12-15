@@ -9,18 +9,17 @@ export class WhitelistCommandPolicy implements CommandPolicy {
   private allowedPatterns: RegExp[];
 
   constructor() {
-    // Белый список команд для реверс-инжиниринга
     this.allowedCommands = new Set([
       "r2",
-      "radare2", // Radare2 дизассемблер
-      "git", // Git для коммитов
+      "radare2",
+      "git",
       "cat",
-      "ls", // Чтение файлов
-      "file", // Определение типа файла
+      "ls",
+      "file",
       "hexdump",
-      "xxd", // Hex-дамп
+      "xxd",
       "md5sum",
-      "sha256sum", // Контрольные суммы
+      "sha256sum",
       "wc",
       "head",
       "tail",
@@ -34,7 +33,6 @@ export class WhitelistCommandPolicy implements CommandPolicy {
       "node",
     ]);
 
-    // Разрешённые пути
     this.allowedPatterns = [
       /^\/app\/workspace\//,
       /^\/app\/knowledge\//,

@@ -2,10 +2,9 @@
 import { config } from "dotenv";
 import { messageBus } from "./core/message-bus.js";
 import { sharedContext } from "./core/shared-context.js";
-import { LLMProvider } from "./core/llm-provider.js";
+import { createLLMProvider } from "./core/llm-provider.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 
-// Загружаем .env
 config();
 
 const command = process.argv[2];
@@ -26,7 +25,6 @@ Usage:
 
 Examples:
   node dist/index.js inspect ./workspace/roms/dune.gen
-  node dist/index.js extract-palette ./workspace/roms/dune.gen 0x1A0000 32
   node dist/index.js full-reverse ./workspace/roms/dune.gen
 `);
 }
@@ -47,12 +45,10 @@ async function main(): Promise<void> {
 
   sharedContext.setRomPath(romPath);
 
-  // Создаём LLM провайдер
-  const llm = LLMProvider.create({
-    provider: (process.env.LLM_PROVIDER || "openai") as any,
-    apiKey: process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY,
-    baseUrl: process.env.OLLAMA_BASE_URL,
-    model: process.env.LLM_MODEL || "gpt-4o",
+  const llm = createLLMProvider({
+    provider: "openai",
+    apiKey: process.env.OPENAI_API_KEY,
+    model: process.env.OPENAI_MODEL || "gpt-4o",
   });
 
   switch (command) {
@@ -63,35 +59,22 @@ async function main(): Promise<void> {
       console.log(result);
       break;
     }
-
-    case "extract-graphics": {
+    case "extract-graphics":
       messageBus.log("Main", "info", "Running graphics extraction...");
-      // TODO: запустить AssetHunterAgent
       console.log("Graphics extraction - coming soon");
       break;
-    }
-
-    case "extract-sounds": {
+    case "extract-sounds":
       messageBus.log("Main", "info", "Running sound extraction...");
-      // TODO: запустить AssetHunterAgent для звуков
       console.log("Sound extraction - coming soon");
       break;
-    }
-
-    case "analyze-logic": {
+    case "analyze-logic":
       messageBus.log("Main", "info", "Running logic analysis...");
-      // TODO: запустить LogicAnalyzerAgent
       console.log("Logic analysis - coming soon");
       break;
-    }
-
-    case "full-reverse": {
+    case "full-reverse":
       messageBus.log("Main", "info", "Running full reverse engineering pipeline...");
-      // TODO: запустить ReverserTeamLead
       console.log("Full pipeline - coming soon");
       break;
-    }
-
     default:
       console.error(`Unknown command: ${command}`);
       printUsage();

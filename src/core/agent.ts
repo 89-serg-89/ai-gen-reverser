@@ -1,61 +1,98 @@
-import type { ZodTypeAny } from "zod";
-import { LLMProvider } from "./llm-provider.js";
-import { SharedContext } from "./shared-context.js";
-import { MessageBus } from "./message-bus.js";
-import type { Message, AgentResult } from "../types";
+import { Agent, Message, Tool, ToolCall, ToolResult } from "../types/index.js";
+import { OpenAIProvider, LLMResponse } from "./llm-provider.js";
+import { messageBus } from "./message-bus.js";
 
-export abstract class BaseAgent {
-  protected llm: LLMProvider;
-  protected name: string;
-  protected systemPrompt: string;
-  protected context?: SharedContext;
-  protected messageBus?: MessageBus;
+export class BaseAgent implements Agent {
+  name: string;
+  systemPrompt: string;
+  tools: Tool[];
+  private llm: OpenAIProvider;
+  private messages: Message[] = [];
 
-  constructor(name: string, llm: LLMProvider, systemPrompt: string, context?: SharedContext, messageBus?: MessageBus) {
+  constructor(name: string, systemPrompt: string, tools: Tool[], llm: OpenAIProvider) {
     this.name = name;
-    this.llm = llm;
     this.systemPrompt = systemPrompt;
-    this.context = context;
-    this.messageBus = messageBus;
+    this.tools = tools;
+    this.llm = llm;
   }
 
-  abstract execute(input: any): Promise<AgentResult>;
+  async run(task: string): Promise<string> {
+    messageBus.log(this.name, "info", `Starting task: ${task}`);
 
-  protected async callLLM(userMessage: string): Promise<string> {
-    console.log(`[${this.name}] Запрос к LLM...`);
-    return this.llm.chat([
+    this.messages = [
       { role: "system", content: this.systemPrompt },
-      { role: "user", content: userMessage },
-    ]);
+      { role: "user", content: task },
+    ];
+
+    let iterations = 0;
+    const maxIterations = 20;
+
+    while (iterations < maxIterations) {
+      iterations++;
+
+      const response: LLMResponse = await this.llm.chat(this.messages, this.tools);
+
+      if (response.content) {
+        this.messages.push({
+          role: "assistant",
+          content: response.content,
+          toolCalls: response.toolCalls,
+        });
+      }
+
+      if (!response.toolCalls || response.toolCalls.length === 0) {
+        messageBus.log(this.name, "info", `Task completed after ${iterations} iterations`);
+        return response.content;
+      }
+
+      for (const toolCall of response.toolCalls) {
+        const result = await this.executeTool(toolCall);
+
+        this.messages.push({
+          role: "tool",
+          content: result.success ? JSON.stringify(result.data) : `Error: ${result.error}`,
+          toolCallId: toolCall.id,
+        });
+      }
+    }
+
+    throw new Error(`Agent ${this.name} exceeded max iterations (${maxIterations})`);
   }
 
-  protected async callLLMJson(userMessage: string, schema: ZodTypeAny, name: string): Promise<string> {
-    console.log(`[${this.name}] Запрос к LLM (json)...`);
-    return this.llm.chatJSON(
-      [
-        { role: "system", content: this.systemPrompt },
-        { role: "user", content: userMessage },
-      ],
-      { schema, name },
-    );
-  }
+  private async executeTool(toolCall: ToolCall): Promise<ToolResult> {
+    const tool = this.tools.find((t) => t.name === toolCall.name);
 
-  /**
-   * Отправить сообщение другому агенту
-   */
-  protected sendMessage(to: string, type: "request" | "response" | "feedback", payload: any): void {
-    if (this.messageBus) {
-      this.messageBus.send(this.name, to, type, payload);
+    if (!tool) {
+      messageBus.log(this.name, "warn", `Tool not found: ${toolCall.name}`);
+      return {
+        toolCallId: toolCall.id,
+        success: false,
+        error: `Tool '${toolCall.name}' not found`,
+      };
+    }
+
+    messageBus.log(this.name, "debug", `Executing tool: ${toolCall.name}`, toolCall.arguments);
+
+    try {
+      const result = await tool.execute(toolCall.arguments);
+      messageBus.log(this.name, "debug", `Tool ${toolCall.name} completed`, result);
+      return result;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      messageBus.log(this.name, "error", `Tool ${toolCall.name} failed: ${errorMessage}`);
+      return {
+        toolCallId: toolCall.id,
+        success: false,
+        error: errorMessage,
+      };
     }
   }
 
-  /**
-   * Получить сообщения от другого агента
-   */
-  protected getMessagesFrom(from: string, type?: "request" | "response" | "feedback") {
-    if (this.messageBus) {
-      return this.messageBus.getMessagesFor(this.name, type).filter((m) => m.from === from);
-    }
-    return [];
+  getMessages(): Message[] {
+    return [...this.messages];
+  }
+
+  clearHistory(): void {
+    this.messages = [];
   }
 }
