@@ -32,10 +32,7 @@ yarn-error.log*
 *.bak
 
 # ROM files (большие бинарники не коммитим)
-workspace/roms/*.gen
-workspace/roms/*.bin
-workspace/roms/*.md
+workspace/roms/
 
 # Извлечённые данные (большие)
-workspace/extracted/**/*.png
-workspace/extracted/**/*.mid
+workspace/extracted/
