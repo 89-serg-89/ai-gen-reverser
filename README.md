@@ -17,6 +17,7 @@
 
 Мы строим **конвейер извлечения знаний**:
 
+```raw
 ┌─────────────┐ ┌────────────────────────┐ ┌──────────────────────┐
 │ .gen ROM │ ───▶ │ AI-агенты (оркестр) │ ───▶ │ Извлечённые данные │
 │ (бинарник) │ │ │ │ │
@@ -32,6 +33,7 @@
 │ Браузерный ремейк │
 │ (Canvas/Phaser/React) │
 └─────────────────────────┘
+```
 
 ### Почему именно так?
 
@@ -192,6 +194,7 @@ docker-compose run --rm ai-reverser full-reverse ./workspace/roms/dune.gen
 
 Все извлечённые данные попадают в workspace/extracted/<game>/
 
+```raw
 workspace/extracted/dune/
 ├── header.md # Отчёт инспектора
 ├── graphics/
@@ -203,6 +206,7 @@ workspace/extracted/dune/
 └── logic/
 ├── unit_movement.ts # Логика движения юнитов
 └── combat.ts # Боевая система
+```
 
 ### 📚 База знаний
 
