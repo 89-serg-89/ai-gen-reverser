@@ -276,3 +276,18 @@ EOF
 # Запускаем пайплайн для Sonic — тот же код, другой конфиг
 docker-compose run --rm ai-reverser full-reverse ./workspace/roms/sonic.gen
 ```
+
+## 🧑‍💻 Разработка
+
+Зависимости и версии — в `package.json` (источник правды). Node.js ≥ 22 (Docker: 24).
+
+npm install
+npm test # vitest: фикстура всегда; r2/dune-сьюты — при наличии
+npm run typecheck # tsc по src + tests
+npm run build
+
+# интеграционные тесты с radare2 и реальным ROM — в контейнере:
+
+docker-compose run --rm --entrypoint npm ai-reverser test
+
+Конвенции и команды для AI-агентов — в [AGENTS.md](AGENTS.md).
