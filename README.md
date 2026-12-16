@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -84,12 +84,13 @@
 - `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
 - Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
-### 🎵 Извлечение звуков (planned, Этап 4)
+### 🎵 Извлечение звуков (частично, Этап 4.1)
 
-- Детекция звукового драйвера (GEMS, SMPS, custom)
-- Парсинг нотных данных Z80
-- Конвертация в стандартный MIDI
-- Извлечение патчей инструментов YM2612
+- Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано)
+- Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), подсказка из `sounds.z80Driver`/`soundDriver` конфига игры
+- Парсинг нотных данных Z80 — planned (следующие шаги Этапа 4)
+- Конвертация в стандартный MIDI (`MidiConverterTool`) — planned
+- Извлечение патчей инструментов YM2612 — planned
 
 ### 🧠 Анализ игровой логики (planned, Этап 5)
 
@@ -131,7 +132,7 @@
 | `CommandTool`             | реализован       | Безопасный запуск CLI                                            |
 | `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS)               |
 | `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
-| `SoundDriverDetectorTool` | planned (Этап 4) | Определение звукового драйвера                                   |
+| `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
 | `MidiConverterTool`       | planned (Этап 4) | Конвертация в MIDI                                               |
 
 ### Ядро (переиспользовано из `ai-start`)
@@ -149,7 +150,7 @@
 - **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
 - **Графика (Этап 3):** `pngjs` (рендер PNG)
-- **Звук (planned, Этап 4):** `midi-writer-js` (генерация MIDI)
+- **Звук (Этап 4):** детекция драйвера реализована (4.1); `midi-writer-js` (генерация MIDI) — planned
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
@@ -192,8 +193,10 @@ docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune 
 # Точечное извлечение одной палитры по сырому смещению в ROM (0x0A6D98 — палитра 0 Dune)
 docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 
-# Заглушки следующих этапов (печатают "coming soon"):
+# Детекция звукового драйвера (Этап 4.1; для Dune — GEMS Z80-образ 0x2952, 6282 байт)
 docker-compose run --rm ai-reverser extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Заглушки следующих этапов (печатают "coming soon"):
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
@@ -205,11 +208,13 @@ docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - T
 ```raw
 workspace/extracted/dune/
 ├── header.md # Отчёт инспектора
-└── graphics/
-  ├── title_screen.png # Заглавный экран
-  └── palette.json # Палитра
+├── graphics/
+│   ├── title_screen.png # Заглавный экран
+│   └── palette.json # Палитра
+└── sounds/
+    └── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
 
-# planned (следующие этапы): sounds/ (MIDI), logic/ (TypeScript-функции)
+# planned (следующие этапы): sounds/main_theme.mid (MIDI), logic/ (TypeScript-функции)
 ```
 
 ### 📚 База знаний
@@ -220,7 +225,7 @@ workspace/extracted/dune/
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
-- `sound-drivers.md` — форматы GEMS, SMPS, Z80 (planned)
+- `sound-drivers.md` — форматы GEMS, SMPS, Z80 и детекция драйвера (реализовано, Этап 4.1)
 
 ### 🎮 Примеры использования
 
@@ -250,6 +255,14 @@ node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for 
 `node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]` — при указании `address` используется точечный режим; без него — `graphics.titleScreen.paletteSegments` из `workspace/games-configs/<game>.json` (поддерживаются `paletteCount` или `colorCount` в сегменте, но не оба одновременно).
 
 Результат: `workspace/extracted/dune/graphics/title_screen.png` (320×224) и `workspace/extracted/dune/graphics/palette.json`.
+
+#### Реализовано (Этап 4.1): `extract-sounds`
+
+```bash
+node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+Результат: `workspace/extracted/dune/sounds/driver.json` — определение драйвера (`GEMS`), смещение и размер Z80-образа в ROM, точка входа/SP, доказательства и список кандидатов. Для Dune: `0x002952`, 6282 байт, entry `0x08C3`, SP `0x1B20`, уверенность `high` (подтверждено конфигом и структурой ROM). Без `sounds.z80Driver` в конфиге инструмент ищет драйвер авто-детекцией. Конвертация нот в MIDI — planned (следующие шаги Этапа 4).
 
 #### Planned (Этап 5): `analyze-function`
 

@@ -112,13 +112,28 @@ export interface GameGraphicsConfig {
   titleScreen?: TitleScreenConfig;
 }
 
+export type SoundDriverKind = "GEMS" | "SMPS" | "custom";
+
+export interface SoundDriverImageConfig {
+  /** Смещение Z80-образа драйвера в ROM (не путать с Z80 RAM 0xA00000). */
+  address: string | number;
+  /** Размер образа в байтах (<= 0x2000, размер Z80 RAM). */
+  size?: number;
+}
+
+export interface GameSoundConfig {
+  /** Z80-драйвер, который 68k-код копирует в Z80 RAM (0xA00000-0xA01FFF). */
+  z80Driver?: SoundDriverImageConfig;
+}
+
 export interface GameConfig {
   id: string;
   name: string;
   romFile: string;
-  soundDriver: "GEMS" | "SMPS" | "custom";
+  soundDriver: SoundDriverKind;
   knownCompression: string[];
   knownAddresses?: Record<string, string>;
   graphics?: GameGraphicsConfig;
+  sounds?: GameSoundConfig;
   notes?: string;
 }

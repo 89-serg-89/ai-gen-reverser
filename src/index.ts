@@ -6,6 +6,7 @@ import { sharedContext } from "./core/shared-context.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
+import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 
@@ -33,7 +34,8 @@ Usage:
   node dist/index.js extract-graphics <rom-path>
   node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
     (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
-  node dist/index.js extract-sounds <rom-path>        (planned)
+  node dist/index.js extract-sounds <rom-path>
+    (Этап 4.1: детекция Z80-драйвера GEMS/SMPS/custom; MIDI — planned)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
   node dist/index.js analyze-function                 (not implemented)
@@ -43,6 +45,7 @@ Examples:
   node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
+  node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 `);
 }
 
@@ -139,10 +142,58 @@ async function main(): Promise<void> {
       console.log(`Palette: workspace/${result.palettePath}`);
       break;
     }
-    case "extract-sounds":
-      messageBus.log("Main", "info", "Running sound extraction...");
-      console.log("Sound extraction - coming soon");
+    case "extract-sounds": {
+      messageBus.log("Main", "info", "Running sound driver detection...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      const outputPath = `extracted/${game}/sounds/driver.json`;
+      const driverConfig = context.gameConfig?.sounds?.z80Driver;
+      const args: Record<string, unknown> = {
+        romPath,
+        outputPath,
+        driverHint: context.gameConfig?.soundDriver,
+      };
+      if (driverConfig?.address !== undefined) args.address = driverConfig.address;
+      if (driverConfig?.size !== undefined) args.size = driverConfig.size;
+
+      const result = await new SoundDriverDetectorTool().execute(args);
+      if (!result.success) {
+        console.error(`Sound driver detection failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        driver: string;
+        confidence: string;
+        romAddress?: string | null;
+        size?: number | null;
+        entryOffset?: number | null;
+        stackPointer?: number | null;
+        savedPath?: string | null;
+      };
+      if (data.driver === "unknown") {
+        console.error(
+          "Error: sound driver not detected. Add sounds.z80Driver { address, size } to workspace/games-configs/<game>.json " +
+            "or check Z80 driver image in ROM.",
+        );
+        process.exit(1);
+      }
+      console.log(`Sound driver: ${data.driver} (${data.confidence} confidence)`);
+      if (data.romAddress) {
+        const entry =
+          typeof data.entryOffset === "number"
+            ? `, entry 0x${data.entryOffset.toString(16).toUpperCase().padStart(4, "0")}`
+            : "";
+        const sp =
+          typeof data.stackPointer === "number"
+            ? `, SP 0x${data.stackPointer.toString(16).toUpperCase().padStart(4, "0")}`
+            : "";
+        console.log(`Driver image: ${data.romAddress} (${data.size} bytes${entry}${sp})`);
+      }
+      const savedPath = data.savedPath ?? outputPath;
+      console.log(`Driver report: workspace/${formatWorkspacePath(savedPath)}`);
       break;
+    }
     case "analyze-logic":
       messageBus.log("Main", "info", "Running logic analysis...");
       console.log("Logic analysis - coming soon");

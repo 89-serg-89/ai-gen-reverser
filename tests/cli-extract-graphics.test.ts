@@ -34,6 +34,11 @@ beforeEach(() => {
   rom.writeUInt16BE(0x0001, 0x5006);
   rom.writeUInt16BE(0x0000, 0x6000);
   rom.writeUInt16BE(0x000e, 0x6002);
+  // Синтетический GEMS Z80-драйвер 0x7000..0x7100 и 68k-копировщик в 0x1200.
+  Buffer.from([0xf3, 0xed, 0x56, 0x31, 0x20, 0x1b, 0xc3, 0xc3, 0x08]).copy(rom, 0x7000);
+  Buffer.from([0x21, 0x00, 0x40, 0x32, 0x00, 0x40, 0x21, 0x11, 0x7f]).copy(rom, 0x7020);
+  Buffer.from([0x41, 0xf9, 0x00, 0x00, 0x70, 0x00, 0x43, 0xf9, 0x00, 0x00, 0x71, 0x00]).copy(rom, 0x1200);
+  Buffer.from([0x43, 0xf9, 0x00, 0xa0, 0x00, 0x00]).copy(rom, 0x120c);
   fs.writeFileSync(ws.romPath, rom);
 
   const configDir = path.join(ws.root, "games-configs");
@@ -44,8 +49,11 @@ beforeEach(() => {
       id: "test-game",
       name: "Test Game",
       romFile: "test.gen",
-      soundDriver: "custom",
+      soundDriver: "GEMS",
       knownCompression: [],
+      sounds: {
+        z80Driver: { address: "0x7000", size: 256 },
+      },
       graphics: {
         titleScreen: {
           tiles: { address: "0x4000", format: "none", count: 2 },
@@ -141,6 +149,47 @@ describe("CLI smoke: extract-graphics / extract-palette", () => {
     );
     expect(badOutput.status).toBe(1);
     expect(fs.existsSync(path.join(ws.root, "roms", "palette.json"))).toBe(false);
+  });
+
+  it("extract-sounds детектирует GEMS из game config и сохраняет driver.json", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-sounds", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Sound driver: GEMS");
+    expect(run.stdout).toContain("Driver image: 0x007000 (256 bytes");
+    expect(run.stdout).toContain("workspace/extracted/test-game/sounds/driver.json");
+    const reportPath = path.join(ws.root, "extracted", "test-game", "sounds", "driver.json");
+    expect(fs.existsSync(reportPath)).toBe(true);
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf-8"));
+    expect(report.driver).toBe("GEMS");
+    expect(report.image.romAddress).toBe("0x007000");
+    expect(report.image.stackPointer).toBe("0x1B20");
+  });
+
+  it("extract-sounds без конфига находит драйвер авто-детекцией и падает, если драйвера нет", () => {
+    fs.rmSync(path.join(ws.root, "games-configs", "test-game.json"));
+    const auto = spawnSync(process.execPath, [distEntry, "extract-sounds", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(auto.status).toBe(0);
+    expect(auto.stdout).toContain("Sound driver: GEMS");
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-rom-domestic", "sounds", "driver.json"))).toBe(true);
+
+    const rom = fs.readFileSync(ws.romPath);
+    rom.fill(0, 0x7000, 0x7100);
+    fs.writeFileSync(ws.romPath, rom);
+    const missing = spawnSync(process.execPath, [distEntry, "extract-sounds", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/sound driver not detected/i);
   });
 
   it("extract-graphics без конфига и без LLM завершается кодом 1 с понятным сообщением", () => {

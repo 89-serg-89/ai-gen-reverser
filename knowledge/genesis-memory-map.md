@@ -51,9 +51,13 @@ MOVE.W #$1234, $C00000 ; Write data
 
 ### Sound Drivers
 
-- **GEMS**: Used by many EA games
-- **SMPS**: Sega's standard driver (Sonic games)
+- **GEMS**: Used by many EA games (typically Z80 stack in `0x1B00-0x1BFF`)
+- **SMPS**: Sega's standard driver (Sonic games; typically Z80 stack in `0x1F00-0x1FFF`)
 - **Custom**: Game-specific implementations
+
+In a static ROM the Z80 driver is a Z80 code image in 68k ROM space, copied to
+Z80 RAM at runtime; see `knowledge/sound-drivers.md` for detection details,
+signatures, and the `sounds.z80Driver` game-config section.
 
 ## Input (Controllers)
 

@@ -14,7 +14,8 @@
   - `extract-graphics <rom>` — заглавный экран: `graphics.titleScreen` из конфига игры (или LLM-fallback) → `palette.json` + `title_screen.png`
   - `extract-palette <rom>` — палитра из `graphics.titleScreen.paletteSegments` конфига игры (все линии)
   - `extract-palette <rom> <address> [colorCount] [outputPath]` — точечное извлечение сырой CRAM-палитры по смещению в ROM (по умолчанию 16 цветов); `outputPath` — только внутри `workspace/extracted/`
-  - `extract-sounds`, `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
+  - `extract-sounds <rom>` — Этап 4.1: детекция Z80-звукового драйвера (GEMS/SMPS/custom) по `sounds.z80Driver` конфига или авто-поиском → `extracted/<game>/sounds/driver.json`; MIDI — planned
+  - `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
 ## Конвенции (нарушать нельзя)
@@ -35,16 +36,16 @@
 
 ## Карта кода
 
-- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis)
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов)
 - `src/core/gfx.ts` — переиспользуемые примитивы графики:
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
-- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
+- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
-- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis; `workspace` — `roms/extracted/games-configs`
+- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4); `workspace` — `roms/extracted/games-configs`
 
 ## Графика (Этап 3): на что опираться
 
@@ -66,3 +67,11 @@
 - Dune LZSS и chunk-list (`dune-lzss`, `dune-lzss-list`) — специфичны для Dune; Kosinski/Nemesis/Enigma и спрайты/анимации/уровни — planned (Этап 6).
 - Для другой игры с несжатыми данными достаточно описать `graphics.titleScreen` с `format: "none"` и нужными адресами; для сжатых форматов кроме Dune нужен новый декодер.
 - Результаты пишутся только в `workspace/extracted/`; ROM и извлечённые ассеты не коммитить.
+
+## Звук (Этап 4.1): на что опираться
+
+- В статическом ROM нет Z80 RAM: драйвер — это Z80-образ в ROM, который 68k копирует в `0xA00000–0xA01FFF`. Адрес/размер в конфиге игры — `sounds.z80Driver: { address, size? }`, подсказка семейства — `soundDriver` (`GEMS`/`SMPS`/`custom`). Для Dune: `address: "0x002952"`, `size: 6282`, entry `0x08C3`, SP `0x1B20`.
+- `src/core/sound.ts` — `detectSoundDriver`, `analyzeZ80Entry`, `analyzeZ80HardwareAccess`, `inferDriverSizeFromRom`, `findZ80EntrySignatures`, `findCopyReferencedDrivers`; детекция эвристическая (заголовок `DI; IM 1; LD SP; JP`, ASCII-теги GEMS/SMPS, SP 0x1Bxx для GEMS / 0x1Fxx для SMPS, ссылки на YM2612/PSG), подсказка конфига не скрывает конфликт (confidence `low`).
+- `SoundDriverDetectorTool` (`detect_sound_driver`): `{ romPath, address?, size?, driverHint?, outputPath? }` → `{ driver, confidence, romAddress, size, entryOffset, stackPointer, evidence, candidateCount, savedPath }`; `outputPath` только внутри `workspace/extracted/`.
+- CLI `extract-sounds <rom>`: `RomInspectorAgent` → детекция по `sounds.z80Driver`/`soundDriver` (или авто-поиск) → `extracted/<game>/sounds/driver.json`; при `driver: "unknown"` завершается с кодом 1.
+- Границы Этапа 4.1: только детекция драйвера и отчёт; парсинг нотных данных и `MidiConverterTool` — следующие шаги Этапа 4. Документация — `knowledge/sound-drivers.md`.
