@@ -55,7 +55,7 @@
 - `AssetHunterAgent`: получает точку входа от Inspector, дизассемблирует первые 500 инструкций, ищет ссылки на VDP и адреса графики
 - LLM анализирует паттерны и находит заглавный экран
 - Пайплайн: `InspectorAgent` → `AssetHunterAgent` → `TileDecoderTool` → `title_screen.png` + `palette.json`
-- Автокоммит через `GitTool` после успеха
+- Результаты сохраняются локально в `workspace/extracted/` и не коммитятся в git (лицензированные производные ассеты)
 
 **Результат: В `workspace/extracted/dune/graphics/` лежит `title_screen.png` — реальная картинка заглавного экрана Dune**
 

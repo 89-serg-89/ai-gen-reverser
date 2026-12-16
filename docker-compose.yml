@@ -5,8 +5,6 @@ services:
       dockerfile: Dockerfile
     volumes:
       - ./workspace:/app/workspace
-      # Для `inspect ... --commit` из контейнера смонтируйте .git репозитория:
-      # - ./.git:/app/.git
     env_file:
       - .env
     working_dir: /app

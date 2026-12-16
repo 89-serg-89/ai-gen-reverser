@@ -100,7 +100,7 @@
 ### 📦 Инфраструктура
 
 - Полная изоляция в Docker (не засоряет хост)
-- Git-история извлечённых данных (коммиты только `workspace/extracted`)
+- Извлечённые данные (производные от лицензированного ROM) хранятся локально в `workspace/extracted/` и не коммитятся в git
 - Белый список команд для безопасности
 - Масштабируемость на любые GEN игры через конфиги
 - RAG-база знаний по архитектуре Genesis (planned, Этап 6)
@@ -126,7 +126,7 @@
 | `DisassemblerTool`        | реализован        | Обёртка над `radare2`           |
 | `AssetExtractorTool`      | реализован        | Выгрузка сырых байтов           |
 | `WorkspaceTool`           | реализован        | Файлы: чтение `extracted`/`roms`, запись только в `extracted` |
-| `GitTool`                 | реализован        | Коммиты только файлов в `workspace/extracted` |
+| `GitTool`                 | реализован        | Read-only git (`status`/`log`/`diff`); `extracted` не коммитится |
 | `CommandTool`             | реализован        | Безопасный запуск CLI           |
 | `TileDecoderTool`         | planned (Этап 3)  | Декодирование тайлов в PNG      |
 | `PaletteExtractorTool`    | planned (Этап 3)  | Извлечение палитры              |
@@ -151,7 +151,7 @@
 - **Звук (planned, Этап 4):** `midi-writer-js` (генерация MIDI)
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
-- **История:** Git (автокоммиты агентов)
+- **История:** Git (только код и конфиги; извлечённые данные не версионируются)
 
 ---
 
@@ -179,9 +179,6 @@ cp /path/to/Dune.gen "workspace/roms/dune/Dune - The Battle for Arrakis (USA).ge
 # Инспекция ROM (создаёт workspace/extracted/dune/header.md; LLM не требуется)
 docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# Опционально: git commit отчёта. В контейнере нужен смонтированный .git
-# (см. закомментированный volume в docker-compose.yml), иначе запускайте на хосте.
-docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --commit
 
 # Заглушки следующих этапов (печатают "coming soon"):
 docker-compose run --rm ai-reverser extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -192,7 +189,7 @@ docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - T
 
 ### 4. Результаты
 
-Все извлечённые данные попадают в workspace/extracted/<game>/
+Все извлечённые данные попадают в workspace/extracted/<game>/ (каталог в `.gitignore` — производные от лицензированного ROM ассеты не коммитятся)
 
 ```raw
 workspace/extracted/dune/

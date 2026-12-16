@@ -24,7 +24,7 @@ function printUsage(): void {
 AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
 
 Usage:
-  node dist/index.js inspect <rom-path> [--commit]
+  node dist/index.js inspect <rom-path>
   node dist/index.js extract-graphics <rom-path>      (planned)
   node dist/index.js extract-sounds <rom-path>        (planned)
   node dist/index.js analyze-logic <rom-path>         (planned)
@@ -34,7 +34,6 @@ Usage:
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js inspect ./workspace/roms/test.gen --commit
 `);
 }
 
@@ -69,7 +68,7 @@ async function main(): Promise<void> {
     case "inspect": {
       messageBus.log("Main", "info", "Running ROM inspection...");
       const inspector = new RomInspectorAgent();
-      const result = await inspector.inspect(romPath, { commit: process.argv.includes("--commit") });
+      const result = await inspector.inspect(romPath);
       console.log(result);
       break;
     }

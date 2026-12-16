@@ -3,18 +3,10 @@ import * as path from "path";
 import { GameConfig, RomInfo } from "../types/index.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import { RomParserTool } from "../tools/rom-parser-tool.js";
-import { GitTool } from "../tools/git-tool.js";
 import { getWorkspaceRoot, resolveInsideWorkspace } from "../tools/path-guard.js";
 import { messageBus } from "../core/message-bus.js";
 import { sharedContext } from "../core/shared-context.js";
 import { renderHeaderMarkdown } from "../core/report-renderer.js";
-
-export interface InspectOptions {
-  /** Явный id игры для каталога workspace/extracted/<game> */
-  game?: string;
-  /** Сделать git commit только файлов отчёта (при наличии .git) */
-  commit?: boolean;
-}
 
 export function slugifyGameName(value: string): string {
   const slug = value
@@ -71,9 +63,8 @@ export class RomInspectorAgent {
   name = "RomInspector";
   private parser = new RomParserTool();
   private workspace = new WorkspaceTool();
-  private git = new GitTool();
 
-  async inspect(romPath: string, options: InspectOptions = {}): Promise<string> {
+  async inspect(romPath: string): Promise<string> {
     messageBus.log(this.name, "info", `Inspecting ROM: ${romPath}`);
 
     const parsed = await this.parser.execute({ romPath });
@@ -86,11 +77,9 @@ export class RomInspectorAgent {
     const absRomPath = resolveInsideWorkspace(romPath) ?? path.resolve(romPath);
     const configs = await loadGameConfigs(workspaceRoot);
     const gameConfig = findMatchingConfig(configs, workspaceRoot, absRomPath);
-    const game = options.game
-      ? slugifyGameName(options.game)
-      : gameConfig
-        ? slugifyGameName(gameConfig.id)
-        : slugifyGameName(info.name || path.basename(absRomPath, path.extname(absRomPath)));
+    const game = gameConfig
+      ? slugifyGameName(gameConfig.id)
+      : slugifyGameName(info.name || path.basename(absRomPath, path.extname(absRomPath)));
 
     const relativeRomPath = path.relative(workspaceRoot, absRomPath).split(path.sep).join("/");
     const report = renderHeaderMarkdown(info, { game, romPath: relativeRomPath });
@@ -111,17 +100,6 @@ export class RomInspectorAgent {
     if (gameConfig) sharedContext.setGameConfig(gameConfig);
 
     messageBus.log(this.name, "info", `Header report saved: workspace/${relativeReportPath}`);
-
-    if (options.commit) {
-      const commitResult = await this.git.execute({
-        action: "commit",
-        message: `step 2: header report for ${game}`,
-        files: [relativeReportPath],
-      });
-      if (!commitResult.success) {
-        messageBus.log(this.name, "warn", `Git commit skipped: ${commitResult.error}`);
-      }
-    }
 
     return report;
   }

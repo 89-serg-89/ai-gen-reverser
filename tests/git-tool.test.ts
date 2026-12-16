@@ -11,7 +11,7 @@ let prevApp: string | undefined;
 let prevWs: string | undefined;
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
+  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 
 beforeEach(() => {
@@ -30,58 +30,53 @@ afterEach(() => {
   prevWs === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prevWs);
 });
 
+function initRepo(): void {
+  git(appRoot, "init", "-q");
+  git(appRoot, "config", "user.email", "test@example.com");
+  git(appRoot, "config", "user.name", "Test");
+  git(appRoot, "config", "commit.gpgsign", "false");
+}
+
 describe("GitTool", () => {
-  it("коммитит только явно переданные файлы внутри workspace/extracted", async () => {
-    git(appRoot, "init", "-q");
-    git(appRoot, "config", "user.email", "test@example.com");
-    git(appRoot, "config", "user.name", "Test");
-    git(appRoot, "config", "commit.gpgsign", "false");
+  it("выполняет read-only операции status/log/diff", async () => {
+    initRepo();
+    fs.writeFileSync(path.join(appRoot, "README.md"), "hello\n");
+    git(appRoot, "add", "--", "README.md");
+    git(appRoot, "commit", "-m", "initial");
 
+    fs.writeFileSync(path.join(appRoot, "README.md"), "hello world\n");
     fs.writeFileSync(path.join(appRoot, "workspace", "extracted", "game", "header.md"), "# header\n");
-    fs.writeFileSync(path.join(appRoot, "other.txt"), "do not commit\n");
 
-    const message = 'step 2: header - "test"; echo';
-    const res = await tool.execute({
-      action: "commit",
-      message,
-      files: ["extracted/game/header.md"],
-    });
-    expect(res.success).toBe(true);
-
-    expect(git(appRoot, "log", "-1", "--format=%s")).toBe(message);
-    expect(git(appRoot, "log", "-1", "--name-only", "--format=")).toContain(
-      "workspace/extracted/game/header.md",
-    );
-    const status = git(appRoot, "status", "--porcelain");
-    expect(status).toContain("?? other.txt");
-    expect(status).not.toContain("header.md");
+    const statusRes = await tool.execute({ action: "status" });
+    expect(statusRes.success).toBe(true);
+    expect(String((statusRes.data as { status?: string } | undefined)?.status)).toContain("README.md");
 
     const logRes = await tool.execute({ action: "log" });
     expect(logRes.success).toBe(true);
-    const statusRes = await tool.execute({ action: "status" });
-    expect(statusRes.success).toBe(true);
+    expect(String((logRes.data as { log?: string } | undefined)?.log)).toContain("initial");
+
     const diffRes = await tool.execute({ action: "diff" });
     expect(diffRes.success).toBe(true);
   });
 
-  it("требует явные файлы и запрещает пути вне extracted", async () => {
-    git(appRoot, "init", "-q");
-    fs.writeFileSync(path.join(appRoot, "workspace", "roms", "rom.gen"), "x");
+  it("не коммитит и не добавляет извлечённые данные в git", async () => {
+    initRepo();
     fs.writeFileSync(path.join(appRoot, "workspace", "extracted", "game", "header.md"), "# header\n");
 
-    const noFiles = await tool.execute({ action: "add" });
-    expect(noFiles.success).toBe(false);
-    expect(noFiles.error).toMatch(/files/i);
+    const add = await tool.execute({ action: "add", files: ["extracted/game/header.md"] });
+    expect(add.success).toBe(false);
+    expect(add.error).toMatch(/extracted/);
 
-    const addCommitNoFiles = await tool.execute({ action: "commit", message: "test" });
-    expect(addCommitNoFiles.success).toBe(false);
+    const commit = await tool.execute({
+      action: "commit",
+      message: "should not commit",
+      files: ["extracted/game/header.md"],
+    });
+    expect(commit.success).toBe(false);
+    expect(commit.error).toMatch(/extracted/);
 
-    const outside = await tool.execute({ action: "add", files: ["roms/rom.gen"] });
-    expect(outside.success).toBe(false);
-    expect(outside.error).toMatch(/workspace\/extracted/);
-
-    const traversal = await tool.execute({ action: "add", files: ["extracted/../roms/rom.gen"] });
-    expect(traversal.success).toBe(false);
+    expect(git(appRoot, "status", "--porcelain")).not.toContain("header.md");
+    expect(() => git(appRoot, "rev-parse", "--verify", "HEAD")).toThrow();
   });
 
   it("возвращает понятную ошибку при отсутствии git-репозитория", async () => {
