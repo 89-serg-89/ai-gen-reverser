@@ -3,7 +3,7 @@ import { promisify } from "util";
 import * as fs from "fs";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { resolveInsideWorkspace } from "./path-guard.js";
+import { resolveExistingInsideWorkspace } from "./path-guard.js";
 import { commandPolicy } from "./command-policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -30,8 +30,12 @@ export class DisassemblerTool implements Tool {
     const instructionCount = Number(args.instructionCount);
     const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
 
-    const absPath = resolveInsideWorkspace(romPath);
-    if (!absPath) return fail(`ROM path must be inside workspace: ${romPath}`);
+    let absPath: string;
+    try {
+      absPath = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
     if (!Number.isInteger(startAddress) || startAddress < 0) return fail("startAddress must be a non-negative integer");
     if (!Number.isInteger(instructionCount) || instructionCount < 1 || instructionCount > MAX_INSTRUCTIONS) {
       return fail(`instructionCount must be an integer in 1..${MAX_INSTRUCTIONS}`);

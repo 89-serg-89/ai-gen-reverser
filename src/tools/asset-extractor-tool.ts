@@ -2,7 +2,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { getWorkspaceRoot, isInside, resolveInsideWorkspace, resolveRealPath } from "./path-guard.js";
+import {
+  getWorkspaceRoot,
+  isInside,
+  resolveExistingInsideWorkspace,
+  resolveInsideWorkspace,
+  resolveRealPath,
+} from "./path-guard.js";
 
 const MAX_EXTRACT = 4 * 1024 * 1024; // 4 MB за вызов
 const BASE64_LIMIT = 1024; // base64 в ответ только для маленьких кусков (токены LLM)
@@ -30,8 +36,12 @@ export class AssetExtractorTool implements Tool {
     const outputPath = args.outputPath as string | undefined;
     const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
 
-    const absRom = resolveInsideWorkspace(romPath);
-    if (!absRom) return fail(`ROM path must be inside workspace: ${romPath}`);
+    let absRom: string;
+    try {
+      absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
     if (!Number.isInteger(startAddress) || startAddress < 0) return fail("startAddress must be a non-negative integer");
     if (!Number.isInteger(length) || length < 1 || length > MAX_EXTRACT)
       return fail(`length must be an integer in 1..${MAX_EXTRACT}`);

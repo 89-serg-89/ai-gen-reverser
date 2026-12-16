@@ -105,4 +105,53 @@ describe("CLI smoke: extract-graphics / extract-palette", () => {
     expect(missingConfig.status).toBe(1);
     expect(missingConfig.stderr).toContain("paletteSegments");
   });
+
+  it("extract-palette поддерживает outputPath (6-й аргумент) и нормализует путь в выводе", () => {
+    const run = spawnSync(
+      process.execPath,
+      [distEntry, "extract-palette", ws.romPath, "0x6000", "16", "extracted/custom/palette.json"],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, WORKSPACE_PATH: ws.root },
+        encoding: "utf-8",
+      },
+    );
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Palette saved: workspace/extracted/custom/palette.json");
+    expect(fs.existsSync(path.join(ws.root, "extracted", "custom", "palette.json"))).toBe(true);
+  });
+
+  it("extract-palette отклоняет нечисловой colorCount и outputPath вне extracted", () => {
+    const badCount = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath, "0x6000", "abc"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(badCount.status).toBe(1);
+    expect(badCount.stderr).toMatch(/colorCount/i);
+
+    const badOutput = spawnSync(
+      process.execPath,
+      [distEntry, "extract-palette", ws.romPath, "0x6000", "16", "roms/palette.json"],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, WORKSPACE_PATH: ws.root },
+        encoding: "utf-8",
+      },
+    );
+    expect(badOutput.status).toBe(1);
+    expect(fs.existsSync(path.join(ws.root, "roms", "palette.json"))).toBe(false);
+  });
+
+  it("extract-graphics без конфига и без LLM завершается кодом 1 с понятным сообщением", () => {
+    fs.rmSync(path.join(ws.root, "games-configs", "test-game.json"));
+    const run = spawnSync(process.execPath, [distEntry, "extract-graphics", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/graphics\.titleScreen/);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-rom-domestic", "graphics"))).toBe(false);
+  });
 });

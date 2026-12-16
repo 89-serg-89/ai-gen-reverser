@@ -45,18 +45,23 @@ async function loadGameConfigs(workspaceRoot: string): Promise<GameConfig[]> {
   }
 }
 
-function findMatchingConfig(configs: GameConfig[], workspaceRoot: string, absRomPath: string): GameConfig | undefined {
+export function configMatchesRom(config: GameConfig, workspaceRoot: string, absRomPath: string): boolean {
   const romsRoot = path.join(workspaceRoot, "roms");
   const candidates = [
     path.relative(workspaceRoot, absRomPath),
     path.relative(romsRoot, absRomPath),
     path.basename(absRomPath),
   ].map(normalizePathForMatch);
+  const romFile = normalizePathForMatch(config.romFile);
+  return candidates.some((candidate) => candidate === romFile || candidate.endsWith(`/${romFile}`));
+}
 
-  return configs.find((config) => {
-    const romFile = normalizePathForMatch(config.romFile);
-    return candidates.some((candidate) => candidate === romFile || candidate.endsWith(`/${romFile}`));
-  });
+export function findMatchingConfig(
+  configs: GameConfig[],
+  workspaceRoot: string,
+  absRomPath: string,
+): GameConfig | undefined {
+  return configs.find((config) => configMatchesRom(config, workspaceRoot, absRomPath));
 }
 
 export class RomInspectorAgent {
@@ -97,7 +102,8 @@ export class RomInspectorAgent {
     sharedContext.setRomPath(romPath);
     sharedContext.setRomInfo(info);
     sharedContext.setCurrentGame(game);
-    if (gameConfig) sharedContext.setGameConfig(gameConfig);
+    // Всегда обновляем/очищаем конфиг, чтобы не остался config от предыдущего ROM в том же процессе.
+    sharedContext.setGameConfig(gameConfig);
 
     messageBus.log(this.name, "info", `Header report saved: workspace/${relativeReportPath}`);
 

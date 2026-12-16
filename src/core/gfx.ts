@@ -48,18 +48,31 @@ export const TILE_SIZE = 8;
 export const TILE_BYTES = 32;
 export const PALETTE_SIZE = 16;
 
+const MAX_ADDRESS = 0xffffffff;
+const MAX_ADDRESS_STRING_LENGTH = 40;
+
 /** Парсит число или hex-строку ("0x1A0000") в неотрицательное 32-битное целое. */
 export function parseAddress(value: unknown, label = "address"): number {
   if (typeof value === "number") {
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-      throw new Error(`${label} must be a non-negative integer`);
+    if (!Number.isInteger(value) || value < 0 || value > MAX_ADDRESS) {
+      throw new Error(`${label} must be a non-negative 32-bit integer`);
     }
     return value;
   }
   if (typeof value === "string") {
     const text = value.trim();
-    if (/^0x[0-9a-f]+$/i.test(text)) return parseInt(text.slice(2), 16);
-    if (/^\d+$/.test(text)) return parseInt(text, 10);
+    if (text.length > MAX_ADDRESS_STRING_LENGTH) {
+      throw new Error(`${label} is out of 32-bit range: ${text.slice(0, 32)}...`);
+    }
+    let parsed: number | undefined;
+    if (/^0x[0-9a-f]+$/i.test(text)) parsed = parseInt(text.slice(2), 16);
+    else if (/^\d+$/.test(text)) parsed = parseInt(text, 10);
+    if (parsed !== undefined) {
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_ADDRESS) {
+        throw new Error(`${label} must be in range 0..0xFFFFFFFF: ${text}`);
+      }
+      return parsed;
+    }
   }
   throw new Error(`${label} must be a number or a hex string (e.g. 0x1A0000)`);
 }
@@ -130,6 +143,9 @@ export function decodeDuneLzss(
   };
   // Относительные ссылки допускают перекрытие (стандартный LZ copy).
   const copyRelative = (offset: number, len: number) => {
+    if (offset <= 0) {
+      throw new Error(`Invalid LZSS relative back-reference offset: ${offset}`);
+    }
     const from = out.length - offset;
     if (from < 0) {
       throw new Error(`Invalid LZSS relative back-reference (offset ${offset}, output ${out.length})`);
@@ -237,12 +253,20 @@ export function decodeDuneTileList(rom: Buffer, listOffset: number): TileSourceR
   };
 }
 
+export const DUNE_CHUNK_COMPRESSED = 0x8000;
+export const DUNE_CHUNK_LENGTH_MASK = 0x7fff;
+
 /**
  * Поток слоя (plane): последовательность чанков до word == 0.
- * Старший бит = сжатый LZSS-чанк (далее LE? нет, BE long pointer), младшие 15 бит = длина в байтах.
- * Для несжатого чанка данные следуют сразу за заголовком.
+ * Заголовок word: бит 0x8000 — сжатый LZSS-чанк, младшие 15 бит (0x7fff) — длина
+ * распакованных данных в байтах. Для сжатого чанка далее BE uint32 указатель на LZSS-поток;
+ * для несжатого (raw) данные длиной len идут сразу за заголовком.
+ * Проверено по Dune: заголовок 0x9000 = compressed + 4096 байт (один чанк 128x16 tilemap).
  */
 export function decodeDunePlaneStream(rom: Buffer, streamOffset: number): { data: Buffer; chunks: number } {
+  if (!Number.isInteger(streamOffset) || streamOffset < 0 || streamOffset >= rom.length) {
+    throw new Error(`Plane stream offset out of bounds: ${streamOffset}`);
+  }
   let p = streamOffset;
   const parts: Buffer[] = [];
   let chunks = 0;
@@ -251,14 +275,20 @@ export function decodeDunePlaneStream(rom: Buffer, streamOffset: number): { data
     const word = rom.readUInt16BE(p);
     p += 2;
     if (word === 0) break;
-    const compressed = (word & 0x8000) !== 0;
-    const len = word & 0x7fff;
+    const compressed = (word & DUNE_CHUNK_COMPRESSED) !== 0;
+    const len = word & DUNE_CHUNK_LENGTH_MASK;
     if (compressed) {
       if (p + 4 > rom.length) throw new Error("Truncated compressed plane chunk header");
       const ptr = rom.readUInt32BE(p);
       p += 4;
       if (ptr >= rom.length) throw new Error(`Plane chunk pointer out of bounds: 0x${ptr.toString(16)}`);
-      parts.push(decodeDuneLzss(rom, ptr));
+      const payload = decodeDuneLzss(rom, ptr);
+      if (payload.length < len) {
+        throw new Error(
+          `Compressed plane chunk decoded to ${payload.length} bytes, expected at least ${len} bytes`,
+        );
+      }
+      parts.push(payload.length > len ? payload.subarray(0, len) : payload);
     } else {
       if (p + len > rom.length) throw new Error("Truncated raw plane chunk");
       parts.push(rom.subarray(p, p + len));
@@ -298,6 +328,21 @@ export function renderViewport(options: RenderOptions): Buffer {
   const width = widthTiles * TILE_SIZE;
   const height = heightTiles * TILE_SIZE;
   const png = new PNG({ width, height });
+  const tileCache = new Map<number, Uint8Array>();
+  const tilePixels = (tileIndex: number, tx: number, ty: number): Uint8Array => {
+    let pixels = tileCache.get(tileIndex);
+    if (!pixels) {
+      try {
+        pixels = decodeTileIndices(tiles, tileIndex);
+      } catch (error) {
+        throw new Error(
+          `Invalid tile index ${tileIndex} at viewport tile (${tx}, ${ty}): ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      tileCache.set(tileIndex, pixels);
+    }
+    return pixels;
+  };
 
   for (let ty = 0; ty < heightTiles; ty++) {
     for (let tx = 0; tx < widthTiles; tx++) {
@@ -312,19 +357,25 @@ export function renderViewport(options: RenderOptions): Buffer {
         const paletteLine = (word >> 13) & 0x3;
         const hflip = (word & 0x0800) !== 0;
         const vflip = (word & 0x1000) !== 0;
-        const palette = palettes[paletteLine] ?? palettes[0];
+        const palette = palettes[paletteLine];
+        if (!palette) {
+          throw new Error(
+            `Palette line ${paletteLine} is missing at viewport tile (${tx}, ${ty}) (available lines: ${palettes.length})`,
+          );
+        }
+        const pixels = tilePixels(tileIndex, tx, ty);
         for (let py0 = 0; py0 < TILE_SIZE; py0++) {
           for (let px0 = 0; px0 < TILE_SIZE; px0++) {
             const sx = hflip ? 7 - px0 : px0;
             const sy = vflip ? 7 - py0 : py0;
-            const base = tileIndex * TILE_BYTES;
-            let colorIndex = 0;
-            if (base + sy * 4 + (sx >> 1) + 1 <= tiles.length) {
-              const byte = tiles[base + sy * 4 + (sx >> 1)];
-              colorIndex = (sx & 1) === 0 ? byte >> 4 : byte & 0x0f;
-            }
+            const colorIndex = pixels[sy * TILE_SIZE + sx];
             if (plane.transparentColor0 && colorIndex === 0) continue;
-            const rgb = palette[colorIndex] ?? palette[0] ?? [0, 0, 0];
+            const rgb = palette[colorIndex];
+            if (!rgb) {
+              throw new Error(
+                `Palette line ${paletteLine} has no color ${colorIndex} at viewport tile (${tx}, ${ty}) (colors: ${palette.length})`,
+              );
+            }
             const out = ((ty * TILE_SIZE + py0) * width + (tx * TILE_SIZE + px0)) * 4;
             png.data[out] = rgb[0];
             png.data[out + 1] = rgb[1];
@@ -351,9 +402,12 @@ export function palettesFromJson(doc: Partial<PaletteData>): Array<Array<RGB>> {
   );
 }
 
-/** Разбивает сырые 16-битные слова tilemap на массив чисел (BE). */
+/** Разбивает сырые 16-битные слова tilemap на массив чисел (BE). Нечётная длина — ошибка. */
 export function bytesToWords(bytes: Buffer): number[] {
+  if (bytes.length % 2 !== 0) {
+    throw new Error(`Tilemap data length must be even, got ${bytes.length} bytes`);
+  }
   const words: number[] = [];
-  for (let i = 0; i + 1 < bytes.length; i += 2) words.push(bytes.readUInt16BE(i));
+  for (let i = 0; i < bytes.length; i += 2) words.push(bytes.readUInt16BE(i));
   return words;
 }

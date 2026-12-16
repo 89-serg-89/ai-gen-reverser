@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import { Tool, ToolResult, RomInfo } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { resolveInsideWorkspace } from "./path-guard.js";
+import { resolveExistingInsideWorkspace } from "./path-guard.js";
 
 const HEADER_END = 0x200; // заголовок Genesis включает region (0x1F0–0x1F3) и заканчивается на 0x1FF
 
@@ -20,9 +20,15 @@ export class RomParserTool implements Tool {
 
   async execute(args: Record<string, unknown>): Promise<ToolResult> {
     const romPath = args.romPath as string;
-    const absPath = resolveInsideWorkspace(romPath);
-    if (!absPath) {
-      return { toolCallId: "", success: false, error: `ROM path must be inside workspace: ${romPath}` };
+    let absPath: string;
+    try {
+      absPath = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return {
+        toolCallId: "",
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
 
     try {

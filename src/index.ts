@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import * as path from "path";
 import { config } from "dotenv";
 import { messageBus } from "./core/message-bus.js";
 import { sharedContext } from "./core/shared-context.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
-import { createLLMProvider, LLMProvider } from "./core/llm-provider.js";
+import { createOptionalLLM } from "./core/llm-provider.js";
+import { getWorkspaceRoot } from "./tools/path-guard.js";
 
 config();
 
@@ -30,6 +32,7 @@ Usage:
   node dist/index.js inspect <rom-path>
   node dist/index.js extract-graphics <rom-path>
   node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
+    (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
   node dist/index.js extract-sounds <rom-path>        (planned)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
@@ -43,20 +46,17 @@ Examples:
 `);
 }
 
-function createOptionalLLM(): LLMProvider | undefined {
-  const apiKey = process.env.OPENAI_API_KEY;
-  const model = process.env.OPENAI_MODEL || "gpt-4o";
-  if (!apiKey || !apiKey.trim()) return undefined;
-  try {
-    return createLLMProvider({
-      provider: "openai",
-      apiKey,
-      model,
-      ...(process.env.OPENAI_BASE_URL ? { baseURL: process.env.OPENAI_BASE_URL } : {}),
-    });
-  } catch {
-    return undefined;
+function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]; reason?: string } {
+  const result = createOptionalLLM();
+  if (result.reason) {
+    messageBus.log("Main", "info", `LLM unavailable: ${result.reason}`);
   }
+  return { llm: result.provider, reason: result.reason };
+}
+
+function formatWorkspacePath(absOrRelative: string): string {
+  const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
+  return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
 }
 
 async function main(): Promise<void> {
@@ -124,14 +124,16 @@ async function main(): Promise<void> {
         console.error(`Palette extraction failed: ${result.error}`);
         process.exit(1);
       }
-      console.log(`Palette saved: workspace/${outputPath}`);
+      const savedPath = (result.data as { savedPath?: string | null } | undefined)?.savedPath ?? outputPath;
+      console.log(`Palette saved: workspace/${formatWorkspacePath(savedPath)}`);
       break;
     }
     case "extract-graphics": {
       messageBus.log("Main", "info", "Running graphics extraction...");
       const inspector = new RomInspectorAgent();
       await inspector.inspect(romPath);
-      const hunter = new AssetHunterAgent({ llm: createOptionalLLM() });
+      const { llm, reason } = optionalLLM();
+      const hunter = new AssetHunterAgent({ llm, llmUnavailableReason: reason });
       const result = await hunter.hunt(romPath);
       console.log(`Title screen: workspace/${result.titleScreenPath}`);
       console.log(`Palette: workspace/${result.palettePath}`);

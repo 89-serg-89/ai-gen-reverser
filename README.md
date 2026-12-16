@@ -81,7 +81,7 @@
 - Извлечение палитр CRAM (BGR 4-bit → RGB 8-bit) в `palette.json` через `PaletteExtractorTool`
 - Декодер LZSS-потоков и списков чанков Dune для тайлов и plane-слоёв
 - Детерминированный рендер сцены `viewport` в PNG через `pngjs` (флипы, палитровые линии, прозрачность)
-- `AssetHunterAgent`: анализ точки входа (первые 500 инструкций через r2), поиск ресурсов по `games-configs` или LLM, пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
+- `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
 - Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
 ### 🎵 Извлечение звуков (planned, Этап 4)
@@ -205,15 +205,11 @@ docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - T
 ```raw
 workspace/extracted/dune/
 ├── header.md # Отчёт инспектора
-├── graphics/
-│ ├── title_screen.png # Заглавный экран
-│ ├── palette.json # Палитра
-│ └── tiles/ # Отдельные тайлы
-├── sounds/
-│ └── main_theme.mid # Главная тема
-└── logic/
-├── unit_movement.ts # Логика движения юнитов
-└── combat.ts # Боевая система
+└── graphics/
+  ├── title_screen.png # Заглавный экран
+  └── palette.json # Палитра
+
+# planned (следующие этапы): sounds/ (MIDI), logic/ (TypeScript-функции)
 ```
 
 ### 📚 База знаний
@@ -243,12 +239,15 @@ node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis 
 # Пайплайн: RomInspectorAgent → AssetHunterAgent → PaletteExtractorTool + TileDecoderTool
 node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# Палитра из конфига игры (без адреса)
+# Палитра из конфига игры (segments из graphics.titleScreen.paletteSegments, без адреса)
 node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
 # Палитра напрямую (смещение в ROM, число цветов) — Dune, палитра 0
 node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 ```
+
+Форматы вызова `extract-palette`:
+`node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]` — при указании `address` используется точечный режим; без него — `graphics.titleScreen.paletteSegments` из `workspace/games-configs/<game>.json` (поддерживаются `paletteCount` или `colorCount` в сегменте, но не оба одновременно).
 
 Результат: `workspace/extracted/dune/graphics/title_screen.png` (320×224) и `workspace/extracted/dune/graphics/palette.json`.
 

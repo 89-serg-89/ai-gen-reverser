@@ -2,7 +2,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { getWorkspaceRoot, isInside, resolveInsideWorkspace, resolveRealPath } from "./path-guard.js";
+import {
+  getWorkspaceRoot,
+  isInside,
+  resolveExistingInsideWorkspace,
+  resolveInsideWorkspace,
+  resolveRealPath,
+} from "./path-guard.js";
 import { PALETTE_SIZE, parseAddress, parseCramBuffer } from "../core/gfx.js";
 
 export interface PaletteSegmentInput {
@@ -18,11 +24,17 @@ interface ParsedSegment {
 
 function parseSegments(args: Record<string, unknown>): ParsedSegment[] {
   const rawSegments = args.segments;
-  if (Array.isArray(rawSegments) && rawSegments.length > 0) {
+  if (rawSegments !== undefined) {
+    if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+      throw new Error("segments must be a non-empty array");
+    }
     return rawSegments.map((raw, i) => {
       if (!raw || typeof raw !== "object") throw new Error(`segments[${i}] must be an object`);
       const segment = raw as Record<string, unknown>;
       const address = parseAddress(segment.address, `segments[${i}].address`);
+      if (segment.paletteCount !== undefined && segment.colorCount !== undefined) {
+        throw new Error(`segments[${i}] must specify either paletteCount or colorCount, not both`);
+      }
       let colorCount = PALETTE_SIZE;
       if (segment.paletteCount !== undefined) {
         const count = Number(segment.paletteCount);
@@ -41,6 +53,9 @@ function parseSegments(args: Record<string, unknown>): ParsedSegment[] {
   }
 
   if (args.address === undefined) throw new Error("address (or segments) is required");
+  if (args.paletteCount !== undefined && args.colorCount !== undefined) {
+    throw new Error("Specify either paletteCount or colorCount, not both");
+  }
   const address = parseAddress(args.address, "address");
   let colorCount = args.colorCount === undefined ? PALETTE_SIZE : Number(args.colorCount);
   if (args.paletteCount !== undefined) {
@@ -97,8 +112,12 @@ export class PaletteExtractorTool implements Tool {
     const outputPath = args.outputPath as string | undefined;
     const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
 
-    const absRom = resolveInsideWorkspace(romPath);
-    if (!absRom) return fail(`ROM path must be inside workspace: ${romPath}`);
+    let absRom: string;
+    try {
+      absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
 
     let segments: ParsedSegment[];
     try {
@@ -160,7 +179,7 @@ export class PaletteExtractorTool implements Tool {
         fs.mkdirSync(path.dirname(absOut), { recursive: true });
         fs.writeFileSync(absOut, `${JSON.stringify(document, null, 2)}\n`, "utf-8");
         savedPath = absOut;
-        messageBus.log("PaletteExtractorTool", "info", `Palette saved: ${outputPath}`);
+        messageBus.log("PaletteExtractorTool", "info", `Palette saved: ${absOut}`);
       }
 
       return {
@@ -170,7 +189,7 @@ export class PaletteExtractorTool implements Tool {
           colorCount: palette.colorCount,
           paletteCount: palette.palettes.length,
           palettes: palette.palettes,
-          savedPath: outputPath ?? null,
+          savedPath,
         },
       };
     } catch (error) {

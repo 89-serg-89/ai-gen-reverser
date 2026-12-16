@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  createOptionalLLM,
   OpenAIProvider,
   parseToolArguments,
   toOpenAIMessages,
@@ -71,6 +72,32 @@ describe("parseToolArguments", () => {
 
     const array = parseToolArguments("[1,2]");
     expect(array.parseError).toMatch(/JSON object/);
+  });
+});
+
+describe("createOptionalLLM", () => {
+  it("различает отсутствие ключа и успешное создание провайдера", () => {
+    const missing = createOptionalLLM({});
+    expect(missing.provider).toBeUndefined();
+    expect(missing.reason).toMatch(/OPENAI_API_KEY is not set/);
+
+    const blank = createOptionalLLM({ OPENAI_API_KEY: "   " });
+    expect(blank.provider).toBeUndefined();
+    expect(blank.reason).toMatch(/OPENAI_API_KEY is not set/);
+
+    const ok = createOptionalLLM({ OPENAI_API_KEY: "sk-test", OPENAI_MODEL: "gpt-4o-mini" });
+    expect(ok.provider).toBeDefined();
+    expect(ok.reason).toBeUndefined();
+  });
+
+  it("возвращает причину, если провайдер не удалось инициализировать", () => {
+    const result = createOptionalLLM({
+      OPENAI_API_KEY: "sk-test",
+      OPENAI_BASE_URL: "not a valid url with spaces",
+    });
+    // OpenAI SDK либо создаёт клиент, либо бросает ошибку; в обоих случаях контракт консистентен.
+    if (result.provider) expect(result.reason).toBeUndefined();
+    else expect(result.reason).toMatch(/initialization failed/i);
   });
 });
 

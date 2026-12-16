@@ -24,6 +24,33 @@ export function resolveInsideWorkspace(filePath: string, cwd: string = process.c
 }
 
 /**
+ * Проверяет существующий файл внутри workspace с учётом symlink/junction:
+ * лексический путь должен быть внутри workspace, а realpath — внутри realpath(workspace).
+ * Возвращает лексический абсолютный путь (безопасный для передачи в r2 и т.п.).
+ */
+export async function resolveExistingInsideWorkspace(filePath: string, label = "path"): Promise<string> {
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    throw new Error(`${label} is required`);
+  }
+  const candidate = resolveInsideWorkspace(filePath);
+  if (!candidate) throw new Error(`${label} must be inside workspace: ${filePath}`);
+
+  const realWorkspace = await resolveRealPath(getWorkspaceRoot());
+  let realCandidate: string;
+  try {
+    realCandidate = await fs.realpath(candidate);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw new Error(`${label} not found: ${filePath}`);
+    throw error;
+  }
+  if (!isInside(realWorkspace, realCandidate)) {
+    throw new Error(`${label} escapes workspace via symlink: ${filePath}`);
+  }
+  return candidate;
+}
+
+/**
  * Раскрывает существующие симлинки в ближайшем существующем предке пути.
  * Для несуществующего файла возвращает реальный путь родителя + оставшиеся сегменты.
  * Нужен для защиты от symlink/junction-escape за пределы разрешённых зон.

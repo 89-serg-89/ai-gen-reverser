@@ -1,25 +1,32 @@
 # Sega Genesis Memory Map
 
-## Address Space Overview
+## 68K Address Space
 
-| Address Range       | Size  | Description       |
-| ------------------- | ----- | ----------------- |
-| 0x000000 - 0x3FFFFF | 4 MB  | ROM (Cart)        |
-| 0xA00000 - 0xA01FFF | 8 KB  | Z80 RAM (Sound)   |
-| 0xA10000 - 0xA10FFF | 4 KB  | I/O (Controllers) |
-| 0xA11000 - 0xA11FFF | 4 KB  | Expansion         |
-| 0xC00000 - 0xC0000F | 16 B  | VDP Registers     |
-| 0xC00010 - 0xC00017 | 8 B   | VDP Data Port     |
-| 0xC00018 - 0xC0001F | 8 B   | VDP Control Port  |
-| 0xFF0000 - 0xFFFFFF | 64 KB | Work RAM (68K)    |
+| Address Range       | Size   | Description                                      |
+| ------------------- | ------ | ------------------------------------------------ |
+| 0x000000 - 0x3FFFFF | 4 MB   | ROM (Cart)                                       |
+| 0xA00000 - 0xA01FFF | 8 KB   | Z80 RAM (68k window, when Z80 bus is granted)    |
+| 0xA04000 - 0xA04003 | 4 B    | YM2612 ports (68k window; port 0/1)              |
+| 0xA06000 - 0xA06001 | 2 B    | Z80 bank register (68k window)                   |
+| 0xA10000 - 0xA1001F | 32 B   | I/O ports (controllers, serial, etc.)            |
+| 0xA11100            | 1 B    | Z80 bus request                                  |
+| 0xA11200            | 1 B    | Z80 reset                                        |
+| 0xC00000 - 0xC0001F | 32 B   | VDP ports (mirrored; data/control/status)        |
+| 0xFF0000 - 0xFFFFFF | 64 KB  | Work RAM (68k); mirrored across 0xE00000-0xFFFFFF |
+
+Notes:
+- The 68k accesses Z80 RAM/YM2612/bank register through the Z80 window at `0xA00000-0xA0FFFF`; ROM/RAM bus access to the Z80 side requires requesting/stopping the Z80 via `0xA11100` (and reset via `0xA11200`).
+- VDP ports are mirrored throughout `0xC00000-0xC0001F` (word-sized accesses):
+  - `0xC00000` (and mirrors): VDP Data Port (write/read)
+  - `0xC00004` (and mirrors): VDP Control Port (write) / VDP Status (read)
 
 ## VDP (Video Display Processor)
 
-### VDP Registers (0xC00000 - 0xC0001F)
+### VDP Ports
 
-- 0xC00000: VDP Data Port (write)
-- 0xC00004: VDP Control Port (write)
-- 0xC00004: VDP Status (read)
+- `0xC00000`: VDP Data Port (write/read)
+- `0xC00004`: VDP Control Port (write)
+- `0xC00004`: VDP Status (read)
 
 ### Common VDP Commands
 
@@ -32,18 +39,15 @@ MOVE.L #$40000000, $C00004 ; Set VRAM write address
 MOVE.W #$1234, $C00000 ; Write data
 ```
 
-## Z80 Sound CPU
+## Z80 Address Space
 
-### Memory Map
-
-| Address  | Description      |
-| -------- | ---------------- |
-| 0xA00000 | Z80 RAM Start    |
-| 0xA01FFF | Z80 RAM End      |
-| 0xA04000 | YM2612 Registers |
-| 0xA06000 | Bank Register    |
-| 0xA11100 | Z80 Bus Request  |
-| 0xA11200 | Z80 Reset        |
+| Address          | Description                                                   |
+| ---------------- | ------------------------------------------------------------- |
+| 0x0000 - 0x1FFF  | Z80 RAM (8 KB)                                                |
+| 0x4000 - 0x4003  | YM2612 ports (0x4000 = port 0, 0x4002 = port 1)               |
+| 0x6000 - 0x6001  | Z80 bank register (selects 32 KB ROM bank mapped at 0x8000)   |
+| 0x7F11           | PSG (SN76489) write                                           |
+| 0x8000 - 0xFFFF  | Banked 32 KB ROM window                                       |
 
 ### Sound Drivers
 
@@ -53,7 +57,7 @@ MOVE.W #$1234, $C00000 ; Write data
 
 ## Input (Controllers)
 
-### Controller Ports
+### Controller Ports (68k)
 
 - 0xA10003: Controller 1 Data
 - 0xA10005: Controller 2 Data
@@ -67,11 +71,16 @@ MOVE.B $A10003, D0
 ANDI.B #$C0, D0 ; Filter button states
 ```
 
-## Interrupts
+## Interrupts (68000 Autovectors)
 
-| Vector | Address  | Description      |
-| ------ | -------- | ---------------- |
-| 0      | 0x000000 | Initial SSP      |
-| 1      | 0x000004 | Initial PC       |
-| 24     | 0x000060 | VBlank (Level 6) |
-| 25     | 0x000064 | HBlank (Level 4) |
+| Vector | Address  | Description              |
+| ------ | -------- | ------------------------ |
+| 0      | 0x000000 | Initial SSP              |
+| 1      | 0x000004 | Initial PC               |
+| 24     | 0x000060 | Spurious interrupt       |
+| 28     | 0x000070 | HBlank (Level 4)         |
+| 30     | 0x000078 | VBlank (Level 6)         |
+| 31     | 0x00007C | Level 7 interrupt        |
+
+Sources: Sega Genesis hardware documentation / common emulator memory maps
+(https://plutiedev.com/memory-map, https://segaretro.org/Sega_Mega_Drive/Memory_map).

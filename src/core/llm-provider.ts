@@ -153,3 +153,30 @@ export class OpenAIProvider implements LLMProvider {
 export function createLLMProvider(config: LLMConfig): OpenAIProvider {
   return new OpenAIProvider(config);
 }
+
+export interface OptionalLLMResult {
+  provider?: LLMProvider;
+  /** Причина, по которой провайдер не создан (без секретов). */
+  reason?: string;
+}
+
+/** Создаёт OpenAI-провайдер из переменных окружения, если ключ задан. */
+export function createOptionalLLM(env: NodeJS.ProcessEnv = process.env): OptionalLLMResult {
+  const apiKey = env.OPENAI_API_KEY;
+  const model = env.OPENAI_MODEL || "gpt-4o";
+  if (!apiKey || !apiKey.trim()) {
+    return { reason: "OPENAI_API_KEY is not set" };
+  }
+  try {
+    const provider = createLLMProvider({
+      provider: "openai",
+      apiKey,
+      model,
+      ...(env.OPENAI_BASE_URL ? { baseURL: env.OPENAI_BASE_URL } : {}),
+    });
+    return { provider };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { reason: `OpenAI provider initialization failed: ${message}` };
+  }
+}

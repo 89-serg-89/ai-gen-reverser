@@ -35,8 +35,13 @@ export class SharedContextManager {
     this.context.currentGame = game;
   }
 
-  setGameConfig(config: GameConfig): void {
+  /** Устанавливает конфиг игры; undefined очищает конфиг (ROM без games-config). */
+  setGameConfig(config?: GameConfig): void {
     this.context.gameConfig = config;
+  }
+
+  clearGameConfig(): void {
+    delete this.context.gameConfig;
   }
 
   getContext(): SharedContext {

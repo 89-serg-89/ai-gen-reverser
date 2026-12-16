@@ -2,7 +2,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { getWorkspaceRoot, isInside, resolveInsideWorkspace, resolveRealPath } from "./path-guard.js";
+import {
+  getWorkspaceRoot,
+  isInside,
+  resolveExistingInsideWorkspace,
+  resolveInsideWorkspace,
+  resolveRealPath,
+} from "./path-guard.js";
 import {
   PALETTE_SIZE,
   RGB,
@@ -69,7 +75,11 @@ function parseInlinePalettes(value: unknown): Array<Array<RGB>> {
     return line.map((color) => {
       if (typeof color === "string") return parseInlineHex(color);
       if (Array.isArray(color) && color.length === 3) {
-        return [Number(color[0]), Number(color[1]), Number(color[2])] as RGB;
+        const channels = color.map((channel) => Number(channel));
+        if (channels.some((channel) => !Number.isInteger(channel) || channel < 0 || channel > 255)) {
+          throw new Error(`Invalid RGB channel in palettes[${li}] (expected integers 0..255)`);
+        }
+        return [channels[0], channels[1], channels[2]] as RGB;
       }
       throw new Error(`Invalid color in palettes[${li}]`);
     });
@@ -145,8 +155,23 @@ function parsePlanes(rom: Buffer, rawPlanes: unknown): RenderPlane[] {
     }
 
     const words = bytesToWords(bytes);
-    const height = heightArg ?? Math.ceil(words.length / width);
-    if (height < 1) throw new Error(`planes[${i}] has no data`);
+    let height: number;
+    if (heightArg !== undefined) {
+      if (words.length < width * heightArg) {
+        throw new Error(
+          `planes[${i}] data is shorter than width*height (${words.length} words, expected ${width * heightArg})`,
+        );
+      }
+      height = heightArg;
+    } else {
+      if (words.length === 0) throw new Error(`planes[${i}] has no data`);
+      if (words.length % width !== 0) {
+        throw new Error(
+          `planes[${i}] auto-height is ambiguous: ${words.length} words is not a multiple of width ${width}`,
+        );
+      }
+      height = words.length / width;
+    }
     return {
       words,
       width,
@@ -213,8 +238,12 @@ export class TileDecoderTool implements Tool {
     const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
     const romPath = args.romPath as string;
     const outputPath = args.outputPath as string;
-    const absRom = resolveInsideWorkspace(romPath);
-    if (!absRom) return fail(`ROM path must be inside workspace: ${romPath}`);
+    let absRom: string;
+    try {
+      absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
     if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath is required");
 
     let absOut: string;

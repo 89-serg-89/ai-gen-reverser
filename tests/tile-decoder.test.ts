@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { PNG } from "pngjs";
 import { TileDecoderTool } from "../src/tools/tile-decoder-tool.js";
@@ -140,7 +141,39 @@ describe("TileDecoderTool", () => {
     expect(px(8, 0)).toEqual([255, 0, 0]); // красный tile1 поверх фона
   });
 
-  it("валидирует аргументы и путь вывода", async () => {
+  it("поддерживает formats dune-lzss (tiles) и dune-lzss-list (plane), авто-высоту", async () => {
+    const rom = fs.readFileSync(ws.romPath);
+    // tiles stream: 32 x 0x11 + 32 x 0x22 + terminator
+    Buffer.from([0xfe, 0x20, 0x00, 0x11, 0xfe, 0x20, 0x00, 0x22, 0x80]).copy(rom, 0x1000);
+    // plane chunk list at 0x1080: compressed len=4 -> pointer 0x1100 (words [tile0, tile1])
+    rom.writeUInt16BE(0x8004, 0x1080);
+    rom.writeUInt32BE(0x1100, 0x1082);
+    rom.writeUInt16BE(0x0000, 0x1086);
+    Buffer.from([0x84, 0x00, 0x00, 0x00, 0x01, 0x80]).copy(rom, 0x1100);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const res = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/dune.png",
+      palettes: [["#000000", "#FF0000", "#00FF00"]],
+      viewport: { widthTiles: 2, heightTiles: 1 },
+      tiles: { address: "0x1000", format: "dune-lzss" },
+      planes: [{ address: "0x1080", format: "dune-lzss-list", width: 2 }], // height auto = 1
+    });
+    expect(res.success).toBe(true);
+    expect((res.data as any).tileCount).toBe(2);
+    const png = PNG.sync.read(fs.readFileSync(path.join(ws.root, "extracted", "test", "dune.png")));
+    expect(png.width).toBe(16);
+    expect(png.height).toBe(8);
+    const px = (x: number, y: number) => {
+      const o = (y * png.width + x) * 4;
+      return [png.data[o], png.data[o + 1], png.data[o + 2]];
+    };
+    expect(px(0, 0)).toEqual([255, 0, 0]);
+    expect(px(8, 0)).toEqual([0, 255, 0]);
+  });
+
+  it("валидирует аргументы, пути, палитры и неполные данные", async () => {
     expect((await tool.execute({ romPath: ws.romPath, outputPath: "../x.png", tiles: {}, planes: [] })).success).toBe(
       false,
     );
@@ -166,5 +199,181 @@ describe("TileDecoderTool", () => {
         })
       ).success,
     ).toBe(false);
+
+    const base = {
+      romPath: ws.romPath,
+      outputPath: "extracted/test/err.png",
+      palettes: [["#000000", "#FF0000"]],
+    };
+    // tiles.count invalid
+    expect(
+      (
+        await tool.execute({
+          ...base,
+          tiles: { address: 0x1000, format: "none", count: 0 },
+          planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+        })
+      ).success,
+    ).toBe(false);
+    // raw plane without height
+    expect(
+      (
+        await tool.execute({
+          ...base,
+          tiles: { address: 0x1000, format: "none", count: 1 },
+          planes: [{ address: 0x2000, format: "none", width: 1 }],
+        })
+      ).success,
+    ).toBe(false);
+    // invalid inline palette hex / channel / too many colors
+    for (const palettes of [[["#zzzzzz"]], [[[300, 0, 0]]], [Array(17).fill("#000000")]]) {
+      expect(
+        (
+          await tool.execute({
+            ...base,
+            palettes,
+            tiles: { address: 0x1000, format: "none", count: 1 },
+            planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+          })
+        ).success,
+      ).toBe(false);
+    }
+    // missing palettePath
+    expect(
+      (
+        await tool.execute({
+          romPath: ws.romPath,
+          outputPath: "extracted/test/err.png",
+          palettePath: "extracted/test/missing.json",
+          tiles: { address: 0x1000, format: "none", count: 1 },
+          planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+        })
+      ).success,
+    ).toBe(false);
+    // broken palette JSON
+    const brokenPalette = path.join(ws.root, "extracted", "test", "broken.json");
+    fs.mkdirSync(path.dirname(brokenPalette), { recursive: true });
+    fs.writeFileSync(brokenPalette, "{not json");
+    expect(
+      (
+        await tool.execute({
+          romPath: ws.romPath,
+          outputPath: "extracted/test/err.png",
+          palettePath: "extracted/test/broken.json",
+          tiles: { address: 0x1000, format: "none", count: 1 },
+          planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+        })
+      ).success,
+    ).toBe(false);
+
+    // odd LZSS plane stream -> bytesToWords error
+    const rom = fs.readFileSync(ws.romPath);
+    Buffer.from([0xfe, 0x03, 0x00, 0x00, 0x80]).copy(rom, 0x1200); // 3 bytes
+    Buffer.from([0xfe, 0x06, 0x00, 0x00, 0x80]).copy(rom, 0x1210); // 6 bytes = 3 words
+    fs.writeFileSync(ws.romPath, rom);
+    expect(
+      (
+        await tool.execute({
+          ...base,
+          tiles: { address: 0x1000, format: "none", count: 1 },
+          planes: [{ address: "0x1200", format: "dune-lzss", width: 2 }],
+        })
+      ).success,
+    ).toBe(false);
+    // auto-height remainder (3 words, width 2)
+    const remainder = await tool.execute({
+      ...base,
+      tiles: { address: 0x1000, format: "none", count: 1 },
+      planes: [{ address: "0x1210", format: "dune-lzss", width: 2 }],
+    });
+    expect(remainder.success).toBe(false);
+    expect(remainder.error).toMatch(/auto-height/i);
+    // explicit height expects more words than stream provides
+    const short = await tool.execute({
+      ...base,
+      tiles: { address: 0x1000, format: "none", count: 1 },
+      planes: [{ address: "0x1210", format: "dune-lzss", width: 2, height: 2 }],
+    });
+    expect(short.success).toBe(false);
+    expect(short.error).toMatch(/shorter than width\*height/i);
+  });
+
+  it("принимает абсолютный outputPath внутри extracted и отклоняет вне/symlink-escape", async () => {
+    writeSyntheticGraphics();
+    const inside = path.join(ws.root, "extracted", "test", "abs.png");
+    const ok = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: inside,
+      palettes: [["#000000", "#FF0000", "#00FF00"]],
+      viewport: { widthTiles: 1, heightTiles: 1 },
+      tiles: { address: 0x1000, format: "none", count: 1 },
+      planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+    });
+    expect(ok.success).toBe(true);
+    expect(fs.existsSync(inside)).toBe(true);
+
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agr-tile-outside-"));
+    try {
+      const outsideFile = path.join(outside, "outside.png");
+      const res = await tool.execute({
+        romPath: ws.romPath,
+        outputPath: outsideFile,
+        palettes: [["#000000", "#FF0000"]],
+        viewport: { widthTiles: 1, heightTiles: 1 },
+        tiles: { address: 0x1000, format: "none", count: 1 },
+        planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+      });
+      expect(res.success).toBe(false);
+      expect(fs.existsSync(outsideFile)).toBe(false);
+
+      const link = path.join(ws.root, "extracted", "escape");
+      fs.mkdirSync(path.join(ws.root, "extracted"), { recursive: true });
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+      const symlinkOut = await tool.execute({
+        romPath: ws.romPath,
+        outputPath: "extracted/escape/evil.png",
+        palettes: [["#000000", "#FF0000"]],
+        viewport: { widthTiles: 1, heightTiles: 1 },
+        tiles: { address: 0x1000, format: "none", count: 1 },
+        planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+      });
+      expect(symlinkOut.success).toBe(false);
+      expect(fs.existsSync(path.join(outside, "evil.png"))).toBe(false);
+
+      // palettePath symlink escape
+      fs.writeFileSync(path.join(outside, "palette.json"), JSON.stringify({ palettes: [{ colors: [{ rgb: [0, 0, 0] }] }] }));
+      const symlinkPalette = await tool.execute({
+        romPath: ws.romPath,
+        outputPath: "extracted/test/safe.png",
+        palettePath: "extracted/escape/palette.json",
+        viewport: { widthTiles: 1, heightTiles: 1 },
+        tiles: { address: 0x1000, format: "none", count: 1 },
+        planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+      });
+      expect(symlinkPalette.success).toBe(false);
+      expect(fs.existsSync(path.join(ws.root, "extracted", "test", "safe.png"))).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("отклоняет ROM, который через symlink/junction указывает вне workspace", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agr-rom-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "test.gen"), fs.readFileSync(ws.romPath));
+      const link = path.join(ws.root, "roms", "escape");
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+      const res = await tool.execute({
+        romPath: path.join(link, "test.gen"),
+        outputPath: "extracted/x.png",
+        palettes: [["#000000"]],
+        tiles: { address: 0x1000, format: "none", count: 1 },
+        planes: [{ address: 0x2000, format: "none", width: 1, height: 1 }],
+      });
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/escapes workspace/i);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
