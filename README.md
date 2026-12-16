@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–2: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты и детерминированный `inspect` с отчётом `header.md`. Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -75,13 +75,14 @@
 - Генерация детерминированного Markdown-отчёта (`workspace/extracted/<game>/header.md`)
 - Сохранение `RomInfo` в общем контексте для следующих агентов
 
-### 🎨 Извлечение графики (planned, Этап 3)
+### 🎨 Извлечение графики (реализовано, Этап 3)
 
-- Поиск тайлов и спрайтов по сигнатурам и паттернам
-- Декодирование planar 4bpp тайлов 8×8
-- Извлечение палитр (BGR 4-bit → RGB 8-bit)
-- Поддержка алгоритмов сжатия (Kosinski, Nemesis, Enigma)
-- Рендер в PNG через `pngjs`
+- Декодирование 4bpp тайлов Genesis 8×8 (2 пикселя/байт) через `TileDecoderTool`
+- Извлечение палитр CRAM (BGR 4-bit → RGB 8-bit) в `palette.json` через `PaletteExtractorTool`
+- Декодер LZSS-потоков и списков чанков Dune для тайлов и plane-слоёв
+- Детерминированный рендер сцены `viewport` в PNG через `pngjs` (флипы, палитровые линии, прозрачность)
+- `AssetHunterAgent`: анализ точки входа (первые 500 инструкций через r2), поиск ресурсов по `games-configs` или LLM, пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
+- Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
 ### 🎵 Извлечение звуков (planned, Этап 4)
 
@@ -114,9 +115,9 @@
 | Агент                | Статус          | Роль                                                     |
 | -------------------- | --------------- | -------------------------------------------------------- |
 | `RomInspectorAgent`  | реализован      | Детерминированно парсит заголовок и пишет `header.md`    |
-| `AssetHunterAgent`   | planned (Этап 3) | Находит графику/звуки, извлекает в PNG/JSON             |
+| `AssetHunterAgent`   | реализован      | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим |
 | `LogicAnalyzerAgent` | planned (Этап 5) | Дизассемблирует и переводит логику в TS                 |
-| `ReverserTeamLead`   | planned (Этап 3+) | Оркестратор пайплайна, коммитит результаты             |
+| `ReverserTeamLead`   | planned (Этап 5+) | Оркестратор пайплайна, коммитит результаты             |
 
 ### Инструменты (Tools)
 
@@ -128,8 +129,8 @@
 | `WorkspaceTool`           | реализован        | Файлы: чтение `extracted`/`roms`, запись только в `extracted` |
 | `GitTool`                 | реализован        | Read-only git (`status`/`log`/`diff`); `extracted` не коммитится |
 | `CommandTool`             | реализован        | Безопасный запуск CLI           |
-| `TileDecoderTool`         | planned (Этап 3)  | Декодирование тайлов в PNG      |
-| `PaletteExtractorTool`    | planned (Этап 3)  | Извлечение палитры              |
+| `TileDecoderTool`         | реализован        | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS) |
+| `PaletteExtractorTool`    | реализован        | Извлечение палитры CRAM в JSON  |
 | `SoundDriverDetectorTool` | planned (Этап 4)  | Определение звукового драйвера  |
 | `MidiConverterTool`       | planned (Этап 4)  | Конвертация в MIDI              |
 
@@ -147,7 +148,7 @@
 - **Runtime:** Node.js 24 + TypeScript
 - **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
-- **Графика (planned, Этап 3):** `pngjs` (рендер PNG)
+- **Графика (Этап 3):** `pngjs` (рендер PNG)
 - **Звук (planned, Этап 4):** `midi-writer-js` (генерация MIDI)
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
@@ -179,9 +180,13 @@ cp /path/to/Dune.gen "workspace/roms/dune/Dune - The Battle for Arrakis (USA).ge
 # Инспекция ROM (создаёт workspace/extracted/dune/header.md; LLM не требуется)
 docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
+# Извлечение графики заглавного экрана (для Dune использует games-configs/dune.json; LLM не требуется)
+docker-compose run --rm ai-reverser extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Палитра напрямую
+docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 
 # Заглушки следующих этапов (печатают "coming soon"):
-docker-compose run --rm ai-reverser extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -226,15 +231,17 @@ node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis 
 
 Результат: `workspace/extracted/dune/header.md` (детерминированный Markdown из `RomInfo`), плюс `RomInfo`/`gameConfig` сохраняются в общем контексте.
 
-#### Planned (Этап 3): `extract-palette`
-
-Команда `extract-palette` пока явно отвечает `not implemented`. Целевой пример после реализации:
+#### Реализовано (Этап 3): `extract-graphics` и `extract-palette`
 
 ```bash
-node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x1A0000 32
+# Пайплайн: RomInspectorAgent → AssetHunterAgent → PaletteExtractorTool + TileDecoderTool
+node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Палитра напрямую (смещение в ROM, число цветов)
+node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 ```
 
-Результат: `workspace/extracted/dune/graphics/palette.json`.
+Результат: `workspace/extracted/dune/graphics/title_screen.png` (320×224) и `workspace/extracted/dune/graphics/palette.json`.
 
 #### Planned (Этап 5): `analyze-function`
 

@@ -41,7 +41,7 @@ describe("CLI smoke: inspect", () => {
   });
 
   it("явно сообщает о нереализованной команде и неизвестной команде", () => {
-    const notImplemented = spawnSync(process.execPath, [distEntry, "extract-palette"], {
+    const notImplemented = spawnSync(process.execPath, [distEntry, "analyze-function"], {
       cwd: repoRoot,
       encoding: "utf-8",
     });

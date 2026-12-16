@@ -3,6 +3,9 @@ import { config } from "dotenv";
 import { messageBus } from "./core/message-bus.js";
 import { sharedContext } from "./core/shared-context.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
+import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
+import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
+import { createLLMProvider, LLMProvider } from "./core/llm-provider.js";
 
 config();
 
@@ -25,16 +28,34 @@ AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
 
 Usage:
   node dist/index.js inspect <rom-path>
-  node dist/index.js extract-graphics <rom-path>      (planned)
+  node dist/index.js extract-graphics <rom-path>
+  node dist/index.js extract-palette <rom-path> <address> [colorCount] [outputPath]
   node dist/index.js extract-sounds <rom-path>        (planned)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
-  node dist/index.js extract-palette                  (not implemented)
   node dist/index.js analyze-function                 (not implemented)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 `);
+}
+
+function createOptionalLLM(): LLMProvider | undefined {
+  const apiKey = process.env.OPENAI_API_KEY;
+  const model = process.env.OPENAI_MODEL || "gpt-4o";
+  if (!apiKey || !apiKey.trim()) return undefined;
+  try {
+    return createLLMProvider({
+      provider: "openai",
+      apiKey,
+      model,
+      ...(process.env.OPENAI_BASE_URL ? { baseURL: process.env.OPENAI_BASE_URL } : {}),
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 async function main(): Promise<void> {
@@ -51,7 +72,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  if (command === "extract-palette" || command === "analyze-function") {
+  if (command === "analyze-function") {
     console.error(`Command '${command}' is not implemented yet (planned for later ROADMAP stages).`);
     process.exit(1);
   }
@@ -72,10 +93,42 @@ async function main(): Promise<void> {
       console.log(result);
       break;
     }
-    case "extract-graphics":
-      messageBus.log("Main", "info", "Running graphics extraction...");
-      console.log("Graphics extraction - coming soon");
+    case "extract-palette": {
+      const addressArg = process.argv[4];
+      if (!addressArg) {
+        console.error("Error: palette address is required");
+        printUsage();
+        process.exit(1);
+      }
+      const colorCount = process.argv[5] ? Number(process.argv[5]) : 16;
+      messageBus.log("Main", "info", "Running palette extraction...");
+      await new RomInspectorAgent().inspect(romPath);
+      const game = sharedContext.getContext().currentGame;
+      const outputPath = process.argv[6] ?? `extracted/${game}/graphics/palette.json`;
+      const tool = new PaletteExtractorTool();
+      const result = await tool.execute({
+        romPath,
+        address: addressArg,
+        colorCount,
+        outputPath,
+      });
+      if (!result.success) {
+        console.error(`Palette extraction failed: ${result.error}`);
+        process.exit(1);
+      }
+      console.log(`Palette saved: workspace/${outputPath}`);
       break;
+    }
+    case "extract-graphics": {
+      messageBus.log("Main", "info", "Running graphics extraction...");
+      const inspector = new RomInspectorAgent();
+      await inspector.inspect(romPath);
+      const hunter = new AssetHunterAgent({ llm: createOptionalLLM() });
+      const result = await hunter.hunt(romPath);
+      console.log(`Title screen: workspace/${result.titleScreenPath}`);
+      console.log(`Palette: workspace/${result.palettePath}`);
+      break;
+    }
     case "extract-sounds":
       messageBus.log("Main", "info", "Running sound extraction...");
       console.log("Sound extraction - coming soon");

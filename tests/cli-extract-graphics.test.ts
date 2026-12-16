@@ -1,0 +1,96 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { execFileSync, spawnSync } from "child_process";
+import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
+
+const repoRoot = process.cwd();
+const distEntry = path.join(repoRoot, "dist", "index.js");
+const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+
+let ws: ReturnType<typeof makeTmpWorkspace>;
+let prev: string | undefined;
+
+beforeAll(() => {
+  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
+});
+
+beforeEach(() => {
+  ws = makeTmpWorkspace();
+  prev = process.env.WORKSPACE_PATH;
+  process.env.WORKSPACE_PATH = ws.root;
+
+  const rom = fs.readFileSync(ws.romPath);
+  const tiles = Buffer.alloc(64);
+  for (let y = 0; y < 8; y++) {
+    tiles[y * 4] = 0x11;
+    tiles[y * 4 + 1] = 0x11;
+  }
+  tiles.fill(0x22, 32, 64);
+  tiles.copy(rom, 0x4000);
+  rom.writeUInt16BE(0x0000, 0x5000);
+  rom.writeUInt16BE(0x0001, 0x5002);
+  rom.writeUInt16BE(0x0000, 0x5004);
+  rom.writeUInt16BE(0x0001, 0x5006);
+  rom.writeUInt16BE(0x0000, 0x6000);
+  rom.writeUInt16BE(0x000e, 0x6002);
+  fs.writeFileSync(ws.romPath, rom);
+
+  const configDir = path.join(ws.root, "games-configs");
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(configDir, "test-game.json"),
+    JSON.stringify({
+      id: "test-game",
+      name: "Test Game",
+      romFile: "test.gen",
+      soundDriver: "custom",
+      knownCompression: [],
+      graphics: {
+        titleScreen: {
+          tiles: { address: "0x4000", format: "none", count: 2 },
+          planes: [{ address: "0x5000", format: "none", width: 2, height: 2 }],
+          paletteSegments: [{ address: "0x6000", paletteCount: 1 }],
+          viewport: { widthTiles: 2, heightTiles: 2 },
+        },
+      },
+    }),
+  );
+});
+
+afterEach(() => {
+  ws.cleanup();
+  prev === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prev);
+});
+
+describe("CLI smoke: extract-graphics / extract-palette", () => {
+  it("extract-graphics создаёт title_screen.png и palette.json без LLM", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-graphics", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "graphics", "title_screen.png"))).toBe(true);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "graphics", "palette.json"))).toBe(true);
+  });
+
+  it("extract-palette сохраняет JSON по указанному цвету", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath, "0x6000", "16"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    const paletteFile = path.join(ws.root, "extracted", "test-game", "graphics", "palette.json");
+    expect(fs.existsSync(paletteFile)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(paletteFile, "utf-8")).colorCount).toBe(16);
+
+    const missingAddress = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missingAddress.status).toBe(1);
+  });
+});

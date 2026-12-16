@@ -3,13 +3,45 @@
   "name": "Dune: The Battle for Arrakis",
   "romFile": "dune/Dune - The Battle for Arrakis (USA).gen",
   "soundDriver": "GEMS",
-  "knownCompression": ["kosinski", "nemesis"],
+  "knownCompression": ["dune-lzss"],
   "knownAddresses": {
-    "titleScreenGraphics": "0x1A0000",
-    "titleScreenPalette": "0x1A0000",
-    "mainTheme": "0x1B0000",
-    "unitStructs": "0xFF0000",
-    "gameLoop": "0x4000"
+    "titleScreenTiles": "0x0B293E",
+    "titleScreenPlaneB": "0x0C5E0C",
+    "titleScreenPlaneA": "0x0C627C",
+    "titleScreenPalette0": "0x0A6D98",
+    "titleScreenPalettes1to3": "0x0A6E38"
   },
-  "notes": "RTS game by Cryo Interactive / Virgin Games. Uses GEMS sound driver. Graphics compressed with Kosinski."
+  "graphics": {
+    "titleScreen": {
+      "tiles": {
+        "address": "0x0B293E",
+        "format": "dune-lzss-list"
+      },
+      "planes": [
+        {
+          "address": "0x0C5E0C",
+          "format": "dune-lzss-list",
+          "width": 128,
+          "height": 32,
+          "offsetX": 88,
+          "offsetY": 0
+        },
+        {
+          "address": "0x0C627C",
+          "format": "dune-lzss-list",
+          "width": 128,
+          "height": 32,
+          "offsetX": 64,
+          "offsetY": 0,
+          "transparentColor0": true
+        }
+      ],
+      "paletteSegments": [
+        { "address": "0x0A6D98", "paletteCount": 1 },
+        { "address": "0x0A6E38", "paletteCount": 3 }
+      ],
+      "viewport": { "widthTiles": 40, "heightTiles": 28 }
+    }
+  },
+  "notes": "RTS game by Westwood Studios / Virgin Games. Uses GEMS sound driver. Title screen scenes use custom LZSS chunk streams and a 128x32 nametable layout with per-plane horizontal scroll (credits panel on the left, title panel on the right)."
 }

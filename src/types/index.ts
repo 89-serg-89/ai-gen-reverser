@@ -74,6 +74,44 @@ export interface ExtractedAsset {
   metadata: Record<string, unknown>;
 }
 
+export type GraphicDataFormat = "none" | "dune-lzss" | "dune-lzss-list";
+
+export interface TileSourceConfig {
+  address: string | number;
+  format?: GraphicDataFormat;
+  count?: number;
+}
+
+export interface PlaneConfig {
+  address: string | number;
+  format?: GraphicDataFormat;
+  width: number;
+  height?: number;
+  offsetX?: number;
+  offsetY?: number;
+  transparentColor0?: boolean;
+}
+
+export interface PaletteSegmentConfig {
+  address: string | number;
+  paletteCount?: number;
+  colorCount?: number;
+}
+
+export interface TitleScreenConfig {
+  tiles: TileSourceConfig;
+  planes: PlaneConfig[];
+  paletteSegments: PaletteSegmentConfig[];
+  viewport?: {
+    widthTiles?: number;
+    heightTiles?: number;
+  };
+}
+
+export interface GameGraphicsConfig {
+  titleScreen?: TitleScreenConfig;
+}
+
 export interface GameConfig {
   id: string;
   name: string;
@@ -81,4 +119,6 @@ export interface GameConfig {
   soundDriver: "GEMS" | "SMPS" | "custom";
   knownCompression: string[];
   knownAddresses?: Record<string, string>;
+  graphics?: GameGraphicsConfig;
+  notes?: string;
 }
