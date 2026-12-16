@@ -1,5 +1,11 @@
 # Аудит ai-gen-reverser
 
+> **Статус: ВЫПОЛНЕН (2026-12-16).** Все пункты P0, P1, P2 и пробелы тестов закрыты в рабочем дереве.
+> Проверки на хосте: `npm test` — 13 файлов, 90 passed | 2 skipped (r2-тесты пропущены, т.к. radare2 отсутствует на хосте);
+> `npm run typecheck` и `npm run build` — успешно.
+> Проверки в Docker: `docker compose build` — успешно; `docker compose run --rm --entrypoint npm ai-reverser test` — 13 файлов, 92 passed (включая r2-тесты и Dune ROM).
+> Детали выполнения — в разделе «Статус выполнения» в конце документа.
+
 Дата: 2026-12-15
 Аудируемый коммит: `3a5775c work step 1` (рабочее дерево содержит незакоммиченные правки `README.md` и неотслеживаемые `AGENTS.md`, `.opencode/`, `opencode.json`).
 
@@ -187,3 +193,18 @@
 **Оценка трудоёмкости:**
 - **Этап 2:** ~2–3 рабочих дня (ROADMAP закладывает 1 день — нереалистично с учётом P0-1/P0-2/P0-3 и тестов; при жёстком фокусе только на `header.md` и без хардненинга P1 — ~1.5–2 дня).
 - **Этап 3 (первая победа — графика Dune):** ~4–6 рабочих дней вместо заявленных 3. Состав: `PaletteExtractorTool` + `TileDecoderTool` (PNG через `pngjs`) с тестами на фикстуре (~1–1.5 дня), `AssetHunterAgent` с промптом/итеративным поиском VDP/адресов (~1.5–2 дня), интеграция `Inspector -> AssetHunter -> TileDecoder` и автокоммит (~0.5–1 день), отладка на реальном ROM Dune с неопределённостью форматов/сжатия и валидацией результата (~1–1.5 дня). Основные риски: недетерминизм LLM при поиске тайлов/палитры, отсутствие проверенного адреса заглавного экрана (в `dune.json` указаны предположительные адреса `0x1A0000` для графики и палитры одновременно) и неготовность Git/безопасности из Этапа 2.
+
+## Статус выполнения (2026-12-16)
+
+- **P0-1:** исправлен OpenAI-маппинг (`tool_calls`/`tool_call_id`), assistant добавляется при пустом content с tool calls, история сбрасывается между `run()`, добавлены `maxIterations` и тесты agent-цикла.
+- **P0-2:** добавлен детерминированный `renderHeaderMarkdown` (`src/core/report-renderer.ts`); `RomInspectorAgent` без LLM парсит ROM, пишет `workspace/extracted/<game>/header.md`, обновляет `sharedContext`; `<game>` определяется из `games-configs` или slug.
+- **P0-3 / P1-2:** `GitTool` коммитит только явные пути внутри `workspace/extracted`, `.gitignore` пропускает `header.md`/JSON, отсутствие `.git` даёт понятную ошибку, Docker-монтирование `.git` задокументировано; добавлены тесты `GitTool`.
+- **P1-1:** `CommandPolicy` проверяет bare-relative и Windows-пути, убран `node`, ограничены `git`-подкоманды/флаги, `find`, `rm/mv/cp/mkdir`, r2 payload (`\n`, `.`, `-w`), `grep -f/--file`, `xxd` (запись только в `extracted`), `wc --files0-from`; добавлены негативные тесты.
+- **P1-3:** `WorkspaceTool` ограничивает запись/удаление зоной `extracted`, чтение — `extracted`/`roms`, проверяет `realpath` против symlink-escape; `AssetExtractorTool` также проверяет `realpath` outputPath; добавлены тесты.
+- **P1-4 / P1-5:** безопасный `parseToolArguments`, проверка API-ключа, `baseURL`, пустой `tools` не передаётся, обработка пустого ответа; CLI валидирует команду до запуска, `extract-palette`/`analyze-function` явно `not implemented`, лишние npm-скрипты удалены.
+- **P2-1:** `HEADER_END = 0x200`, предупреждение о пустом region, тесты усечённого заголовка и предупреждений.
+- **P2-2:** путь Dune ROM синхронизирован в `fixture-rom.ts`, `dune.json`, README; Dune-парсер проходит в тестах.
+- **P2-3:** README приведён к фактическому состоянию (planned/implemented), исправлены code fences и Z80 RAM в `knowledge/`, `package.json` очищен от нереализованных скриптов.
+- **P2-4:** `SharedContextManager` используется агентом и покрыт тестами; добавлены тесты `MessageBus`.
+- **P2-5:** добавлен `.dockerignore`, Dockerfile работает от `node`, compose без `version`; Dockerfile исправлен под Debian bookworm (пакет `radare2` отсутствует в apt — устанавливается официальный `.deb` radare2 6.2.6 из GitHub releases; `hexdump`/`xxd`/`file` ставятся из bookworm-пакетов `bsdextrautils`/`xxd`/`file`).
+- **Пробелы тестов:** добавлены тесты `BaseAgent`, `OpenAIProvider`, `renderHeaderMarkdown`, `RomInspectorAgent`, `GitTool`, `CommandTool` (реальное выполнение, ошибки, таймаут), `WorkspaceTool`, `AssetExtractorTool`, `CommandPolicy`, `RomParserTool`, `SharedContextManager`, `MessageBus`, CLI smoke `inspect`; Dune-тест парсера теперь запускается. В Docker пройдены все 92 теста, включая r2-дизассемблирование фикстуры и Dune ROM; на хосте без radare2 пропущены 2 r2-теста.

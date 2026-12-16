@@ -1,12 +1,13 @@
 import * as fs from "fs/promises";
 import * as path from "path";
-import { getWorkspaceRoot, isInside } from "./path-guard.js";
+import { getWorkspaceRoot, isInside, resolveRealPath } from "./path-guard.js";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
 
 export class WorkspaceTool implements Tool {
   name = "workspace";
-  description = "Работа с файлами в workspace (чтение, запись, создание директорий, список файлов)";
+  description =
+    "Работа с файлами в workspace: чтение из extracted/roms, запись/создание/удаление только в workspace/extracted";
 
   parameters = {
     type: "object",
@@ -32,13 +33,31 @@ export class WorkspaceTool implements Tool {
     const action = args.action as string;
     const filePath = args.path as string;
     const fileContent = args.content as string;
-    const basePath = getWorkspaceRoot();
-    const fullPath = path.resolve(basePath, filePath);
-    if (!isInside(basePath, fullPath)) {
+    const workspaceRoot = getWorkspaceRoot();
+    const extractedRoot = path.join(workspaceRoot, "extracted");
+    const romsRoot = path.join(workspaceRoot, "roms");
+    const fullPath = path.resolve(workspaceRoot, filePath);
+
+    if (!isInside(workspaceRoot, fullPath)) {
       return { toolCallId: "", success: false, error: `Path escapes workspace: ${filePath}` };
     }
 
+    const writable = action === "write" || action === "mkdir" || action === "delete";
+    const allowedRoots = writable ? [extractedRoot] : [extractedRoot, romsRoot];
+
     try {
+      const realPath = await resolveRealPath(fullPath);
+      if (!allowedRoots.some((root) => isInside(root, realPath))) {
+        return {
+          toolCallId: "",
+          success: false,
+          error:
+            action === "read" || action === "list"
+              ? `Read is allowed only inside workspace/extracted or workspace/roms: ${filePath}`
+              : `Write/delete is allowed only inside workspace/extracted: ${filePath}`,
+        };
+      }
+
       switch (action) {
         case "read": {
           const data = await fs.readFile(fullPath, "utf-8");
@@ -63,6 +82,9 @@ export class WorkspaceTool implements Tool {
         }
 
         case "delete": {
+          if (path.resolve(fullPath) === path.resolve(extractedRoot)) {
+            return { toolCallId: "", success: false, error: "Refusing to delete workspace/extracted root" };
+          }
           await fs.rm(fullPath, { recursive: true, force: true });
           return { toolCallId: "", success: true, data: { deleted: filePath } };
         }

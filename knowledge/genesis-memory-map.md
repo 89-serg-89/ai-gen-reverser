@@ -5,7 +5,7 @@
 | Address Range       | Size  | Description       |
 | ------------------- | ----- | ----------------- |
 | 0x000000 - 0x3FFFFF | 4 MB  | ROM (Cart)        |
-| 0xA00000 - 0xA0FFFF | 64 KB | Z80 RAM (Sound)   |
+| 0xA00000 - 0xA01FFF | 8 KB  | Z80 RAM (Sound)   |
 | 0xA10000 - 0xA10FFF | 4 KB  | I/O (Controllers) |
 | 0xA11000 - 0xA11FFF | 4 KB  | Expansion         |
 | 0xC00000 - 0xC0000F | 16 B  | VDP Registers     |
@@ -23,14 +23,14 @@
 
 ### Common VDP Commands
 
-\`\`\`
+```
 ; Set VDP register
 MOVE.W #$8004, $C00004 ; Set register 0 = 4
 
 ; Write to VRAM
 MOVE.L #$40000000, $C00004 ; Set VRAM write address
 MOVE.W #$1234, $C00000 ; Write data
-\`\`\`
+```
 
 ## Z80 Sound CPU
 
@@ -61,11 +61,11 @@ MOVE.W #$1234, $C00000 ; Write data
 
 ### Reading Controller
 
-\`\`\`
+```
 ; Read Controller 1
 MOVE.B $A10003, D0
 ANDI.B #$C0, D0 ; Filter button states
-\`\`\`
+```
 
 ## Interrupts
 

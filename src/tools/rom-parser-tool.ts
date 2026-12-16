@@ -3,12 +3,12 @@ import { Tool, ToolResult, RomInfo } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
 import { resolveInsideWorkspace } from "./path-guard.js";
 
-const HEADER_END = 0x1b0; // обязательная часть заголовка заканчивается RAM end на 0x1AC
+const HEADER_END = 0x200; // заголовок Genesis включает region (0x1F0–0x1F3) и заканчивается на 0x1FF
 
 export class RomParserTool implements Tool {
   name = "parse_rom_header";
   description =
-    "Парсит заголовок Sega Genesis ROM (0x100–0x1AF): название, copyright, ROM/RAM адреса, чексумма, точка входа. ROM должен лежать внутри workspace.";
+    "Парсит заголовок Sega Genesis ROM (0x100–0x1FF): название, copyright, ROM/RAM адреса, region, чексумма, точка входа. ROM должен лежать внутри workspace.";
 
   parameters = {
     type: "object",
@@ -70,6 +70,7 @@ export class RomParserTool implements Tool {
     const warnings: string[] = [];
     if (!consoleName.toUpperCase().includes("SEGA"))
       warnings.push("Console name не содержит SEGA — возможно, это не Genesis ROM");
+    if (!region) warnings.push("Region не указан в заголовке");
     if (checksum !== calculatedChecksum)
       warnings.push(
         `Checksum mismatch: stored 0x${checksum.toString(16)}, calculated 0x${calculatedChecksum.toString(16)}`,

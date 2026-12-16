@@ -41,27 +41,27 @@
 
 ### Reading Controller
 
-\`\`\`
+```
 ReadJoystick1:
 MOVE.B $A10003, D0    ; Read controller port 1
     ANDI.B  #$C0, D0 ; Mask for button states
 RTS
-\`\`\`
+```
 
 ### VDP DMA Transfer
 
-\`\`\`
+```
 SetupDMA:
 MOVE.L #$94009300, $C00004 ; Set DMA length
 MOVE.L #$96009500, $C00004 ; Set source address
 MOVE.W #$9700, $C00004 ; Source bank
 MOVE.L #$40000080, $C00004 ; VRAM destination + DMA
 RTS
-\`\`\`
+```
 
 ### Wait for VBlank
 
-\`\`\`
+```
 WaitVBlank:
 MOVE.W SR, -(SP) ; Save status
 ORI.W #$0700, SR ; Disable interrupts
@@ -70,4 +70,4 @@ BTST #7, $C00004 ; Check VBlank flag
 BEQ WaitLoop
 MOVE.W (SP)+, SR ; Restore status
 RTS
-\`\`\`
+```

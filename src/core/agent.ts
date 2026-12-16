@@ -1,19 +1,27 @@
 import { Agent, Message, Tool, ToolCall, ToolResult } from "../types/index.js";
-import { OpenAIProvider, LLMResponse } from "./llm-provider.js";
+import { LLMProvider, LLMResponse } from "./llm-provider.js";
 import { messageBus } from "./message-bus.js";
+
+function serializeToolResult(data: unknown): string {
+  if (data === undefined) return "{}";
+  const serialized = JSON.stringify(data);
+  return serialized === undefined ? "{}" : serialized;
+}
 
 export class BaseAgent implements Agent {
   name: string;
   systemPrompt: string;
   tools: Tool[];
-  private llm: OpenAIProvider;
+  private llm: LLMProvider;
   private messages: Message[] = [];
+  private maxIterations: number;
 
-  constructor(name: string, systemPrompt: string, tools: Tool[], llm: OpenAIProvider) {
+  constructor(name: string, systemPrompt: string, tools: Tool[], llm: LLMProvider, maxIterations = 20) {
     this.name = name;
     this.systemPrompt = systemPrompt;
     this.tools = tools;
     this.llm = llm;
+    this.maxIterations = maxIterations;
   }
 
   async run(task: string): Promise<string> {
@@ -25,38 +33,61 @@ export class BaseAgent implements Agent {
     ];
 
     let iterations = 0;
-    const maxIterations = 20;
 
-    while (iterations < maxIterations) {
+    while (iterations < this.maxIterations) {
       iterations++;
 
       const response: LLMResponse = await this.llm.chat(this.messages, this.tools);
+      const toolCalls = response.toolCalls ?? [];
 
-      if (response.content) {
-        this.messages.push({
+      if (response.content || toolCalls.length > 0) {
+        const assistantMessage: Message = {
           role: "assistant",
-          content: response.content,
-          toolCalls: response.toolCalls,
-        });
+          content: response.content ?? "",
+        };
+        if (toolCalls.length > 0) {
+          assistantMessage.toolCalls = toolCalls;
+        }
+        this.messages.push(assistantMessage);
       }
 
-      if (!response.toolCalls || response.toolCalls.length === 0) {
+      if (toolCalls.length === 0) {
+        if (!response.content) {
+          messageBus.log(
+            this.name,
+            "warn",
+            `Task completed without content (finishReason: ${response.finishReason})`,
+          );
+        }
         messageBus.log(this.name, "info", `Task completed after ${iterations} iterations`);
         return response.content;
       }
 
-      for (const toolCall of response.toolCalls) {
-        const result = await this.executeTool(toolCall);
+      for (const toolCall of toolCalls) {
+        let result: ToolResult;
+        if (toolCall.parseError) {
+          result = {
+            toolCallId: toolCall.id,
+            success: false,
+            error: `Invalid tool arguments JSON: ${toolCall.parseError}`,
+          };
+          messageBus.log(this.name, "warn", result.error ?? "Invalid tool arguments");
+        } else {
+          result = await this.executeTool(toolCall);
+        }
+        result = { ...result, toolCallId: toolCall.id };
 
         this.messages.push({
           role: "tool",
-          content: result.success ? JSON.stringify(result.data) : `Error: ${result.error}`,
+          content: result.success
+            ? serializeToolResult(result.data)
+            : `Error: ${result.error ?? "Unknown tool error"}`,
           toolCallId: toolCall.id,
         });
       }
     }
 
-    throw new Error(`Agent ${this.name} exceeded max iterations (${maxIterations})`);
+    throw new Error(`Agent ${this.name} exceeded max iterations (${this.maxIterations})`);
   }
 
   private async executeTool(toolCall: ToolCall): Promise<ToolResult> {
@@ -76,7 +107,7 @@ export class BaseAgent implements Agent {
     try {
       const result = await tool.execute(toolCall.arguments);
       messageBus.log(this.name, "debug", `Tool ${toolCall.name} completed`, result);
-      return result;
+      return { ...result, toolCallId: toolCall.id };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       messageBus.log(this.name, "error", `Tool ${toolCall.name} failed: ${errorMessage}`);

@@ -1,0 +1,58 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { execFileSync, spawnSync } from "child_process";
+import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
+
+const repoRoot = process.cwd();
+const distEntry = path.join(repoRoot, "dist", "index.js");
+const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+
+let ws: ReturnType<typeof makeTmpWorkspace>;
+let prev: string | undefined;
+
+beforeAll(() => {
+  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
+});
+
+beforeEach(() => {
+  ws = makeTmpWorkspace();
+  prev = process.env.WORKSPACE_PATH;
+  process.env.WORKSPACE_PATH = ws.root;
+});
+
+afterEach(() => {
+  ws.cleanup();
+  prev === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prev);
+});
+
+describe("CLI smoke: inspect", () => {
+  it("создаёт header.md по фикстуре ROM без LLM", () => {
+    const run = spawnSync(process.execPath, [distEntry, "inspect", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("# ROM Header Report — TEST ROM (DOMESTIC)");
+    const reportPath = path.join(ws.root, "extracted", "test-rom-domestic", "header.md");
+    expect(fs.existsSync(reportPath)).toBe(true);
+    expect(fs.readFileSync(reportPath, "utf-8")).toContain("| Checksum valid | yes |");
+  });
+
+  it("явно сообщает о нереализованной команде и неизвестной команде", () => {
+    const notImplemented = spawnSync(process.execPath, [distEntry, "extract-palette"], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+    });
+    expect(notImplemented.status).toBe(1);
+    expect(notImplemented.stderr).toMatch(/not implemented/);
+
+    const unknown = spawnSync(process.execPath, [distEntry, "nope", ws.romPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+    });
+    expect(unknown.status).toBe(1);
+    expect(unknown.stderr).toMatch(/Unknown command/);
+  });
+});

@@ -1,48 +1,128 @@
-import { BaseAgent } from "../core/agent.js";
-import { OpenAIProvider } from "../core/llm-provider.js";
+import * as fs from "fs/promises";
+import * as path from "path";
+import { GameConfig, RomInfo } from "../types/index.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import { RomParserTool } from "../tools/rom-parser-tool.js";
 import { GitTool } from "../tools/git-tool.js";
+import { getWorkspaceRoot, resolveInsideWorkspace } from "../tools/path-guard.js";
 import { messageBus } from "../core/message-bus.js";
+import { sharedContext } from "../core/shared-context.js";
+import { renderHeaderMarkdown } from "../core/report-renderer.js";
 
-export class RomInspectorAgent extends BaseAgent {
-  constructor(llm: OpenAIProvider) {
-    super(
-      "RomInspector",
-      `Ты — RomInspectorAgent, специализированный AI-агент для анализа ROM-файлов Sega Genesis/Mega Drive.
+export interface InspectOptions {
+  /** Явный id игры для каталога workspace/extracted/<game> */
+  game?: string;
+  /** Сделать git commit только файлов отчёта (при наличии .git) */
+  commit?: boolean;
+}
 
-## Твоя задача:
-1. Прочитать заголовок ROM (адреса 0x100-0x1AC)
-2. Извлечь название игры, copyright, адреса ROM/RAM
-3. Проверить контрольную сумму
-4. Сгенерировать структурированный Markdown-отчёт
-5. Сохранить отчёт в workspace/extracted/<game>/header.md
-6. Сделать git commit с результатами
+export function slugifyGameName(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "game";
+}
 
-## Формат заголовка Sega Genesis:
-| Адрес | Размер | Описание |
-|-------|--------|----------|
-| 0x100 | 16 | Console name |
-| 0x110 | 16 | Copyright |
-| 0x120 | 48 | Domestic name |
-| 0x150 | 48 | Overseas name |
-| 0x180 | 14 | Product type |
-| 0x18E | 2 | Checksum |
-| 0x1A0 | 4 | ROM start |
-| 0x1A4 | 4 | ROM end |
-| 0x1A8 | 4 | RAM start |
-| 0x1AC | 4 | RAM end |
+function normalizePathForMatch(value: string): string {
+  return value.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
 
-Используй инструмент parse_rom_header для чтения заголовка, затем сохрани результат через workspace.`,
-      [new WorkspaceTool(), new RomParserTool(), new GitTool()],
-      llm,
-    );
+async function loadGameConfigs(workspaceRoot: string): Promise<GameConfig[]> {
+  const configDir = path.join(workspaceRoot, "games-configs");
+  try {
+    const entries = await fs.readdir(configDir, { withFileTypes: true });
+    const configs: GameConfig[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      try {
+        const raw = await fs.readFile(path.join(configDir, entry.name), "utf-8");
+        const parsed = JSON.parse(raw) as Partial<GameConfig>;
+        if (typeof parsed.id === "string" && typeof parsed.romFile === "string") {
+          configs.push(parsed as GameConfig);
+        }
+      } catch {
+        messageBus.log("RomInspector", "warn", `Не удалось прочитать конфиг игры: ${entry.name}`);
+      }
+    }
+    return configs;
+  } catch {
+    return [];
   }
+}
 
-  async inspect(romPath: string): Promise<string> {
+function findMatchingConfig(configs: GameConfig[], workspaceRoot: string, absRomPath: string): GameConfig | undefined {
+  const romsRoot = path.join(workspaceRoot, "roms");
+  const candidates = [
+    path.relative(workspaceRoot, absRomPath),
+    path.relative(romsRoot, absRomPath),
+    path.basename(absRomPath),
+  ].map(normalizePathForMatch);
+
+  return configs.find((config) => {
+    const romFile = normalizePathForMatch(config.romFile);
+    return candidates.some((candidate) => candidate === romFile || candidate.endsWith(`/${romFile}`));
+  });
+}
+
+export class RomInspectorAgent {
+  name = "RomInspector";
+  private parser = new RomParserTool();
+  private workspace = new WorkspaceTool();
+  private git = new GitTool();
+
+  async inspect(romPath: string, options: InspectOptions = {}): Promise<string> {
     messageBus.log(this.name, "info", `Inspecting ROM: ${romPath}`);
-    return this.run(
-      `Проанализируй ROM файл: ${romPath}. Прочитай заголовок, извлеки метаданные и создай отчёт в workspace/extracted/`,
-    );
+
+    const parsed = await this.parser.execute({ romPath });
+    if (!parsed.success || !parsed.data) {
+      throw new Error(`Failed to parse ROM header: ${parsed.error ?? "unknown error"}`);
+    }
+    const info = parsed.data as RomInfo;
+
+    const workspaceRoot = getWorkspaceRoot();
+    const absRomPath = resolveInsideWorkspace(romPath) ?? path.resolve(romPath);
+    const configs = await loadGameConfigs(workspaceRoot);
+    const gameConfig = findMatchingConfig(configs, workspaceRoot, absRomPath);
+    const game = options.game
+      ? slugifyGameName(options.game)
+      : gameConfig
+        ? slugifyGameName(gameConfig.id)
+        : slugifyGameName(info.name || path.basename(absRomPath, path.extname(absRomPath)));
+
+    const relativeRomPath = path.relative(workspaceRoot, absRomPath).split(path.sep).join("/");
+    const report = renderHeaderMarkdown(info, { game, romPath: relativeRomPath });
+    const relativeReportPath = `extracted/${game}/header.md`;
+
+    const writeResult = await this.workspace.execute({
+      action: "write",
+      path: relativeReportPath,
+      content: report,
+    });
+    if (!writeResult.success) {
+      throw new Error(`Failed to save header report: ${writeResult.error ?? "unknown error"}`);
+    }
+
+    sharedContext.setRomPath(romPath);
+    sharedContext.setRomInfo(info);
+    sharedContext.setCurrentGame(game);
+    if (gameConfig) sharedContext.setGameConfig(gameConfig);
+
+    messageBus.log(this.name, "info", `Header report saved: workspace/${relativeReportPath}`);
+
+    if (options.commit) {
+      const commitResult = await this.git.execute({
+        action: "commit",
+        message: `step 2: header report for ${game}`,
+        files: [relativeReportPath],
+      });
+      if (!commitResult.success) {
+        messageBus.log(this.name, "warn", `Git commit skipped: ${commitResult.error}`);
+      }
+    }
+
+    return report;
   }
 }

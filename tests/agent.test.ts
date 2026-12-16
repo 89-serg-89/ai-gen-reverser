@@ -1,0 +1,170 @@
+import { describe, it, expect } from "vitest";
+import { BaseAgent } from "../src/core/agent.js";
+import { toOpenAIMessages, LLMProvider, LLMResponse } from "../src/core/llm-provider.js";
+import { Message, Tool, ToolCall } from "../src/types/index.js";
+
+class FakeLLM implements LLMProvider {
+  requests: Message[][] = [];
+  constructor(private responses: LLMResponse[]) {}
+
+  async chat(messages: Message[]): Promise<LLMResponse> {
+    this.requests.push(messages.map((m) => ({ ...m, toolCalls: m.toolCalls ? [...m.toolCalls] : undefined })));
+    const response = this.responses.shift();
+    if (!response) throw new Error("No fake response left");
+    return response;
+  }
+}
+
+function makeTool(name: string, execute: Tool["execute"]): Tool {
+  return { name, description: name, parameters: { type: "object", properties: {} }, execute };
+}
+
+describe("BaseAgent: agent-цикл и формат сообщений", () => {
+  it("добавляет assistant с tool_calls даже при пустом content и затем tool-сообщения", async () => {
+    const llm = new FakeLLM([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "call_1", name: "echo", arguments: { value: "hi" } }],
+      },
+      { content: "done", finishReason: "stop" },
+    ]);
+    const tool = makeTool("echo", async (args) => ({
+      toolCallId: "",
+      success: true,
+      data: { echoed: args.value },
+    }));
+    const agent = new BaseAgent("Test", "system", [tool], llm);
+
+    const result = await agent.run("task");
+    expect(result).toBe("done");
+
+    const secondRequest = llm.requests[1];
+    expect(secondRequest.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(secondRequest[2].content).toBe("");
+    expect(secondRequest[2].toolCalls?.[0].id).toBe("call_1");
+    expect(secondRequest[3].toolCallId).toBe("call_1");
+    expect(secondRequest[3].content).toBe('{"echoed":"hi"}');
+
+    const openai = toOpenAIMessages(secondRequest);
+    expect(openai[2]).toMatchObject({
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        { id: "call_1", type: "function", function: { name: "echo", arguments: '{"value":"hi"}' } },
+      ],
+    });
+    expect(openai[3]).toEqual({ role: "tool", tool_call_id: "call_1", content: '{"echoed":"hi"}' });
+  });
+
+  it("выполняет несколько tool calls за итерацию и сохраняет их порядок", async () => {
+    const llm = new FakeLLM([
+      {
+        content: "calling two",
+        finishReason: "tool_calls",
+        toolCalls: [
+          { id: "call_a", name: "first", arguments: {} },
+          { id: "call_b", name: "second", arguments: {} },
+        ],
+      },
+      { content: "all done", finishReason: "stop" },
+    ]);
+    const calls: string[] = [];
+    const tools = [
+      makeTool("first", async () => {
+        calls.push("first");
+        return { toolCallId: "", success: true, data: 1 };
+      }),
+      makeTool("second", async () => {
+        calls.push("second");
+        return { toolCallId: "", success: true, data: undefined };
+      }),
+    ];
+    const agent = new BaseAgent("Test", "system", tools, llm);
+
+    expect(await agent.run("task")).toBe("all done");
+    expect(calls).toEqual(["first", "second"]);
+    const messages = agent.getMessages();
+    expect(messages.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "assistant",
+    ]);
+    expect(messages[4].content).toBe("{}");
+    expect(messages[4].toolCallId).toBe("call_b");
+  });
+
+  it("возвращает ошибку инструменту при исключении и неизвестном инструменте", async () => {
+    const llm = new FakeLLM([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          { id: "c1", name: "missing", arguments: {} },
+          { id: "c2", name: "boom", arguments: {} },
+        ],
+      },
+      { content: "recovered", finishReason: "stop" },
+    ]);
+    const boom = makeTool("boom", async () => {
+      throw new Error("kaput");
+    });
+    const agent = new BaseAgent("Test", "system", [boom], llm);
+
+    expect(await agent.run("task")).toBe("recovered");
+    const toolMessages = agent.getMessages().filter((m) => m.role === "tool");
+    expect(toolMessages[0].content).toContain("not found");
+    expect(toolMessages[1].content).toContain("kaput");
+  });
+
+  it("не роняет цикл на невалидном JSON аргументов и возвращает ошибку инструменту", async () => {
+    const llm = new FakeLLM([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "bad",
+            name: "echo",
+            arguments: {},
+            rawArguments: "{broken",
+            parseError: "Unexpected end of JSON input",
+          } as ToolCall,
+        ],
+      },
+      { content: "fixed", finishReason: "stop" },
+    ]);
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "should not run" }));
+    const agent = new BaseAgent("Test", "system", [tool], llm);
+
+    expect(await agent.run("task")).toBe("fixed");
+    const toolMessage = agent.getMessages().find((m) => m.role === "tool");
+    expect(toolMessage?.content).toMatch(/Invalid tool arguments JSON/);
+    expect(llm.requests[1][2].toolCalls?.[0].rawArguments).toBe("{broken");
+  });
+
+  it("бросает ошибку при превышении maxIterations", async () => {
+    const llm = new FakeLLM([
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "1", name: "echo", arguments: {} }] },
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "2", name: "echo", arguments: {} }] },
+    ]);
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
+    const agent = new BaseAgent("Test", "system", [tool], llm, 2);
+
+    await expect(agent.run("task")).rejects.toThrow(/max iterations/i);
+  });
+
+  it("сбрасывает историю между run()", async () => {
+    const llm = new FakeLLM([
+      { content: "first", finishReason: "stop" },
+      { content: "second", finishReason: "stop" },
+    ]);
+    const agent = new BaseAgent("Test", "system", [], llm);
+    await agent.run("task 1");
+    await agent.run("task 2");
+    expect(llm.requests[1].map((m) => m.content)).toEqual(["system", "task 2"]);
+  });
+});

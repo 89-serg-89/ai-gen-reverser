@@ -31,5 +31,5 @@ yarn-error.log*
 # ROM files (большие бинарники не коммитим)
 workspace/roms/
 
-# Извлечённые данные (большие)
-workspace/extracted/
+# Извлечённые данные: отчёты/JSON/PNG коммитим, сырые крупные бинарники — нет
+workspace/extracted/**/*.bin

@@ -66,14 +66,16 @@
 
 ## 🛠️ Основные функции
 
-### 🔍 Анализ ROM
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–2: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты и детерминированный `inspect` с отчётом `header.md`. Разделы ниже без пометки «planned» — план следующих этапов.
 
-- Парсинг заголовка Sega ROM (название, copyright, контрольная сумма, адреса ROM/RAM)
-- Валидация чексуммы
-- Построение карты памяти игры
-- Генерация структурированного Markdown-отчёта
+### 🔍 Анализ ROM (реализовано)
 
-### 🎨 Извлечение графики
+- Парсинг заголовка Sega ROM (название, copyright, контрольная сумма, адреса ROM/RAM, region)
+- Валидация чексуммы и предупреждения о некорректном заголовке
+- Генерация детерминированного Markdown-отчёта (`workspace/extracted/<game>/header.md`)
+- Сохранение `RomInfo` в общем контексте для следующих агентов
+
+### 🎨 Извлечение графики (planned, Этап 3)
 
 - Поиск тайлов и спрайтов по сигнатурам и паттернам
 - Декодирование planar 4bpp тайлов 8×8
@@ -81,14 +83,14 @@
 - Поддержка алгоритмов сжатия (Kosinski, Nemesis, Enigma)
 - Рендер в PNG через `pngjs`
 
-### 🎵 Извлечение звуков
+### 🎵 Извлечение звуков (planned, Этап 4)
 
 - Детекция звукового драйвера (GEMS, SMPS, custom)
 - Парсинг нотных данных Z80
 - Конвертация в стандартный MIDI
 - Извлечение патчей инструментов YM2612
 
-### 🧠 Анализ игровой логики
+### 🧠 Анализ игровой логики (planned, Этап 5)
 
 - Дизассемблирование функций Motorola 68000 через `radare2`
 - Перевод M68k ассемблера в TypeScript с комментариями
@@ -98,10 +100,10 @@
 ### 📦 Инфраструктура
 
 - Полная изоляция в Docker (не засоряет хост)
-- Git-история всех изменений агентов (возможность отката)
+- Git-история извлечённых данных (коммиты только `workspace/extracted`)
 - Белый список команд для безопасности
 - Масштабируемость на любые GEN игры через конфиги
-- RAG-база знаний по архитектуре Genesis
+- RAG-база знаний по архитектуре Genesis (planned, Этап 6)
 
 ---
 
@@ -109,27 +111,27 @@
 
 ### Агенты
 
-| Агент                | Роль                                        |
-| -------------------- | ------------------------------------------- |
-| `RomInspectorAgent`  | Парсит заголовок, строит карту памяти       |
-| `AssetHunterAgent`   | Находит графику/звуки, извлекает в PNG/JSON |
-| `LogicAnalyzerAgent` | Дизассемблирует и переводит логику в TS     |
-| `ReverserTeamLead`   | Оркестратор пайплайна, коммитит результаты  |
+| Агент                | Статус          | Роль                                                     |
+| -------------------- | --------------- | -------------------------------------------------------- |
+| `RomInspectorAgent`  | реализован      | Детерминированно парсит заголовок и пишет `header.md`    |
+| `AssetHunterAgent`   | planned (Этап 3) | Находит графику/звуки, извлекает в PNG/JSON             |
+| `LogicAnalyzerAgent` | planned (Этап 5) | Дизассемблирует и переводит логику в TS                 |
+| `ReverserTeamLead`   | planned (Этап 3+) | Оркестратор пайплайна, коммитит результаты             |
 
 ### Инструменты (Tools)
 
-| Инструмент                | Назначение                     |
-| ------------------------- | ------------------------------ |
-| `RomParserTool`           | Парсинг заголовка ROM          |
-| `DisassemblerTool`        | Обёртка над `radare2`          |
-| `AssetExtractorTool`      | Выгрузка сырых байтов          |
-| `TileDecoderTool`         | Декодирование тайлов в PNG     |
-| `PaletteExtractorTool`    | Извлечение палитры             |
-| `SoundDriverDetectorTool` | Определение звукового драйвера |
-| `MidiConverterTool`       | Конвертация в MIDI             |
-| `WorkspaceTool`           | Работа с файлами               |
-| `GitTool`                 | Коммиты и откаты               |
-| `CommandTool`             | Безопасный запуск CLI          |
+| Инструмент                | Статус            | Назначение                      |
+| ------------------------- | ----------------- | ------------------------------- |
+| `RomParserTool`           | реализован        | Парсинг заголовка ROM           |
+| `DisassemblerTool`        | реализован        | Обёртка над `radare2`           |
+| `AssetExtractorTool`      | реализован        | Выгрузка сырых байтов           |
+| `WorkspaceTool`           | реализован        | Файлы: чтение `extracted`/`roms`, запись только в `extracted` |
+| `GitTool`                 | реализован        | Коммиты только файлов в `workspace/extracted` |
+| `CommandTool`             | реализован        | Безопасный запуск CLI           |
+| `TileDecoderTool`         | planned (Этап 3)  | Декодирование тайлов в PNG      |
+| `PaletteExtractorTool`    | planned (Этап 3)  | Извлечение палитры              |
+| `SoundDriverDetectorTool` | planned (Этап 4)  | Определение звукового драйвера  |
+| `MidiConverterTool`       | planned (Этап 4)  | Конвертация в MIDI              |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -143,10 +145,10 @@
 ## 🧱 Технологии
 
 - **Runtime:** Node.js 24 + TypeScript
-- **AI:** OpenAI API (GPT-4o) / Claude / Ollama (локально)
+- **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
-- **Графика:** `pngjs` (рендер PNG), `sharp` (опционально)
-- **Звук:** `midi-writer-js` (генерация MIDI)
+- **Графика (planned, Этап 3):** `pngjs` (рендер PNG)
+- **Звук (planned, Этап 4):** `midi-writer-js` (генерация MIDI)
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (автокоммиты агентов)
@@ -167,27 +169,25 @@ cp .env.example .env
 ### 2. Положи ROM в workspace
 
 ```bash
-mkdir -p workspace/roms
-cp /path/to/Dune.gen workspace/roms/dune.gen
+mkdir -p workspace/roms/dune
+cp /path/to/Dune.gen "workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
 ### 3. Запуск в Docker
 
 ```bash
-# Инспекция ROM (создаёт header.md)
-docker-compose run --rm ai-reverser inspect ./workspace/roms/dune.gen
+# Инспекция ROM (создаёт workspace/extracted/dune/header.md; LLM не требуется)
+docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# Извлечение графики заглавного экрана
-docker-compose run --rm ai-reverser extract-graphics ./workspace/roms/dune.gen
+# Опционально: git commit отчёта. В контейнере нужен смонтированный .git
+# (см. закомментированный volume в docker-compose.yml), иначе запускайте на хосте.
+docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --commit
 
-# Извлечение звуков
-docker-compose run --rm ai-reverser extract-sounds ./workspace/roms/dune.gen
-
-# Анализ игровой логики
-docker-compose run --rm ai-reverser analyze-logic ./workspace/roms/dune.gen
-
-# Полный пайплайн
-docker-compose run --rm ai-reverser full-reverse ./workspace/roms/dune.gen
+# Заглушки следующих этапов (печатают "coming soon"):
+docker-compose run --rm ai-reverser extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+docker-compose run --rm ai-reverser extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
 ### 4. Результаты
@@ -210,56 +210,46 @@ workspace/extracted/dune/
 
 ### 📚 База знаний
 
-В папке knowledge/ хранится документация, которую агенты используют через RAG:
+В папке `knowledge/` хранится документация для агентов (RAG на `knowledge/` — planned, Этап 6):
 
-- m68k-instructions.md — справочник по ассемблеру Motorola 68000
-- genesis-memory-map.md — карта памяти Sega Genesis
-- vdp-registers.md — регистры видеочипа VDP
-- compression-algorithms.md — алгоритмы сжатия (Kosinski, Nemesis, Enigma)
-- sound-drivers.md — форматы GEMS, SMPS, Z80
+- `m68k-instructions.md` — справочник по ассемблеру Motorola 68000 (реализовано)
+- `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
+- `vdp-registers.md` — регистры видеочипа VDP (planned)
+- `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
+- `sound-drivers.md` — форматы GEMS, SMPS, Z80 (planned)
 
 ### 🎮 Примеры использования
 
-Пример 1: Извлечение палитры
+#### Реализовано: `inspect`
 
 ```bash
-docker-compose run --rm ai-reverser extract-palette ./workspace/roms/dune.gen 0x1A0000 32
+npm run build
+node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
-Результат: workspace/extracted/dune/graphics/palette.json
+Результат: `workspace/extracted/dune/header.md` (детерминированный Markdown из `RomInfo`), плюс `RomInfo`/`gameConfig` сохраняются в общем контексте.
 
-```json
-{
-  "colors": ["#000000", "#00AA00", "#00FF00", "#AA5500", ...],
-  "format": "genesis-4bpp-bgr",
-  "source": "0x1A0000"
-}
-```
+#### Planned (Этап 3): `extract-palette`
 
-### Пример 2: Анализ функции
+Команда `extract-palette` пока явно отвечает `not implemented`. Целевой пример после реализации:
 
 ```bash
-docker-compose run --rm ai-reverser analyze-function ./workspace/roms/dune.gen 0x4000 50
+node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x1A0000 32
 ```
 
-Результат: workspace/extracted/dune/logic/sub_4000.ts
+Результат: `workspace/extracted/dune/graphics/palette.json`.
 
-```ts
-/**
- * Читает состояние джойстика игрока 1
- * Адрес: 0x4000
- *
- * Оригинальный M68k:
- *   MOVE.B $A10003, D0
- *   ANDI.B #$C0, D0
- *   ...
- */
-export function readJoystickInput(): JoystickState {
-  // Реализация на TypeScript
-}
+#### Planned (Этап 5): `analyze-function`
+
+Команда `analyze-function` пока явно отвечает `not implemented`. Целевой пример после реализации:
+
+```bash
+node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
 ```
 
-### Пример 3: Работа с другой игрой
+Результат: `workspace/extracted/dune/logic/sub_4000.ts`.
+
+#### Работа с другой игрой
 
 ```bash
 # Создаём конфиг для Sonic
@@ -273,8 +263,8 @@ cat > workspace/games-configs/sonic.json << 'EOF'
 }
 EOF
 
-# Запускаем пайплайн для Sonic — тот же код, другой конфиг
-docker-compose run --rm ai-reverser full-reverse ./workspace/roms/sonic.gen
+# Инспекция Sonic — тот же код, другой конфиг
+node dist/index.js inspect ./workspace/roms/sonic.gen
 ```
 
 ## 🧑‍💻 Разработка

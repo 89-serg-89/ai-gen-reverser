@@ -1,7 +1,7 @@
 {
   "id": "dune",
   "name": "Dune: The Battle for Arrakis",
-  "romFile": "dune.gen",
+  "romFile": "dune/Dune - The Battle for Arrakis (USA).gen",
   "soundDriver": "GEMS",
   "knownCompression": ["kosinski", "nemesis"],
   "knownAddresses": {

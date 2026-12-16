@@ -4,6 +4,10 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** Исходная строка аргументов от LLM (сохраняется, если JSON не распарсился) */
+  rawArguments?: string;
+  /** Ошибка парсинга аргументов tool call */
+  parseError?: string;
 }
 
 export interface ToolResult {
@@ -38,6 +42,8 @@ export interface LLMConfig {
   provider: "openai";
   apiKey?: string;
   model: string;
+  /** Для OpenAI-совместимых API (Ollama, локальные прокси и т.п.) */
+  baseURL?: string;
 }
 
 export interface RomInfo {

@@ -80,6 +80,45 @@ describe("RomParserTool (фикстура)", () => {
   it("ошибка на несуществующем файле", async () => {
     expect((await tool.execute({ romPath: path.join(ws.root, "roms", "nope.gen") })).success).toBe(false);
   });
+
+  it.each([0x1b0, 0x1f0])("отклоняет усечённый заголовок длиной 0x%x", async (size) => {
+    fs.writeFileSync(ws.romPath, Buffer.alloc(size));
+    const res = await tool.execute({ romPath: ws.romPath });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/too small/i);
+  });
+
+  it("предупреждает об отсутствии SEGA и пустом region", async () => {
+    const rom = buildFixtureRom();
+    rom.write("NOT A GENESIS   ", 0x100, 16, "ascii");
+    rom.fill(0, 0x1f0, 0x1f4);
+    fs.writeFileSync(ws.romPath, rom);
+    const info = (await tool.execute({ romPath: ws.romPath })).data as any;
+    expect(info.consoleName).toBe("NOT A GENESIS");
+    expect(info.region).toBe("");
+    expect(info.warnings.some((w: string) => /SEGA/.test(w))).toBe(true);
+    expect(info.warnings.some((w: string) => /Region/.test(w))).toBe(true);
+  });
+
+  it("предупреждает о нечётной точке входа, выходе за ROM и несовпадении romEnd", async () => {
+    const odd = buildFixtureRom();
+    odd.writeUInt32BE(0x201, 0x4);
+    fs.writeFileSync(ws.romPath, odd);
+    let info = (await tool.execute({ romPath: ws.romPath })).data as any;
+    expect(info.warnings.some((w: string) => /нечётн/i.test(w))).toBe(true);
+
+    const outOfBounds = buildFixtureRom();
+    outOfBounds.writeUInt32BE(ROM_SIZE, 0x4);
+    fs.writeFileSync(ws.romPath, outOfBounds);
+    info = (await tool.execute({ romPath: ws.romPath })).data as any;
+    expect(info.warnings.some((w: string) => /за пределами ROM/i.test(w))).toBe(true);
+
+    const badRomEnd = buildFixtureRom();
+    badRomEnd.writeUInt32BE(ROM_SIZE - 2, 0x1a4);
+    fs.writeFileSync(ws.romPath, badRomEnd);
+    info = (await tool.execute({ romPath: ws.romPath })).data as any;
+    expect(info.warnings.some((w: string) => /ROM end/i.test(w))).toBe(true);
+  });
 });
 
 // ROADMAP: unit-тесты на dune.gen — включаются автоматически при наличии файла

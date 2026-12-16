@@ -40,7 +40,7 @@ export class SharedContextManager {
   }
 
   getContext(): SharedContext {
-    return { ...this.context };
+    return { ...this.context, extractedAssets: [...this.context.extractedAssets] };
   }
 
   getRomPath(): string {

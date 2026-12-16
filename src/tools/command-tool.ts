@@ -6,10 +6,19 @@ import { commandPolicy } from "./command-policy.js";
 
 const execFileAsync = promisify(execFile);
 
+export interface CommandToolOptions {
+  timeoutMs?: number;
+}
+
 export class CommandTool implements Tool {
+  private timeoutMs: number;
   name = "execute_command";
   description =
     "Безопасно выполняет CLI-команду из белого списка (r2, git, cat, ls...). Без shell: аргументы передаются напрямую. r2 — только для файлов внутри workspace.";
+
+  constructor(options: CommandToolOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? 30000;
+  }
 
   parameters = {
     type: "object",
@@ -35,7 +44,7 @@ export class CommandTool implements Tool {
       // execFile: без shell, ";" и "$()" в аргументах безвредны
       const { stdout, stderr } = await execFileAsync(command, commandArgs, {
         cwd,
-        timeout: 30000,
+        timeout: this.timeoutMs,
         maxBuffer: 10 * 1024 * 1024,
       });
       return { toolCallId: "", success: true, data: { stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 } };

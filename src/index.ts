@@ -2,7 +2,6 @@
 import { config } from "dotenv";
 import { messageBus } from "./core/message-bus.js";
 import { sharedContext } from "./core/shared-context.js";
-import { createLLMProvider } from "./core/llm-provider.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 
 config();
@@ -10,22 +9,32 @@ config();
 const command = process.argv[2];
 const romPath = process.argv[3];
 
+const KNOWN_COMMANDS = new Set([
+  "inspect",
+  "extract-graphics",
+  "extract-sounds",
+  "analyze-logic",
+  "full-reverse",
+  "extract-palette",
+  "analyze-function",
+]);
+
 function printUsage(): void {
   console.log(`
 AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
 
 Usage:
-  node dist/index.js inspect <rom-path>
-  node dist/index.js extract-graphics <rom-path>
-  node dist/index.js extract-sounds <rom-path>
-  node dist/index.js analyze-logic <rom-path>
-  node dist/index.js full-reverse <rom-path>
-  node dist/index.js extract-palette <rom-path> <address> <count>
-  node dist/index.js analyze-function <rom-path> <address> <instructions>
+  node dist/index.js inspect <rom-path> [--commit]
+  node dist/index.js extract-graphics <rom-path>      (planned)
+  node dist/index.js extract-sounds <rom-path>        (planned)
+  node dist/index.js analyze-logic <rom-path>         (planned)
+  node dist/index.js full-reverse <rom-path>          (planned)
+  node dist/index.js extract-palette                  (not implemented)
+  node dist/index.js analyze-function                 (not implemented)
 
 Examples:
-  node dist/index.js inspect ./workspace/roms/dune.gen
-  node dist/index.js full-reverse ./workspace/roms/dune.gen
+  node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js inspect ./workspace/roms/test.gen --commit
 `);
 }
 
@@ -37,6 +46,17 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  if (!KNOWN_COMMANDS.has(command)) {
+    console.error(`Unknown command: ${command}`);
+    printUsage();
+    process.exit(1);
+  }
+
+  if (command === "extract-palette" || command === "analyze-function") {
+    console.error(`Command '${command}' is not implemented yet (planned for later ROADMAP stages).`);
+    process.exit(1);
+  }
+
   if (!romPath) {
     console.error("Error: ROM path is required");
     printUsage();
@@ -45,17 +65,11 @@ async function main(): Promise<void> {
 
   sharedContext.setRomPath(romPath);
 
-  const llm = createLLMProvider({
-    provider: "openai",
-    apiKey: process.env.OPENAI_API_KEY,
-    model: process.env.OPENAI_MODEL || "gpt-4o",
-  });
-
   switch (command) {
     case "inspect": {
       messageBus.log("Main", "info", "Running ROM inspection...");
-      const inspector = new RomInspectorAgent(llm);
-      const result = await inspector.inspect(romPath);
+      const inspector = new RomInspectorAgent();
+      const result = await inspector.inspect(romPath, { commit: process.argv.includes("--commit") });
       console.log(result);
       break;
     }
@@ -75,10 +89,6 @@ async function main(): Promise<void> {
       messageBus.log("Main", "info", "Running full reverse engineering pipeline...");
       console.log("Full pipeline - coming soon");
       break;
-    default:
-      console.error(`Unknown command: ${command}`);
-      printUsage();
-      process.exit(1);
   }
 
   messageBus.log("Main", "info", "Pipeline completed");

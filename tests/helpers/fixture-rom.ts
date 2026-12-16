@@ -52,5 +52,8 @@ export function hasRadare2(): boolean {
   }
 }
 
-export const DUNE_PATH = path.resolve(process.cwd(), "workspace/roms/dune.gen");
+export const DUNE_PATH = path.resolve(
+  process.cwd(),
+  "workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen",
+);
 export const REPO_WORKSPACE = path.resolve(process.cwd(), "workspace");

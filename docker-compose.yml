@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   ai-reverser:
     build:
@@ -7,6 +5,8 @@ services:
       dockerfile: Dockerfile
     volumes:
       - ./workspace:/app/workspace
+      # Для `inspect ... --commit` из контейнера смонтируйте .git репозитория:
+      # - ./.git:/app/.git
     env_file:
       - .env
     working_dir: /app

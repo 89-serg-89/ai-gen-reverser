@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { Tool, ToolResult } from "../types/index.js";
 import { messageBus } from "../core/message-bus.js";
-import { resolveInsideWorkspace } from "./path-guard.js";
+import { getWorkspaceRoot, isInside, resolveInsideWorkspace, resolveRealPath } from "./path-guard.js";
 
 const MAX_EXTRACT = 4 * 1024 * 1024; // 4 MB за вызов
 const BASE64_LIMIT = 1024; // base64 в ответ только для маленьких кусков (токены LLM)
@@ -39,7 +39,19 @@ export class AssetExtractorTool implements Tool {
     let absOut: string | null = null;
     if (outputPath !== undefined) {
       absOut = resolveInsideWorkspace(outputPath);
-      if (!absOut) return fail(`outputPath must be inside workspace: ${outputPath}`);
+      const extractedRoot = path.join(getWorkspaceRoot(), "extracted");
+      if (!absOut || !isInside(extractedRoot, absOut)) {
+        return fail(`outputPath must be inside workspace/extracted: ${outputPath}`);
+      }
+      try {
+        const realExtractedRoot = await resolveRealPath(extractedRoot);
+        const realOut = await resolveRealPath(absOut);
+        if (!isInside(realExtractedRoot, realOut)) {
+          return fail(`outputPath escapes workspace/extracted via symlink: ${outputPath}`);
+        }
+      } catch (error) {
+        return fail(`Invalid outputPath: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
 
     try {

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { AssetExtractorTool } from "../src/tools/asset-extractor-tool.js";
 import { makeTmpWorkspace, CODE_HEX, ROM_SIZE } from "./helpers/fixture-rom.js";
@@ -65,5 +66,37 @@ describe("AssetExtractorTool", () => {
     });
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/workspace/);
+  });
+
+  it("запрещает перезапись roms/games-configs через outputPath", async () => {
+    const res = await tool.execute({
+      romPath: ws.romPath,
+      startAddress: 0x200,
+      length: 6,
+      outputPath: path.join(ws.root, "roms", "test.gen"),
+    });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/workspace\/extracted/);
+  });
+
+  it("защищает от symlink-escape через outputPath", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agr-asset-outside-"));
+    try {
+      fs.mkdirSync(path.join(ws.root, "extracted"), { recursive: true });
+      const link = path.join(ws.root, "extracted", "escape");
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+
+      const res = await tool.execute({
+        romPath: ws.romPath,
+        startAddress: 0x200,
+        length: 6,
+        outputPath: path.join(ws.root, "extracted", "escape", "evil.bin"),
+      });
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/symlink|extracted/i);
+      expect(fs.existsSync(path.join(outside, "evil.bin"))).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
