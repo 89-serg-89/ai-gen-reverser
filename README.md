@@ -112,27 +112,27 @@
 
 ### Агенты
 
-| Агент                | Статус          | Роль                                                     |
-| -------------------- | --------------- | -------------------------------------------------------- |
-| `RomInspectorAgent`  | реализован      | Детерминированно парсит заголовок и пишет `header.md`    |
-| `AssetHunterAgent`   | реализован      | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим |
-| `LogicAnalyzerAgent` | planned (Этап 5) | Дизассемблирует и переводит логику в TS                 |
-| `ReverserTeamLead`   | planned (Этап 5+) | Оркестратор пайплайна, коммитит результаты             |
+| Агент                | Статус            | Роль                                                                             |
+| -------------------- | ----------------- | -------------------------------------------------------------------------------- |
+| `RomInspectorAgent`  | реализован        | Детерминированно парсит заголовок и пишет `header.md`                            |
+| `AssetHunterAgent`   | реализован        | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим |
+| `LogicAnalyzerAgent` | planned (Этап 5)  | Дизассемблирует и переводит логику в TS                                          |
+| `ReverserTeamLead`   | planned (Этап 5+) | Оркестратор пайплайна, коммитит результаты                                       |
 
 ### Инструменты (Tools)
 
-| Инструмент                | Статус            | Назначение                      |
-| ------------------------- | ----------------- | ------------------------------- |
-| `RomParserTool`           | реализован        | Парсинг заголовка ROM           |
-| `DisassemblerTool`        | реализован        | Обёртка над `radare2`           |
-| `AssetExtractorTool`      | реализован        | Выгрузка сырых байтов           |
-| `WorkspaceTool`           | реализован        | Файлы: чтение `extracted`/`roms`, запись только в `extracted` |
-| `GitTool`                 | реализован        | Read-only git (`status`/`log`/`diff`); `extracted` не коммитится |
-| `CommandTool`             | реализован        | Безопасный запуск CLI           |
-| `TileDecoderTool`         | реализован        | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS) |
-| `PaletteExtractorTool`    | реализован        | Извлечение палитры CRAM в JSON  |
-| `SoundDriverDetectorTool` | planned (Этап 4)  | Определение звукового драйвера  |
-| `MidiConverterTool`       | planned (Этап 4)  | Конвертация в MIDI              |
+| Инструмент                | Статус           | Назначение                                                       |
+| ------------------------- | ---------------- | ---------------------------------------------------------------- |
+| `RomParserTool`           | реализован       | Парсинг заголовка ROM                                            |
+| `DisassemblerTool`        | реализован       | Обёртка над `radare2`                                            |
+| `AssetExtractorTool`      | реализован       | Выгрузка сырых байтов                                            |
+| `WorkspaceTool`           | реализован       | Файлы: чтение `extracted`/`roms`, запись только в `extracted`    |
+| `GitTool`                 | реализован       | Read-only git (`status`/`log`/`diff`); `extracted` не коммитится |
+| `CommandTool`             | реализован       | Безопасный запуск CLI                                            |
+| `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS)               |
+| `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
+| `SoundDriverDetectorTool` | planned (Этап 4) | Определение звукового драйвера                                   |
+| `MidiConverterTool`       | planned (Этап 4) | Конвертация в MIDI                                               |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -177,13 +177,19 @@ cp /path/to/Dune.gen "workspace/roms/dune/Dune - The Battle for Arrakis (USA).ge
 ### 3. Запуск в Docker
 
 ```bash
+# Пересобрать образ (обязательно после обновления кода)
+docker-compose build
+
 # Инспекция ROM (создаёт workspace/extracted/dune/header.md; LLM не требуется)
 docker-compose run --rm ai-reverser inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
 # Извлечение графики заглавного экрана (для Dune использует games-configs/dune.json; LLM не требуется)
 docker-compose run --rm ai-reverser extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# Палитра напрямую
+# Палитра из конфига игры (graphics.titleScreen.paletteSegments; для Dune — все 4 линии)
+docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Точечное извлечение одной палитры по сырому смещению в ROM (0x0A6D98 — палитра 0 Dune)
 docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 
 # Заглушки следующих этапов (печатают "coming soon"):
@@ -237,7 +243,10 @@ node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis 
 # Пайплайн: RomInspectorAgent → AssetHunterAgent → PaletteExtractorTool + TileDecoderTool
 node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# Палитра напрямую (смещение в ROM, число цветов)
+# Палитра из конфига игры (без адреса)
+node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Палитра напрямую (смещение в ROM, число цветов) — Dune, палитра 0
 node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 ```
 

@@ -9,6 +9,13 @@
 - npm run typecheck — tsc -p tests/tsconfig.json (src + tests)
 - npm run build — tsc → dist/
 - Интеграция с r2 и реальным ROM: docker-compose run --rm --entrypoint npm ai-reverser test
+- CLI: `node dist/index.js <command>` (в Docker: `docker-compose run --rm ai-reverser <command>`)
+  - `inspect <rom>` — разбор заголовка + `extracted/<game>/header.md`, определяет game config по `romFile`
+  - `extract-graphics <rom>` — заглавный экран: `graphics.titleScreen` из конфига игры (или LLM-fallback) → `palette.json` + `title_screen.png`
+  - `extract-palette <rom>` — палитра из `graphics.titleScreen.paletteSegments` конфига игры (все линии)
+  - `extract-palette <rom> <address> [colorCount] [outputPath]` — точечное извлечение сырой CRAM-палитры по смещению в ROM (по умолчанию 16 цветов); `outputPath` — только внутри `workspace/extracted/`
+  - `extract-sounds`, `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
+- После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
 ## Конвенции (нарушать нельзя)
 
@@ -28,7 +35,34 @@
 
 ## Карта кода
 
-src/core — цикл агента / LLM-провайдер / шина / shared-context
-src/tools — инструменты (rom-parser, disassembler, asset-extractor, workspace, git, command, policy, path-guard)
-src/agents — агенты (rom-inspector)
-tests — vitest + фикстура; knowledge — справки по Genesis; workspace — roms/extracted/games-configs
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis)
+- `src/core/gfx.ts` — переиспользуемые примитивы графики:
+  - `parseAddress` — hex-строка `0x...` или число → integer
+  - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
+  - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
+  - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
+- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
+- `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`)
+- `src/index.ts` — CLI-роутер и `printUsage`
+- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis; `workspace` — `roms/extracted/games-configs`
+
+## Графика (Этап 3): на что опираться
+
+- **Источник правды по адресам — конфиг игры** `workspace/games-configs/<id>.json`, а не хардкод в коде. `RomInspectorAgent` сопоставляет ROM с конфигом по `romFile` (относительно `workspace/roms`, полный workspace-путь или basename) и кладёт `gameConfig` в `sharedContext`.
+- Схема `GameConfig` / `TitleScreenConfig` — в `src/types/index.ts`:
+  - `graphics.titleScreen.tiles`: `{ address, format?: "none"|"dune-lzss"|"dune-lzss-list", count? }`; для `format: "none"` `count` обязателен (32 байта на тайл)
+  - `planes[]`: `{ address, format?, width, height?, offsetX?, offsetY?, transparentColor0? }`; порядок — фон (plane B), затем передний план (plane A)
+  - `paletteSegments[]`: `{ address, paletteCount? | colorCount? }`; сегменты склеиваются в один `palette.json` (`paletteCount` — число 16-цветных линий)
+  - `viewport?: { widthTiles?, heightTiles? }` (по умолчанию 40×28 тайлов = 320×224)
+  - `knownAddresses` — справочные адреса; пайплайн извлечения использует именно `graphics.titleScreen`.
+- **`PaletteExtractorTool`** (`name: "extract_palette"`): принимает `{ romPath, address?, colorCount?, paletteCount?, segments?, outputPath? }`; возвращает `{ colorCount, paletteCount, palettes, savedPath }`. JSON содержит `source.segments`, `colorCount`, `palettes[].colors[]` (`cram`, `rgb`, `hex`). `outputPath` обязателен внутри `workspace/extracted/`.
+- **`TileDecoderTool`** (`name: "decode_tiles"`): принимает `{ romPath, outputPath, palettePath | palettes, tiles, planes, viewport? }`; рендерит PNG через `pngjs` в `workspace/extracted/`. `palettePath` читается только из `workspace/extracted/`.
+- **`AssetHunterAgent.hunt(romPath)`**: при необходимости запускает `RomInspectorAgent`; берёт `scene = context.gameConfig.graphics.titleScreen`; если сцены нет — без LLM бросает ошибку про добавление секции в конфиг, с LLM пытается найти сцену; затем `PaletteExtractorTool(segments)` → `TileDecoderTool` → `extracted/<game>/graphics/{palette.json,title_screen.png}`.
+- **`extract-palette` в CLI**: без адреса берёт `paletteSegments` заглавного экрана из конфига игры; с адресом — низкоуровневый режим для отдельной палитры (например, `0x0A6D98 16` у Dune — только палитра 0). Адрес и число цветов — параметры конкретного вызова, не настройка игры.
+
+### Границы текущего этапа
+
+- Пока извлекается только заглавный экран (одна сцена `graphics.titleScreen`), не все медиа-ассеты игры.
+- Dune LZSS и chunk-list (`dune-lzss`, `dune-lzss-list`) — специфичны для Dune; Kosinski/Nemesis/Enigma и спрайты/анимации/уровни — planned (Этап 6).
+- Для другой игры с несжатыми данными достаточно описать `graphics.titleScreen` с `format: "none"` и нужными адресами; для сжатых форматов кроме Dune нужен новый декодер.
+- Результаты пишутся только в `workspace/extracted/`; ROM и извлечённые ассеты не коммитить.

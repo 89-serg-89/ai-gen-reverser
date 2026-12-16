@@ -86,11 +86,23 @@ describe("CLI smoke: extract-graphics / extract-palette", () => {
     expect(fs.existsSync(paletteFile)).toBe(true);
     expect(JSON.parse(fs.readFileSync(paletteFile, "utf-8")).colorCount).toBe(16);
 
-    const missingAddress = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath], {
+    const fromConfig = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath], {
       cwd: repoRoot,
       env: { ...process.env, WORKSPACE_PATH: ws.root },
       encoding: "utf-8",
     });
-    expect(missingAddress.status).toBe(1);
+    expect(fromConfig.status).toBe(0);
+    const fromConfigJson = JSON.parse(fs.readFileSync(paletteFile, "utf-8"));
+    expect(fromConfigJson.colorCount).toBe(16);
+    expect(fromConfigJson.source.segments).toEqual([{ address: "0x006000", colorCount: 16 }]);
+
+    fs.rmSync(path.join(ws.root, "games-configs", "test-game.json"));
+    const missingConfig = spawnSync(process.execPath, [distEntry, "extract-palette", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missingConfig.status).toBe(1);
+    expect(missingConfig.stderr).toContain("paletteSegments");
   });
 });

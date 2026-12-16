@@ -29,7 +29,7 @@ AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
 Usage:
   node dist/index.js inspect <rom-path>
   node dist/index.js extract-graphics <rom-path>
-  node dist/index.js extract-palette <rom-path> <address> [colorCount] [outputPath]
+  node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
   node dist/index.js extract-sounds <rom-path>        (planned)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
@@ -38,6 +38,7 @@ Usage:
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
 `);
 }
@@ -95,23 +96,30 @@ async function main(): Promise<void> {
     }
     case "extract-palette": {
       const addressArg = process.argv[4];
-      if (!addressArg) {
-        console.error("Error: palette address is required");
-        printUsage();
-        process.exit(1);
-      }
       const colorCount = process.argv[5] ? Number(process.argv[5]) : 16;
       messageBus.log("Main", "info", "Running palette extraction...");
       await new RomInspectorAgent().inspect(romPath);
-      const game = sharedContext.getContext().currentGame;
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
       const outputPath = process.argv[6] ?? `extracted/${game}/graphics/palette.json`;
       const tool = new PaletteExtractorTool();
-      const result = await tool.execute({
-        romPath,
-        address: addressArg,
-        colorCount,
-        outputPath,
-      });
+
+      let args: Record<string, unknown>;
+      if (addressArg) {
+        args = { romPath, address: addressArg, colorCount, outputPath };
+      } else {
+        const segments = context.gameConfig?.graphics?.titleScreen?.paletteSegments;
+        if (!segments || segments.length === 0) {
+          console.error(
+            `Error: palette address is required, or define graphics.titleScreen.paletteSegments in workspace/games-configs/<game>.json (game '${game}')`,
+          );
+          printUsage();
+          process.exit(1);
+        }
+        args = { romPath, segments, outputPath };
+      }
+
+      const result = await tool.execute(args);
       if (!result.success) {
         console.error(`Palette extraction failed: ${result.error}`);
         process.exit(1);
