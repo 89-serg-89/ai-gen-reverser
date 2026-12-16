@@ -16,5 +16,11 @@
       }
     }
   },
+  "permissions": [
+    { "action": "read", "resource": ".env", "effect": "deny" },
+    { "action": "read", "resource": ".env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.pem", "effect": "deny" },
+    { "action": "read", "resource": "*.key", "effect": "deny" }
+  ],
   "model": "polza/deepseek-v4.1-flash-1214"
 }
