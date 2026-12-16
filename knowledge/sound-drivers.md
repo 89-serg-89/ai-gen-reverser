@@ -343,3 +343,56 @@ Arguments: `romPath` (inside workspace), `bankAddress` (hex/number),
 (inside `workspace/extracted/`, symlink-checked). Returns
 `{ savedPath, midiSize, bankAddress, songId, headerAddress, trackCount,
 noteCount, tempoEventCount, durationTicks, durationSeconds, tracks[] }`.
+
+## 8. `SoundHunterAgent` — music discovery and batch extraction (Stage 4.3)
+
+`src/agents/sound-hunter-agent.ts` implements `SoundHunterAgent` (and
+`AssetHunterAgent.huntSounds` delegates to it). It turns the Stage 4.2
+converter into an agent pipeline:
+
+1. Run `RomInspectorAgent` (unless the same ROM is already in shared context).
+2. Resolve the matching `workspace/games-configs/<game>.json` (ignore stale
+   configs belonging to another ROM).
+3. **Config path (deterministic, no LLM):** if `sounds.music` is present,
+   convert every entry through `MidiConverterTool` to
+   `extracted/<game>/sounds/<snake_case(key)>.mid`. An optional `trackKey`
+   restricts extraction to one track. Register each MIDI as a `sound` /
+   `midi` asset in shared context.
+4. **LLM fallback:** if `sounds.music` is absent and an LLM provider is
+   configured, run `BaseAgent` with `SOUND_HUNTER_SYSTEM_PROMPT` and tools
+   `r2` disassembler, raw bytes, `SoundDriverDetectorTool`, `MidiConverterTool`
+   and workspace access. The LLM must return only:
+
+   ```json
+   {
+     "tracks": {
+       "mainTheme": {
+         "title": "Game Main Theme",
+         "bankAddress": "0x0CF970",
+         "songId": 0,
+         "durationTicks": 3072
+       }
+     }
+   }
+   ```
+
+   The answer is validated by `musicTracksConfigSchema` (zod) and every track
+   is verified by actually parsing/converting the song with
+   `convertGemsSongToMidi`; invalid answers are retried up to 2 times with
+   feedback. If neither `sounds.music` nor an LLM is available, the agent
+   raises an error mentioning `sounds.music` and `OPENAI_API_KEY`.
+
+CLI:
+
+```bash
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme
+```
+
+Result shape:
+`{ game, source: "config" | "llm", tracks: [{ key, title?, bankAddress,
+songId, durationTicks, midiPath, midiSize, trackCount, noteCount,
+tempoEventCount, durationSeconds }] }`.
+
+Stage 4.3 limits: only GEMS-like Dune banks are converted; SFX/PCM samples,
+YM2612 patch dumps and 60 Hz effect-clock tracks remain unsupported.

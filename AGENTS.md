@@ -16,6 +16,7 @@
   - `extract-palette <rom> <address> [colorCount] [outputPath]` — точечное извлечение сырой CRAM-палитры по смещению в ROM (по умолчанию 16 цветов); `outputPath` — только внутри `workspace/extracted/`
   - `extract-sounds <rom>` — Этап 4.1: детекция Z80-звукового драйвера (GEMS/SMPS/custom) по `sounds.z80Driver` конфига или авто-поиском → `extracted/<game>/sounds/driver.json`
   - `extract-midi <rom> [track-name] [outputPath]` — Этап 4.2: MIDI из `sounds.music.<track-name>` конфига (по умолчанию `mainTheme` → `extracted/<game>/sounds/main_theme.mid`)
+  - `extract-music <rom> [track-name]` — Этап 4.3: `SoundHunterAgent` извлекает все треки `sounds.music` (или один по имени) в `extracted/<game>/sounds/*.mid`; без `sounds.music` — LLM-поиск банка/трека
   - `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
@@ -44,7 +45,7 @@
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
 - `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
-- `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`)
+- `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4); `workspace` — `roms/extracted/games-configs`
 
@@ -85,3 +86,11 @@
 - `MidiConverterTool` (`name: "convert_to_midi"`): `{ romPath, bankAddress, songId, durationTicks?, title?, outputPath? }` → `{ savedPath, midiSize, trackCount, noteCount, tempoEventCount, durationSeconds, tracks[] }`; `outputPath` только внутри `workspace/extracted/` (path-guard + symlink realpath). TMK: `src/core/midi.ts` (`parseGemsSong`, `buildMidiFromGemsSong`, `convertGemsSongToMidi`).
 - CLI `extract-midi <rom> [track-name] [outputPath]`: `RomInspectorAgent` → `sounds.music.<track-name>` (по умолчанию `mainTheme`, имя файла snake_case → `main_theme.mid`) → `MidiConverterTool`.
 - Границы Этапа 4.2: извлекаются нотации/темп/инструменты/громкость/циклы из Dune-совместимых банков (мультитрековые песни на музыкальном тике). Треки с 60Hz effect-clock (команда `0x6d`, однотрековые джинглы/SFX) для MIDI не поддерживаются и отклоняются. Патчи YM2612 в MIDI не разворачиваются (instrument index → program change); арпеджио/эффекты-модуляции не разворачиваются.
+
+## Звук (Этап 4.3): SoundHunterAgent — агент поиска музыки
+
+- `SoundHunterAgent` (`src/agents/sound-hunter-agent.ts`) — аналог `AssetHunterAgent` для звука; `AssetHunterAgent.huntSounds(romPath, { trackKey? })` делегирует в него.
+- Детерминированный путь: если в конфиге игры (совпадающем с ROM) есть `sounds.music`, агент конвертирует все треки (или только `trackKey`) через `MidiConverterTool` в `extracted/<game>/sounds/<snake_case-ключа>.mid`, пишет ассеты `type: "sound", format: "midi"` в `sharedContext` и возвращает `{ game, source: "config", tracks[] }`.
+- LLM-fallback: без `sounds.music` и без LLM — понятная ошибка про `sounds.music`/`OPENAI_API_KEY`; с LLM — `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` и инструментами (`r2`, bytes, `detect_sound_driver`, `convert_to_midi`, workspace). LLM возвращает JSON `{ "tracks": { "<key>": { "title"?, "bankAddress", "songId", "durationTicks"? } } }`; ответ валидируется zod-схемой `musicTracksConfigSchema` и проверяется реальной конверсией `convertGemsSongToMidi`; при ошибке — до 2 попыток с feedback. Результат `source: "llm"`.
+- CLI `extract-music <rom> [track-name]`: `RomInspectorAgent` → `SoundHunterAgent.huntSounds` → печать `MIDI saved: workspace/...` и метаданных треков.
+- Границы Этапа 4.3: агент ищет музыкальные треки в GEMS-подобных банках Dune; SFX/PCM/патчи YM2612 и 60Hz effect-clock по-прежнему не поддерживаются.

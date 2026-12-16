@@ -245,4 +245,65 @@ describe("CLI smoke: extract-graphics / extract-palette", () => {
     expect(missing.status).toBe(1);
     expect(missing.stderr).toMatch(/sounds\.music\.unknownTrack/);
   });
+
+  it("extract-music извлекает все треки sounds.music через SoundHunterAgent", () => {
+    const rom = fs.readFileSync(ws.romPath);
+    const track = Buffer.from([
+      0x68, 0x50, 0x61, 0x05, 0x86, 0xc6, 0x3c, 0x83, 0xc3, 0x3e, 0x40, 0x60,
+    ]);
+    rom.writeUInt16LE(2, 0x8000);
+    rom.writeUInt8(1, 0x8002);
+    rom.writeUInt16LE(5, 0x8003);
+    track.copy(rom, 0x8005);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const configPath = path.join(ws.root, "games-configs", "test-game.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    config.sounds.music = {
+      mainTheme: { title: "Test Main Theme", bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+      missionTheme: { bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+    };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    const run = spawnSync(process.execPath, [distEntry, "extract-music", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("MIDI saved: workspace/extracted/test-game/sounds/main_theme.mid");
+    expect(run.stdout).toContain("MIDI saved: workspace/extracted/test-game/sounds/mission_theme.mid");
+    expect(run.stdout).toContain("Track 'mainTheme': 1 tracks, 3 notes");
+    expect(run.stdout).toContain("source: config");
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds", "main_theme.mid"))).toBe(true);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds", "mission_theme.mid"))).toBe(true);
+
+    const single = spawnSync(process.execPath, [distEntry, "extract-music", ws.romPath, "mainTheme"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(single.status).toBe(0);
+    expect(single.stdout).not.toContain("mission_theme.mid");
+
+    const missing = spawnSync(process.execPath, [distEntry, "extract-music", ws.romPath, "unknownTrack"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/sounds\.music\.unknownTrack/);
+  });
+
+  it("extract-music без sounds.music и без LLM завершается кодом 1 с понятным сообщением", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-music", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/sounds\.music/);
+    expect(run.stderr).toMatch(/Music extraction failed/i);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds"))).toBe(false);
+  });
 });

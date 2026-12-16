@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -84,12 +84,13 @@
 - `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
 - Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
-### 🎵 Извлечение звуков (Этапы 4.1–4.2)
+### 🎵 Извлечение звуков (Этапы 4.1–4.3)
 
 - Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано, 4.1)
 - Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), подсказка из `sounds.z80Driver`/`soundDriver` конфига игры
 - Парсинг музыкальных банков Dune GEMS-формата: таблица песен → заголовок треков → поток событий (ноты/инструменты/темп/циклы/gate+delay VLQ, относительные и условные переходы) — реализовано, 4.2 (`src/core/midi.ts`)
 - Конвертация в стандартный MIDI (SMF format 1, PPQ 480, темповая карта, program change, velocity, note on/off): `MidiConverterTool`, `extract-midi` → `workspace/extracted/<game>/sounds/<track>.mid`; для Dune — `main_theme.mid` (реализовано, 4.2)
+- `SoundHunterAgent` (`AssetHunterAgent.huntSounds`): детерминированное извлечение всех треков `sounds.music` (или одного по ключу) и LLM-поиск банка/трека при отсутствии конфига — реализовано, 4.3
 - Поддержка музыкальных банков других игр и 60Hz effect-clock треков (`0x6d`) — planned/ограничение; патчи YM2612 (FM-регистры) в MIDI не разворачиваются (индекс инструмента → program change)
 
 ### 🧠 Анализ игровой логики (planned, Этап 5)
@@ -116,7 +117,8 @@
 | Агент                | Статус            | Роль                                                                             |
 | -------------------- | ----------------- | -------------------------------------------------------------------------------- |
 | `RomInspectorAgent`  | реализован        | Детерминированно парсит заголовок и пишет `header.md`                            |
-| `AssetHunterAgent`   | реализован        | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим |
+| `AssetHunterAgent`   | реализован        | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим; `huntSounds` для музыки |
+| `SoundHunterAgent`   | реализован (4.3)  | Извлекает музыкальные треки по `sounds.music` или ищет банк/трек через LLM        |
 | `LogicAnalyzerAgent` | planned (Этап 5)  | Дизассемблирует и переводит логику в TS                                          |
 | `ReverserTeamLead`   | planned (Этап 5+) | Оркестратор пайплайна, коммитит результаты                                       |
 
@@ -199,6 +201,9 @@ docker-compose run --rm ai-reverser extract-sounds "./workspace/roms/dune/Dune -
 # MIDI главной темы (Этап 4.2; bank 0x0CF970, song 0 из sounds.music.mainTheme)
 docker-compose run --rm ai-reverser extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
+# Все треки sounds.music через SoundHunterAgent (Этап 4.3; без конфига — LLM-поиск)
+docker-compose run --rm ai-reverser extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
 # Заглушки следующих этапов (печатают "coming soon"):
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -229,7 +234,7 @@ workspace/extracted/dune/
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
-- `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера и формат музыкальных банков/треков Dune для MIDI (реализовано, Этапы 4.1–4.2)
+- `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера, формат музыкальных банков/треков Dune для MIDI и SoundHunterAgent (реализовано, Этапы 4.1–4.3)
 
 ### 🎮 Примеры использования
 
@@ -279,6 +284,18 @@ node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arr
 ```
 
 Формат вызова: `extract-midi <rom-path> [track-name] [output-path]`. Ключ трека ищется в `sounds.music.<track-name>` конфига игры (`{ title?, bankAddress, songId, durationTicks? }`); по умолчанию `mainTheme` → `extracted/<game>/sounds/main_theme.mid`. Для Dune: банк `0x0CF970`, `songId: 0`, 3072 тика → 6 MIDI-треков, 1026 нот, 9 темповых событий, ~75.43 с. Темп драйвера (`0x68`) переводится в темповую карту MIDI (PPQ 480, 20 MIDI-тиков на тик драйвера), громкость/инструменты/циклы учитываются. Однотрековые 60Hz effect-clock треки (`0x6d`) не поддерживаются и отклоняются; YM2612-патчи не разворачиваются (индекс инструмента → program change). Формат и ограничения — в `knowledge/sound-drivers.md`.
+
+#### Реализовано (Этап 4.3): `extract-music` / `SoundHunterAgent`
+
+```bash
+# Все треки из sounds.music конфига игры (детерминированно, без LLM)
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Только один трек по ключу sounds.music.<track-name>
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme
+```
+
+`SoundHunterAgent` (и `AssetHunterAgent.huntSounds`) при наличии `sounds.music` в `workspace/games-configs/<game>.json` конвертирует все треки (или указанный `trackKey`) через `MidiConverterTool` в `extracted/<game>/sounds/<snake_case>.mid` и регистрирует ассеты `type: "sound"` в общем контексте. Если `sounds.music` не задан, а LLM настроен, агент запускает `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` (инструменты r2/байты/детектор драйвера/конвертер MIDI), валидирует JSON-ответ zod-схемой и реальным парсингом песни (до 2 попыток с feedback) и извлекает найденные треки. Без конфига и LLM — понятная ошибка с подсказкой добавить `sounds.music` или `OPENAI_API_KEY`.
 
 #### Planned (Этап 5): `analyze-function`
 

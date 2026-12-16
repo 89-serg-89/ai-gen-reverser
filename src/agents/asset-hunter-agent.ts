@@ -7,6 +7,7 @@ import { LLMProvider } from "../core/llm-provider.js";
 import { BaseAgent } from "../core/agent.js";
 import { parseAddress } from "../core/gfx.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
+import { SoundHunterAgent, SoundExtractionResult, SoundHuntOptions } from "./sound-hunter-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
 import { PaletteExtractorTool } from "../tools/palette-extractor-tool.js";
@@ -319,6 +320,12 @@ export class AssetHunterAgent {
     };
     messageBus.log(this.name, "info", `Title screen extracted: workspace/${titleScreenPath}`);
     return result;
+  }
+
+  /** Этап 4.3: извлечение музыкальных треков (конфиг sounds.music или LLM-поиск) через SoundHunterAgent. */
+  async huntSounds(romPath: string, options: SoundHuntOptions = {}): Promise<SoundExtractionResult> {
+    const hunter = new SoundHunterAgent({ llm: this.llm, llmUnavailableReason: this.llmUnavailableReason });
+    return hunter.huntSounds(romPath, options);
   }
 
   /** Дизассемблирует первые 500 инструкций от entry point и собирает ссылки на VDP/ROM-данные. */

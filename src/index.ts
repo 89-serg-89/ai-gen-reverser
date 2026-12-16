@@ -8,6 +8,7 @@ import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
 import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
+import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 
@@ -21,6 +22,7 @@ const KNOWN_COMMANDS = new Set([
   "extract-graphics",
   "extract-sounds",
   "extract-midi",
+  "extract-music",
   "analyze-logic",
   "full-reverse",
   "extract-palette",
@@ -40,6 +42,8 @@ Usage:
     (Этап 4.1: детекция Z80-драйвера GEMS/SMPS/custom)
   node dist/index.js extract-midi <rom-path> [track-name] [output-path]
     (Этап 4.2: MIDI из sounds.music.<track-name> конфига; по умолчанию mainTheme -> main_theme.mid)
+  node dist/index.js extract-music <rom-path> [track-name]
+    (Этап 4.3: SoundHunterAgent — все треки sounds.music или LLM-поиск банка/трека)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
   node dist/index.js analyze-function                 (not implemented)
@@ -51,6 +55,7 @@ Examples:
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
   node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 `);
 }
 
@@ -249,6 +254,26 @@ async function main(): Promise<void> {
       console.log(
         `Song ${data.songId}: ${data.trackCount} tracks, ${data.noteCount} notes, ${data.durationSeconds}s (${data.tempoEventCount} tempo events)`,
       );
+      break;
+    }
+    case "extract-music": {
+      messageBus.log("Main", "info", "Running sound hunting (music extraction)...");
+      await new RomInspectorAgent().inspect(romPath);
+      const { llm, reason } = optionalLLM();
+      const trackKey = process.argv[4];
+      try {
+        const hunter = new SoundHunterAgent({ llm, llmUnavailableReason: reason });
+        const result = await hunter.huntSounds(romPath, { trackKey });
+        for (const track of result.tracks) {
+          console.log(`MIDI saved: workspace/${formatWorkspacePath(track.midiPath)}`);
+          console.log(
+            `Track '${track.key}': ${track.trackCount} tracks, ${track.noteCount} notes, ${track.durationSeconds}s (${track.tempoEventCount} tempo events, source: ${result.source})`,
+          );
+        }
+      } catch (error) {
+        console.error(`Music extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       break;
     }
     case "analyze-logic":
