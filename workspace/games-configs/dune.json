@@ -47,6 +47,14 @@
     "z80Driver": {
       "address": "0x002952",
       "size": 6282
+    },
+    "music": {
+      "mainTheme": {
+        "title": "Dune Main Theme",
+        "bankAddress": "0x0CF970",
+        "songId": 0,
+        "durationTicks": 3072
+      }
     }
   },
   "notes": "RTS game by Westwood Studios / Virgin Games. Uses GEMS sound driver (Z80 image at 0x2952-0x41DC, copied by 68k code to Z80 RAM 0xA00000). Title screen scenes use custom LZSS chunk streams and a 128x32 nametable layout with per-plane horizontal scroll (credits panel on the left, title panel on the right)."

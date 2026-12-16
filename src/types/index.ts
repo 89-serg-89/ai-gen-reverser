@@ -121,9 +121,22 @@ export interface SoundDriverImageConfig {
   size?: number;
 }
 
+export interface MusicTrackConfig {
+  /** Название трека (используется как имя MIDI-трека; необязательно). */
+  title?: string;
+  /** Смещение банка GEMS-песен в ROM (24-bit указатель драйвера). */
+  bankAddress: string | number;
+  /** Номер песни в банке (индекс в таблице смещений). */
+  songId: number;
+  /** Сколько тиков драйвера экспортировать (по умолчанию 3072). */
+  durationTicks?: number;
+}
+
 export interface GameSoundConfig {
   /** Z80-драйвер, который 68k-код копирует в Z80 RAM (0xA00000-0xA01FFF). */
   z80Driver?: SoundDriverImageConfig;
+  /** Именованные музыкальные треки для MidiConverterTool (ключ — имя трека). */
+  music?: Record<string, MusicTrackConfig>;
 }
 
 export interface GameConfig {

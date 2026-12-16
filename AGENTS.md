@@ -14,7 +14,8 @@
   - `extract-graphics <rom>` — заглавный экран: `graphics.titleScreen` из конфига игры (или LLM-fallback) → `palette.json` + `title_screen.png`
   - `extract-palette <rom>` — палитра из `graphics.titleScreen.paletteSegments` конфига игры (все линии)
   - `extract-palette <rom> <address> [colorCount] [outputPath]` — точечное извлечение сырой CRAM-палитры по смещению в ROM (по умолчанию 16 цветов); `outputPath` — только внутри `workspace/extracted/`
-  - `extract-sounds <rom>` — Этап 4.1: детекция Z80-звукового драйвера (GEMS/SMPS/custom) по `sounds.z80Driver` конфига или авто-поиском → `extracted/<game>/sounds/driver.json`; MIDI — planned
+  - `extract-sounds <rom>` — Этап 4.1: детекция Z80-звукового драйвера (GEMS/SMPS/custom) по `sounds.z80Driver` конфига или авто-поиском → `extracted/<game>/sounds/driver.json`
+  - `extract-midi <rom> [track-name] [outputPath]` — Этап 4.2: MIDI из `sounds.music.<track-name>` конфига (по умолчанию `mainTheme` → `extracted/<game>/sounds/main_theme.mid`)
   - `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
@@ -36,13 +37,13 @@
 
 ## Карта кода
 
-- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов)
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI)
 - `src/core/gfx.ts` — переиспользуемые примитивы графики:
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
-- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
+- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4); `workspace` — `roms/extracted/games-configs`
@@ -74,4 +75,13 @@
 - `src/core/sound.ts` — `detectSoundDriver`, `analyzeZ80Entry`, `analyzeZ80HardwareAccess`, `inferDriverSizeFromRom`, `findZ80EntrySignatures`, `findCopyReferencedDrivers`; детекция эвристическая (заголовок `DI; IM 1; LD SP; JP`, ASCII-теги GEMS/SMPS, SP 0x1Bxx для GEMS / 0x1Fxx для SMPS, ссылки на YM2612/PSG), подсказка конфига не скрывает конфликт (confidence `low`).
 - `SoundDriverDetectorTool` (`detect_sound_driver`): `{ romPath, address?, size?, driverHint?, outputPath? }` → `{ driver, confidence, romAddress, size, entryOffset, stackPointer, evidence, candidateCount, savedPath }`; `outputPath` только внутри `workspace/extracted/`.
 - CLI `extract-sounds <rom>`: `RomInspectorAgent` → детекция по `sounds.z80Driver`/`soundDriver` (или авто-поиск) → `extracted/<game>/sounds/driver.json`; при `driver: "unknown"` завершается с кодом 1.
-- Границы Этапа 4.1: только детекция драйвера и отчёт; парсинг нотных данных и `MidiConverterTool` — следующие шаги Этапа 4. Документация — `knowledge/sound-drivers.md`.
+- Границы Этапа 4.1: только детекция драйвера и отчёт. Документация — `knowledge/sound-drivers.md`.
+
+## Звук (Этап 4.2): MIDI из GEMS-подобных банков Dune
+
+- Конфиг: `sounds.music.<key> = { title?, bankAddress, songId, durationTicks? }` (схема `MusicTrackConfig`/`GameSoundConfig`). Для Dune: `mainTheme` → `bankAddress: "0x0CF970"`, `songId: 0`, `durationTicks: 3072` (6 треков, 1026 нот, ~75.43 с, 9 темповых событий).
+- Формат банка Dune (подробно в `knowledge/sound-drivers.md`): bank → u16 LE таблица смещений песен → заголовок `u8 trackCount + trackCount*u16 смещений треков`; трек — поток событий: `0x00..0x5F` нота (MIDI pitch = note + 12), `0x60..0x7F` команды (0x61 инструмент, 0x64/0x65 цикл, 0x68 темп, 0x6c и др., 0x6f относительный переход, 0x70/0x71 таблица+условный переход), `0x80..0xBF` base64-VLQ gate-длительности, `0xC0..0xFF` base64-VLQ задержки до следующего события.
+- Темп: `inc = floor((value + 0x28) * 436 / 256)`, `ticks/sec = 60 * inc / 256`; MIDI: PPQ 480, 20 MIDI-тиков на тик драйвера, tempo meta `round(102400000 / inc)` мкс/четверть. Темпо-карта и глобальная громкость (`0x72 04/05`) — общие для всех треков.
+- `MidiConverterTool` (`name: "convert_to_midi"`): `{ romPath, bankAddress, songId, durationTicks?, title?, outputPath? }` → `{ savedPath, midiSize, trackCount, noteCount, tempoEventCount, durationSeconds, tracks[] }`; `outputPath` только внутри `workspace/extracted/` (path-guard + symlink realpath). TMK: `src/core/midi.ts` (`parseGemsSong`, `buildMidiFromGemsSong`, `convertGemsSongToMidi`).
+- CLI `extract-midi <rom> [track-name] [outputPath]`: `RomInspectorAgent` → `sounds.music.<track-name>` (по умолчанию `mainTheme`, имя файла snake_case → `main_theme.mid`) → `MidiConverterTool`.
+- Границы Этапа 4.2: извлекаются нотации/темп/инструменты/громкость/циклы из Dune-совместимых банков (мультитрековые песни на музыкальном тике). Треки с 60Hz effect-clock (команда `0x6d`, однотрековые джинглы/SFX) для MIDI не поддерживаются и отклоняются. Патчи YM2612 в MIDI не разворачиваются (instrument index → program change); арпеджио/эффекты-модуляции не разворачиваются.

@@ -1,0 +1,629 @@
+/**
+ * Dune GEMS-подобный музыкальный формат (Этап 4.2).
+ *
+ * Банк песни (bankAddress) начинается с таблицы 16-битных little-endian
+ * смещений к заголовкам песен. Заголовок: u8 trackCount + trackCount × u16
+ * смещений к трекам (все смещения относительно bankAddress).
+ *
+ * Трек — поток байтов (см. knowledge/sound-drivers.md):
+ *   0x00-0x5F — нота (MIDI pitch = значение + 12)
+ *   0x60-0x7F — команды 0x00..0x1F
+ *   0x80-0xBF — VLQ (base64, старт 0x80..0xBF, продолжение 0x80..0xBF):
+ *               длительность ноты (gate) в тиках
+ *   0xC0-0xFF — VLQ (base64, старт 0xC0..0xFF, продолжение 0xC0..0xFF):
+ *               задержка до следующего события в тиках
+ *
+ * Тик музыкального движка задаётся глобальным темпом (команда 0x68):
+ * inc = floor((value + 0x28) * 436 / 256), тиков в секунду = VBLANK_HZ * inc / 256.
+ */
+
+export const DEFAULT_MIDI_DURATION_TICKS = 3072;
+export const MIDI_PPQ = 480;
+export const MIDI_TICKS_PER_DRIVER_TICK = 20;
+export const GEMS_VBLANK_HZ = 60;
+export const GEMS_DEFAULT_TEMPO_VALUE = 0x50;
+export const GEMS_DEFAULT_GLOBAL_VOLUME = 12;
+export const GEMS_MAX_TRACKS = 16;
+export const GEMS_NOTE_PITCH_OFFSET = 12;
+
+export interface ParseGemsSongOptions {
+  /** Смещение банка песни в ROM (24-bit указатель драйвера, но в файле ROM — обычный offset). */
+  bankAddress: number;
+  /** Номер песни (индекс в таблице смещений банка). */
+  songId: number;
+  /** Сколько тиков драйвера экспортировать (по умолчанию 3072). */
+  durationTicks?: number;
+  /** Защита от зацикливания/битого потока. */
+  maxSteps?: number;
+}
+
+export interface GemsTempoEvent {
+  tick: number;
+  /** Исходный байт команды 0x68. */
+  value: number;
+  tempoIncrement: number;
+  /** BPM при MIDI_TICKS_PER_DRIVER_TICK и MIDI_PPQ. */
+  bpm: number;
+  microsecondsPerQuarter: number;
+}
+
+export interface GemsNote {
+  startTick: number;
+  endTick: number;
+  /** MIDI pitch 0..127 (driver note + 12). */
+  pitch: number;
+  velocity: number;
+  instrument: number | null;
+}
+
+export interface GemsProgramChange {
+  tick: number;
+  instrument: number;
+}
+
+export interface GemsTrack {
+  index: number;
+  startAddress: number;
+  startAddressHex: string;
+  notes: GemsNote[];
+  programChanges: GemsProgramChange[];
+  stoppedAtTick?: number;
+  /** Команда 0x6d переводит трек на 60Hz-тик (эффекты); MIDI-экспорт её не поддерживает. */
+  usesFrameClock: boolean;
+}
+
+export interface GemsSong {
+  bankAddress: number;
+  bankAddressHex: string;
+  songId: number;
+  headerAddress: number;
+  headerAddressHex: string;
+  trackCount: number;
+  durationTicks: number;
+  durationSeconds: number;
+  tracks: GemsTrack[];
+  tempoEvents: GemsTempoEvent[];
+  noteCount: number;
+}
+
+export interface BuildGemsMidiOptions {
+  /** Название MIDI-трека (conductor track). */
+  title?: string;
+}
+
+interface RawNote {
+  startTick: number;
+  endTick: number;
+  pitch: number;
+  channelVolume: number;
+  instrument: number | null;
+}
+
+interface RawTempoEvent {
+  tick: number;
+  value: number;
+}
+
+interface RawGlobalVolumeEvent {
+  tick: number;
+  value: number;
+}
+
+interface ParsedTrackInternal {
+  index: number;
+  startAddress: number;
+  rawNotes: RawNote[];
+  programChanges: GemsProgramChange[];
+  tempoEvents: RawTempoEvent[];
+  globalVolumeEvents: RawGlobalVolumeEvent[];
+  stoppedAtTick?: number;
+  usesFrameClock: boolean;
+}
+
+function hexAddress(value: number, width = 6): string {
+  return `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function ensureRange(rom: Buffer, address: number, length: number, label: string): void {
+  if (!Number.isInteger(address) || address < 0 || address + length > rom.length) {
+    throw new Error(`${label} out of bounds: 0x${address.toString(16).toUpperCase()} (ROM size: ${rom.length})`);
+  }
+}
+
+export function tempoIncrementFromValue(value: number): number {
+  return Math.max(1, Math.floor(((value + 0x28) * 436) / 256));
+}
+
+export function tempoEventFromValue(tick: number, value: number): GemsTempoEvent {
+  const tempoIncrement = tempoIncrementFromValue(value);
+  const bpm = (150 * tempoIncrement) / 256;
+  const microsecondsPerQuarter = Math.max(1, Math.round(102_400_000 / tempoIncrement));
+  return { tick, value, tempoIncrement, bpm, microsecondsPerQuarter };
+}
+
+export function driverTickSeconds(value: number): number {
+  return 256 / (GEMS_VBLANK_HZ * tempoIncrementFromValue(value));
+}
+
+export function parseGemsSong(rom: Buffer, options: ParseGemsSongOptions): GemsSong {
+  const { bankAddress, songId } = options;
+  const durationTicks = options.durationTicks ?? DEFAULT_MIDI_DURATION_TICKS;
+  const maxSteps = options.maxSteps ?? 500_000;
+
+  if (!Number.isInteger(bankAddress) || bankAddress < 0 || bankAddress >= rom.length) {
+    throw new Error(`bankAddress out of bounds: 0x${bankAddress.toString(16)} (ROM size: ${rom.length})`);
+  }
+  if (!Number.isInteger(songId) || songId < 0) {
+    throw new Error(`songId must be a non-negative integer (got ${String(songId)})`);
+  }
+  if (!Number.isInteger(durationTicks) || durationTicks < 1 || durationTicks > 1_000_000) {
+    throw new Error(`durationTicks must be an integer in 1..1000000 (got ${String(durationTicks)})`);
+  }
+  if (!Number.isInteger(maxSteps) || maxSteps < 100) {
+    throw new Error(`maxSteps must be an integer >= 100 (got ${String(maxSteps)})`);
+  }
+
+  const tableOffset = bankAddress + songId * 2;
+  ensureRange(rom, tableOffset, 2, `song table entry ${songId}`);
+  const headerOffset = rom.readUInt16LE(tableOffset);
+  const headerAddress = bankAddress + headerOffset;
+  ensureRange(rom, headerAddress, 1, `song ${songId} header`);
+  const trackCount = rom[headerAddress];
+  if (trackCount === 0) {
+    throw new Error(`song ${songId} is empty (track count 0 at ${hexAddress(headerAddress)})`);
+  }
+  if (trackCount > GEMS_MAX_TRACKS) {
+    throw new Error(
+      `song ${songId} has invalid track count ${trackCount} at ${hexAddress(headerAddress)} (max ${GEMS_MAX_TRACKS})`,
+    );
+  }
+  ensureRange(rom, headerAddress + 1, trackCount * 2, `song ${songId} track table`);
+
+  const trackAddresses: number[] = [];
+  for (let i = 0; i < trackCount; i++) {
+    const offset = rom.readUInt16LE(headerAddress + 1 + i * 2);
+    const trackAddress = bankAddress + offset;
+    if (trackAddress < 0 || trackAddress >= rom.length) {
+      throw new Error(
+        `song ${songId} track ${i} address out of bounds: ${hexAddress(trackAddress)} (ROM size: ${rom.length})`,
+      );
+    }
+    trackAddresses.push(trackAddress);
+  }
+
+  const sharedTable = new Uint8Array(256);
+
+  const parseTrack = (trackIndex: number, startAddress: number): ParsedTrackInternal => {
+    let pos = startAddress;
+    let time = 0;
+    let delay = 0;
+    let gate = 0;
+    let instrument: number | null = null;
+    let channelVolume = 0;
+    let steps = 0;
+    let stoppedAtTick: number | undefined;
+    let usesFrameClock = false;
+    const loops: Array<{ count: number; pos: number }> = [];
+    const rawNotes: RawNote[] = [];
+    const programChanges: GemsProgramChange[] = [];
+    const tempoEvents: RawTempoEvent[] = [];
+    const globalVolumeEvents: RawGlobalVolumeEvent[] = [];
+
+    const readByte = (): number => {
+      if (pos < 0 || pos >= rom.length) {
+        throw new Error(
+          `song ${songId} track ${trackIndex} pointer out of bounds: ${hexAddress(pos)} (ROM size: ${rom.length})`,
+        );
+      }
+      const byte = rom[pos];
+      pos += 1;
+      return byte;
+    };
+
+    while (time < durationTicks) {
+      steps += 1;
+      if (steps > maxSteps) {
+        throw new Error(
+          `song ${songId} track ${trackIndex} exceeded maxSteps=${maxSteps} (possible zero-delay loop) at tick ${time}`,
+        );
+      }
+
+      const token = readByte();
+
+      if (token < 0x60) {
+        const noteLength = gate > 0 ? gate : delay > 0 ? delay : 1;
+        rawNotes.push({
+          startTick: time,
+          endTick: time + noteLength,
+          pitch: token + GEMS_NOTE_PITCH_OFFSET,
+          channelVolume,
+          instrument,
+        });
+        time += delay;
+        continue;
+      }
+
+      if (token < 0x80) {
+        const command = token - 0x60;
+        switch (command) {
+          case 0: // stop track
+            stoppedAtTick = time;
+            time = durationTicks;
+            continue;
+          case 1: {
+            const value = readByte();
+            instrument = value;
+            programChanges.push({ tick: time, instrument: value });
+            time += delay;
+            continue;
+          }
+          case 2: // effect/sfx trigger (0x62)
+          case 6: // flag bit6 (0x66)
+          case 7: // flag bit7 (0x67)
+          case 9: // channel mute/unmute (0x69)
+          case 10: // channel control (0x6a)
+          case 11: // song load/change trigger (0x6b)
+          case 14: // instrument-specific byte (0x6e)
+            readByte();
+            time += delay;
+            continue;
+          case 3: // wait current delay (0x63)
+            time += delay;
+            continue;
+          case 4: {
+            const count = readByte();
+            loops.push({ count, pos });
+            continue; // immediate
+          }
+          case 5: {
+            const entry = loops[loops.length - 1];
+            if (!entry) {
+              time += delay;
+              continue;
+            }
+            if (entry.count === 0x7f) {
+              pos = entry.pos;
+              continue; // immediate infinite loop
+            }
+            entry.count -= 1;
+            if (entry.count <= 0) {
+              loops.pop();
+              continue;
+            }
+            pos = entry.pos;
+            continue;
+          }
+          case 8: {
+            const value = readByte();
+            tempoEvents.push({ tick: time, value });
+            time += delay;
+            continue;
+          }
+          case 12: // pitch slide / envelope parameter pair (0x6c)
+            readByte();
+            readByte();
+            time += delay;
+            continue;
+          case 13: // 60Hz effect clock flag (0x6d)
+            usesFrameClock = true;
+            time += delay;
+            continue;
+          case 15: {
+            const lo = readByte();
+            const hi = readByte();
+            const signed = (lo | (hi << 8)) << 16 >> 16;
+            pos += signed;
+            continue; // immediate relative jump
+          }
+          case 16: {
+            const index = readByte();
+            const value = readByte();
+            sharedTable[index & 0xff] = value & 0xff;
+            time += delay;
+            continue;
+          }
+          case 17: {
+            const index = readByte();
+            const op = readByte();
+            const value = readByte();
+            const jumpOffset = readByte();
+            const current = sharedTable[index & 0xff];
+            let take: boolean;
+            switch (op) {
+              case 1:
+                take = value === current;
+                break;
+              case 2:
+                take = value >= current;
+                break;
+              case 3:
+                take = value > current;
+                break;
+              case 4:
+                take = value <= current;
+                break;
+              case 5:
+                take = value < current;
+                break;
+              case 6:
+                take = value !== current;
+                break;
+              default:
+                take = false;
+            }
+            if (take) pos += jumpOffset;
+            continue; // immediate
+          }
+          case 18: {
+            const selector = readByte();
+            const value = readByte();
+            if (selector === 4) {
+              globalVolumeEvents.push({ tick: time, value });
+            } else if (selector === 5) {
+              channelVolume = value;
+            }
+            time += delay;
+            continue;
+          }
+          default:
+            // 0x73..0x7f: драйвер переходит к чтению следующего события без задержки.
+            continue;
+        }
+      }
+
+      if (token < 0xc0) {
+        // Gate duration VLQ: старт и продолжения в 0x80..0xBF, 6 бит на байт.
+        let value = token & 0x3f;
+        while (pos < rom.length && rom[pos] >= 0x80 && rom[pos] <= 0xbf) {
+          const next = readByte();
+          value = value * 64 + (next & 0x3f);
+        }
+        gate = value;
+        continue;
+      }
+
+      // Event delay VLQ: старт и продолжения в 0xC0..0xFF, 6 бит на байт.
+      let value = token & 0x3f;
+      while (pos < rom.length && rom[pos] >= 0xc0 && rom[pos] <= 0xff) {
+        const next = readByte();
+        value = value * 64 + (next & 0x3f);
+      }
+      delay = value;
+    }
+
+    return {
+      index: trackIndex,
+      startAddress,
+      rawNotes,
+      programChanges,
+      tempoEvents,
+      globalVolumeEvents,
+      stoppedAtTick,
+      usesFrameClock,
+    };
+  };
+
+  const internalTracks = trackAddresses.map((address, index) => parseTrack(index, address));
+
+  // Общий глобальный тайминг (команда 0x68) — последняя запись на том же тике
+  // в порядке обработки треков драйвером (track 0, track 1, ...).
+  const tempoByTick = new Map<number, number>();
+  for (const track of internalTracks) {
+    for (const event of track.tempoEvents) {
+      if (event.tick < durationTicks) tempoByTick.set(event.tick, event.value);
+    }
+  }
+  if (!tempoByTick.has(0)) tempoByTick.set(0, GEMS_DEFAULT_TEMPO_VALUE);
+  const tempoEvents: GemsTempoEvent[] = [];
+  let lastTempoValue: number | undefined;
+  for (const tick of [...tempoByTick.keys()].sort((a, b) => a - b)) {
+    const value = tempoByTick.get(tick)!;
+    if (lastTempoValue !== undefined && value === lastTempoValue) continue;
+    tempoEvents.push(tempoEventFromValue(tick, value));
+    lastTempoValue = value;
+  }
+
+  let durationSeconds = 0;
+  for (let i = 0; i < tempoEvents.length; i++) {
+    const current = tempoEvents[i];
+    const nextTick = i + 1 < tempoEvents.length ? tempoEvents[i + 1].tick : durationTicks;
+    const span = Math.min(nextTick, durationTicks) - current.tick;
+    if (span > 0) {
+      durationSeconds += span * (256 / (GEMS_VBLANK_HZ * current.tempoIncrement));
+    }
+  }
+  durationSeconds = Math.round(durationSeconds * 1000) / 1000;
+
+  // Глобальная громкость (команда 0x72 04 XX) — также общая для всех треков.
+  const globalVolumeByTick = new Map<number, number>();
+  for (const track of internalTracks) {
+    for (const event of track.globalVolumeEvents) {
+      if (event.tick <= durationTicks) globalVolumeByTick.set(event.tick, event.value);
+    }
+  }
+  const globalVolumeTicks = [...globalVolumeByTick.keys()].sort((a, b) => a - b);
+  const globalVolumeAt = (tick: number): number => {
+    let value = GEMS_DEFAULT_GLOBAL_VOLUME;
+    for (const eventTick of globalVolumeTicks) {
+      if (eventTick > tick) break;
+      value = globalVolumeByTick.get(eventTick)!;
+    }
+    return value;
+  };
+
+  const tracks: GemsTrack[] = internalTracks.map((track) => {
+    const notes: GemsNote[] = track.rawNotes.map((note) => ({
+      startTick: note.startTick,
+      endTick: note.endTick,
+      pitch: clamp(note.pitch, 0, 127),
+      velocity: clamp(note.channelVolume + globalVolumeAt(note.startTick), 1, 127),
+      instrument: note.instrument,
+    }));
+    return {
+      index: track.index,
+      startAddress: track.startAddress,
+      startAddressHex: hexAddress(track.startAddress),
+      notes,
+      programChanges: track.programChanges,
+      stoppedAtTick: track.stoppedAtTick,
+      usesFrameClock: track.usesFrameClock,
+    };
+  });
+
+  const noteCount = tracks.reduce((sum, track) => sum + track.notes.length, 0);
+
+  return {
+    bankAddress,
+    bankAddressHex: hexAddress(bankAddress),
+    songId,
+    headerAddress,
+    headerAddressHex: hexAddress(headerAddress),
+    trackCount,
+    durationTicks,
+    durationSeconds,
+    tracks,
+    tempoEvents,
+    noteCount,
+  };
+}
+
+function encodeVlq(value: number): number[] {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`VLQ value must be a non-negative integer (got ${value})`);
+  }
+  const bytes = [value & 0x7f];
+  let remaining = Math.floor(value / 128);
+  while (remaining > 0) {
+    bytes.unshift((remaining & 0x7f) | 0x80);
+    remaining = Math.floor(remaining / 128);
+  }
+  return bytes;
+}
+
+interface RawMidiEvent {
+  tick: number;
+  priority: number;
+  order: number;
+  bytes: number[];
+}
+
+function metaTextEvent(type: number, text: string): number[] {
+  const bytes = [...Buffer.from(text, "utf8")];
+  return [0xff, type, ...encodeVlq(bytes.length), ...bytes];
+}
+
+function encodeTrackChunk(events: RawMidiEvent[], endTick?: number): Buffer {
+  const sorted = [...events].sort((a, b) => a.tick - b.tick || a.priority - b.priority || a.order - b.order);
+  const data: number[] = [];
+  let previousTick = 0;
+  for (const event of sorted) {
+    if (event.tick < previousTick) {
+      throw new Error(`MIDI events are not sorted: ${event.tick} < ${previousTick}`);
+    }
+    data.push(...encodeVlq(event.tick - previousTick), ...event.bytes);
+    previousTick = event.tick;
+  }
+  const finalTick = endTick === undefined ? previousTick : Math.max(previousTick, endTick);
+  if (finalTick > previousTick) {
+    data.push(...encodeVlq(finalTick - previousTick));
+  } else {
+    data.push(0);
+  }
+  data.push(0xff, 0x2f, 0x00);
+
+  const chunk = Buffer.alloc(8 + data.length);
+  chunk.write("MTrk", 0, "ascii");
+  chunk.writeUInt32BE(data.length, 4);
+  for (let i = 0; i < data.length; i++) chunk[8 + i] = data[i];
+  return chunk;
+}
+
+export function buildMidiFromGemsSong(song: GemsSong, options: BuildGemsMidiOptions = {}): Buffer {
+  const frameClockTrack = song.tracks.find((track) => track.usesFrameClock);
+  if (frameClockTrack) {
+    throw new Error(
+      `MIDI conversion does not support 60Hz effect-clock track ${frameClockTrack.index} (command 0x6d)`,
+    );
+  }
+
+  const ticksPerDriverTick = MIDI_TICKS_PER_DRIVER_TICK;
+  const toMidiTick = (driverTick: number): number => driverTick * ticksPerDriverTick;
+  const endTick = toMidiTick(song.durationTicks);
+
+  const conductorEvents: RawMidiEvent[] = [];
+  let order = 0;
+  const push = (events: RawMidiEvent[], tick: number, priority: number, bytes: number[]): void => {
+    events.push({ tick, priority, order: order++, bytes });
+  };
+
+  const title = options.title && options.title.length > 0 ? options.title : `Dune GEMS song ${song.songId}`;
+  push(conductorEvents, 0, 0, metaTextEvent(0x03, title));
+  push(conductorEvents, 0, 1, [0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]); // 4/4
+  for (const tempo of song.tempoEvents) {
+    const us = clamp(Math.round(tempo.microsecondsPerQuarter), 1, 0xffffff);
+    push(conductorEvents, toMidiTick(tempo.tick), 2, [0xff, 0x51, 0x03, (us >> 16) & 0xff, (us >> 8) & 0xff, us & 0xff]);
+  }
+
+  const chunks: Buffer[] = [encodeTrackChunk(conductorEvents, endTick)];
+
+  for (const track of song.tracks) {
+    const channel = track.index < 9 ? track.index : track.index + 1 <= 15 ? track.index + 1 : track.index % 16;
+    const events: RawMidiEvent[] = [];
+    push(events, 0, 0, metaTextEvent(0x03, `Track ${track.index}`));
+
+    // Program changes: на одном тике побеждает последняя команда.
+    const programsByTick = new Map<number, number>();
+    for (const change of track.programChanges) {
+      if (change.tick < song.durationTicks) programsByTick.set(change.tick, change.instrument);
+    }
+    for (const tick of [...programsByTick.keys()].sort((a, b) => a - b)) {
+      const instrument = clamp(programsByTick.get(tick)!, 0, 127);
+      push(events, toMidiTick(tick), 1, [0xc0 | channel, instrument]);
+    }
+
+    for (const note of track.notes) {
+      if (note.startTick >= song.durationTicks) continue;
+      const startTick = Math.max(0, note.startTick);
+      let noteEnd = Math.min(note.endTick, song.durationTicks);
+      if (noteEnd <= startTick) noteEnd = Math.min(song.durationTicks, startTick + 1);
+      const pitch = clamp(Math.round(note.pitch), 0, 127);
+      const velocity = clamp(Math.round(note.velocity), 1, 127);
+      push(events, toMidiTick(startTick), 2, [0x90 | channel, pitch, velocity]);
+      push(events, toMidiTick(noteEnd), 0, [0x80 | channel, pitch, 0]);
+    }
+
+    // Начальный program change, если нота ссылается на инструмент без явной команды 0x61.
+    const firstNote = track.notes.find((note) => note.startTick < song.durationTicks);
+    if (firstNote && firstNote.instrument !== null && programsByTick.size === 0) {
+      push(events, toMidiTick(Math.max(0, firstNote.startTick)), 1, [0xc0 | channel, clamp(firstNote.instrument, 0, 127)]);
+    }
+
+    chunks.push(encodeTrackChunk(events));
+  }
+
+  const header = Buffer.alloc(14);
+  header.write("MThd", 0, "ascii");
+  header.writeUInt32BE(6, 4);
+  header.writeUInt16BE(1, 8); // format 1
+  header.writeUInt16BE(chunks.length, 10);
+  header.writeUInt16BE(MIDI_PPQ, 12);
+  return Buffer.concat([header, ...chunks]);
+}
+
+export interface GemsMidiResult {
+  midi: Buffer;
+  song: GemsSong;
+}
+
+export function convertGemsSongToMidi(
+  rom: Buffer,
+  options: ParseGemsSongOptions & BuildGemsMidiOptions,
+): GemsMidiResult {
+  const song = parseGemsSong(rom, options);
+  const midi = buildMidiFromGemsSong(song, { title: options.title });
+  return { midi, song };
+}

@@ -119,7 +119,8 @@ and end pointers.
   `0xB0-0xB6` etc.) and PSG noise/tones.
 - Playback/format details are game- and version-specific; the Stage 4 pipeline
   will extract note events from a configured driver image and convert them to
-  MIDI (`MidiConverterTool`, planned).
+  MIDI (`MidiConverterTool`, implemented in Stage 4.2 for the Dune bank
+  format — see section 7).
 
 ### SMPS (Sega Music Programming System)
 
@@ -190,6 +191,155 @@ Confidence levels:
   without conflicting signature
 - `low` — weak/custom match or config/ROM conflict
 
-Stage 4.1 scope: detection and JSON report only. MIDI conversion and track
-extraction (`workspace/extracted/<game>/sounds/main_theme.mid`) are planned for
-the next Stage 4 steps.
+Stage 4.1 scope: detection and JSON report only. MIDI conversion is covered by
+Stage 4.2 below.
+
+## 7. Dune GEMS-like music banks and tracks (Stage 4.2)
+
+Dune stores music in self-contained "banks" referenced by the 68k-side sound
+init (`0x2DCA0` / `0x2DCF0` in Dune USA). The Z80 driver receives four 24-bit
+pointers via command `0x0B`; the third pointer (`[0x0AAB]` in Z80 RAM) is the
+song bank used by command `0x10` (load/play song). For the title/menu bank the
+pointer is `0x0CF970`; the in-game mission bank is `0x0F6363`.
+
+Bank layout (all offsets are relative to `bankAddress`, little-endian):
+
+```
+bankAddress:
+  u16 offsetToSongHeader[0]
+  u16 offsetToSongHeader[1]
+  ...
+songHeader (at bankAddress + offsetToSongHeader[songId]):
+  u8  trackCount            ; 0 = empty/unused song, max 16
+  u16 trackOffset[trackCount]
+track stream (at bankAddress + trackOffset[i]):
+  bytes ...                 ; event stream (see below)
+```
+
+Example for Dune main theme (`bankAddress=0x0CF970`, `songId=0`):
+header at `0x0CF98A` has 6 tracks; offsets are `0x39, 0x23A, 0x357, 0x447,
+0x655, 0x75B`.
+
+### Track event stream
+
+The driver keeps per-track state: current gate, current event delay, current
+instrument, channel volume, loop stack (up to 4 entries), and the shared
+16-byte/tables state. Parsing rules:
+
+| Byte/range | Meaning |
+| --- | --- |
+| `0x00..0x5F` | Note event (`driverNote`). Played with the current gate/delay/instrument; MIDI pitch = `driverNote + 12` (driver `0x30` = C4 / MIDI 60). |
+| `0x60..0x7F` | Command `0x60 + index` (see table below). |
+| `0x80..0xBF` | Base64-VLQ **gate length** in driver ticks. Start and continuation bytes are both `0x80..0xBF`; value = digits of low 6 bits (big-endian base 64), e.g. `86` = 6, `81 80` = 64. The terminating byte is not consumed and must be outside `0x80..0xBF` (typically the following delay token/note). |
+| `0xC0..0xFF` | Base64-VLQ **event delay** (ticks until next event). Start and continuation bytes are both `0xC0..0xFF`; e.g. `C6` = 6, `C1 C6` = 70. |
+
+The first 3 bytes of each track often start with a zero-delay token (`c0`)
+followed by commands; commands consume the **current delay** unless noted as
+immediate.
+
+Commands (`0x60 + index`):
+
+| Index | Byte | Arguments | Meaning |
+| --- | --- | --- | --- |
+| 0 | `0x60` | — | Stop track (clear active flags; immediate). |
+| 1 | `0x61` | `instrument` (u8) | Load instrument record from the patch table (`[0x0AA5]`, 0x27-byte records) and copy into the track voice slot. MIDI: program change. |
+| 2 | `0x62` | u8 | SFX/effect trigger. Ignored by MIDI converter. |
+| 3 | `0x63` | — | Wait current delay (no other side effect). |
+| 4 | `0x64` | `count` (u8) | Loop start; saves stream pointer after the count byte. `0x7F` = infinite loop. Immediate. |
+| 5 | `0x65` | — | Loop end: if top count is `0x7F`, jump back forever; else decrement and jump back while non-zero, otherwise drop entry and continue. Immediate. |
+| 6 | `0x66` | u8 | Set/clear track flag bit 6 (sustain/effect flag). |
+| 7 | `0x67` | u8 | Set/clear track flag bit 7. |
+| 8 | `0x68` | `tempoValue` (u8) | Set **global music tempo**. `inc = floor((value + 0x28) * 436 / 256)`; ticks/sec at 60 Hz vblank = `60 * inc / 256`. |
+| 9 | `0x69` | u8 | Channel mute/unmute group (ignored by MIDI converter). |
+| 10 | `0x6A` | u8 | Channel control/pan byte. Ignored by MIDI converter. |
+| 11 | `0x6B` | `songId` (u8) | Trigger song load/change (`0x0BDF`). Ignored by MIDI converter. |
+| 12 | `0x6C` | u8, u8 | Pitch/envelope effect parameters (channel effect array `0x0F78`). |
+| 13 | `0x6D` | — | Enable 60 Hz effect-clock for this track (`flags bit3`). Used by single-track jingles/SFX, **not supported** by MIDI export (rejected with a clear error). |
+| 14 | `0x6E` | u8 | Instrument-specific byte (for slot type 1). |
+| 15 | `0x6F` | `lo`, `hi` (i16 LE) | Relative jump: stream pointer += signed 16-bit offset. Immediate. |
+| 16 | `0x70` | `index`, `value` | Write `table[index] = value` (`0x1B22 + index` in Z80 RAM). |
+| 17 | `0x71` | `index`, `op`, `value`, `jump` (u8) | Conditional forward jump: compare `table[index]` with `value` using `op` (1 `==`, 2 `>=`, 3 `>`, 4 `<=`, 5 `<`, 6 `!=`); if true, pointer += `jump`; otherwise consume the byte. Total 4 argument bytes. Immediate. |
+| 18 | `0x72` | `selector`, `value` | Sub-commands: `selector 0..3` = stop/mute/control channels; `selector 4` = global volume `0x15D1`; `selector 5` = current track volume offset `[channel+0x1E]`. MIDI velocity = clamp(global + channel, 1, 127). |
+
+All other commands (`0x73..0x7F`) are no-ops that fall through to the next
+event immediately.
+
+### Timing, tempo map, loops and MIDI mapping
+
+- The driver main loop advances track event counters on **music ticks**, not
+  vblank frames (unless a track sets the `0x6D` frame-clock flag). Each vblank
+  adds `inc` to a 16-bit accumulator and consumes one music tick per 256
+  accumulator units. Hence:
+  `driverTickSeconds = 256 / (60 * inc)`.
+- Tempo (`0x68`) and global volume (`0x72 04`) are global across all tracks;
+  the last processed track at the same tick wins. Channel volume (`0x72 05`)
+  is per track.
+- Gate VLQ sets note duration in ticks; delay VLQ sets time to next event.
+  If gate is zero, the driver leaves the note held; converter falls back to
+  the current delay (or 1 tick). Note durations are capped to extraction end;
+  track stream ends at command `0x60`.
+- Infinite loops are expanded until `durationTicks` (default 3072 ticks for
+  Dune main theme). The parser has a `maxSteps` safety limit against
+  zero-delay loops.
+
+MIDI conversion (`src/core/midi.ts`, `MidiConverterTool`):
+
+- SMF format 1, PPQ = 480, **20 MIDI ticks per driver tick**.
+- Tempo meta event `FF 51 03 tt tt tt` with
+  `microsecondsPerQuarter = round(102400000 / inc)` at each tempo change.
+  (For `value=0x50`: `inc=204`, 501961 µs/quarter ≈ 119.53 BPM, because of
+  integer rounding of the driver's 60 Hz accumulator; real-time timing matches
+  the driver.)
+- One conductor track (title, 4/4, tempo map, EOT at extraction end) + one
+  MIDI track per song track (channel = track index, skipping channel 9 for
+  tracks after index 8).
+- Notes: `NoteOn 0x90|ch pitch velocity`, `NoteOff 0x80|ch pitch 0`;
+  pitch = `driverNote + 12`; velocity = clamp(global volume + channel volume,
+  1, 127).
+- Program changes from command `0x61` are emitted as `0xC0|ch instrument`
+  (instrument index is kept as-is; YM2612 patch registers are not converted
+  to GM instruments or SysEx).
+- Polyphonic overlap: each song track is a separate MIDI channel. Notes keep
+  their gate length (if gate > delay, notes on the same channel can overlap;
+  MIDI channel events are sorted by tick with note-offs before note-ons at the
+  same tick). Gate=0 falls back to delay (or 1 tick); notes are capped at the
+  extraction end.
+- Not supported: `0x6D` 60 Hz frame-clock tracks (single-track jingles/SFX),
+  cross-track conditional/table side effects beyond the shared byte table,
+  FM patch synthesis/SysEx, PCM/DAC sample extraction.
+
+### Config and CLI (Dune)
+
+```json
+{
+  "sounds": {
+    "music": {
+      "mainTheme": {
+        "title": "Dune Main Theme",
+        "bankAddress": "0x0CF970",
+        "songId": 0,
+        "durationTicks": 3072
+      }
+    }
+  }
+}
+```
+
+```bash
+node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+# -> workspace/extracted/dune/sounds/main_theme.mid
+```
+
+Dune main theme (`0x0CF970`, song 0) yields 6 tracks, 1026 notes, 9 tempo
+events, and ~75.43 seconds at default 3072 ticks (NTSC 60 Hz nominal). The
+in-game mission bank is at `0x0F6363` (18 multi-track songs + single-track
+cues) and can be configured the same way after verifying a song's track
+count/duration.
+
+### `MidiConverterTool` (`convert_to_midi`, Stage 4.2)
+
+Arguments: `romPath` (inside workspace), `bankAddress` (hex/number),
+`songId`, optional `durationTicks`, optional `title`, optional `outputPath`
+(inside `workspace/extracted/`, symlink-checked). Returns
+`{ savedPath, midiSize, bankAddress, songId, headerAddress, trackCount,
+noteCount, tempoEventCount, durationTicks, durationSeconds, tracks[] }`.

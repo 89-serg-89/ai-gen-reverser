@@ -203,4 +203,46 @@ describe("CLI smoke: extract-graphics / extract-palette", () => {
     expect(run.stderr).toMatch(/graphics\.titleScreen/);
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-rom-domestic", "graphics"))).toBe(false);
   });
+
+  it("extract-midi конвертирует трек из sounds.music конфига в main_theme.mid", () => {
+    const rom = fs.readFileSync(ws.romPath);
+    const track = Buffer.from([
+      0x68, 0x50, 0x61, 0x05, 0x86, 0xc6, 0x3c, 0x83, 0xc3, 0x3e, 0x40, 0x60,
+    ]);
+    // bank 0x8000: table -> header (1 track) -> track data
+    rom.writeUInt16LE(2, 0x8000);
+    rom.writeUInt8(1, 0x8002);
+    rom.writeUInt16LE(5, 0x8003);
+    track.copy(rom, 0x8005);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const configPath = path.join(ws.root, "games-configs", "test-game.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    config.sounds.music = {
+      mainTheme: { title: "Test Main Theme", bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+    };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    const run = spawnSync(process.execPath, [distEntry, "extract-midi", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("workspace/extracted/test-game/sounds/main_theme.mid");
+    expect(run.stdout).toContain("1 tracks, 3 notes");
+    const midiPath = path.join(ws.root, "extracted", "test-game", "sounds", "main_theme.mid");
+    expect(fs.existsSync(midiPath)).toBe(true);
+    const midi = fs.readFileSync(midiPath);
+    expect(midi.subarray(0, 4).toString("ascii")).toBe("MThd");
+    expect(midi.subarray(14, 18).toString("ascii")).toBe("MTrk");
+
+    const missing = spawnSync(process.execPath, [distEntry, "extract-midi", ws.romPath, "unknownTrack"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/sounds\.music\.unknownTrack/);
+  });
 });

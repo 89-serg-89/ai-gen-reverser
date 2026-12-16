@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -84,13 +84,13 @@
 - `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
 - Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
-### 🎵 Извлечение звуков (частично, Этап 4.1)
+### 🎵 Извлечение звуков (Этапы 4.1–4.2)
 
-- Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано)
+- Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано, 4.1)
 - Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), подсказка из `sounds.z80Driver`/`soundDriver` конфига игры
-- Парсинг нотных данных Z80 — planned (следующие шаги Этапа 4)
-- Конвертация в стандартный MIDI (`MidiConverterTool`) — planned
-- Извлечение патчей инструментов YM2612 — planned
+- Парсинг музыкальных банков Dune GEMS-формата: таблица песен → заголовок треков → поток событий (ноты/инструменты/темп/циклы/gate+delay VLQ, относительные и условные переходы) — реализовано, 4.2 (`src/core/midi.ts`)
+- Конвертация в стандартный MIDI (SMF format 1, PPQ 480, темповая карта, program change, velocity, note on/off): `MidiConverterTool`, `extract-midi` → `workspace/extracted/<game>/sounds/<track>.mid`; для Dune — `main_theme.mid` (реализовано, 4.2)
+- Поддержка музыкальных банков других игр и 60Hz effect-clock треков (`0x6d`) — planned/ограничение; патчи YM2612 (FM-регистры) в MIDI не разворачиваются (индекс инструмента → program change)
 
 ### 🧠 Анализ игровой логики (planned, Этап 5)
 
@@ -133,7 +133,7 @@
 | `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS)               |
 | `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
 | `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
-| `MidiConverterTool`       | planned (Этап 4) | Конвертация в MIDI                                               |
+| `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -150,7 +150,7 @@
 - **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
 - **Графика (Этап 3):** `pngjs` (рендер PNG)
-- **Звук (Этап 4):** детекция драйвера реализована (4.1); `midi-writer-js` (генерация MIDI) — planned
+- **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`); `midi-writer-js` остаётся в зависимостях для дальнейших MIDI-экспериментов
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
@@ -196,6 +196,9 @@ docker-compose run --rm ai-reverser extract-palette "./workspace/roms/dune/Dune 
 # Детекция звукового драйвера (Этап 4.1; для Dune — GEMS Z80-образ 0x2952, 6282 байт)
 docker-compose run --rm ai-reverser extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
+# MIDI главной темы (Этап 4.2; bank 0x0CF970, song 0 из sounds.music.mainTheme)
+docker-compose run --rm ai-reverser extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
 # Заглушки следующих этапов (печатают "coming soon"):
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -212,9 +215,10 @@ workspace/extracted/dune/
 │   ├── title_screen.png # Заглавный экран
 │   └── palette.json # Палитра
 └── sounds/
-    └── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
+    ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
+    └── main_theme.mid # MIDI главной темы (Этап 4.2)
 
-# planned (следующие этапы): sounds/main_theme.mid (MIDI), logic/ (TypeScript-функции)
+# planned (следующие этапы): logic/ (TypeScript-функции)
 ```
 
 ### 📚 База знаний
@@ -225,7 +229,7 @@ workspace/extracted/dune/
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
-- `sound-drivers.md` — форматы GEMS, SMPS, Z80 и детекция драйвера (реализовано, Этап 4.1)
+- `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера и формат музыкальных банков/треков Dune для MIDI (реализовано, Этапы 4.1–4.2)
 
 ### 🎮 Примеры использования
 
@@ -262,7 +266,19 @@ node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for 
 node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
-Результат: `workspace/extracted/dune/sounds/driver.json` — определение драйвера (`GEMS`), смещение и размер Z80-образа в ROM, точка входа/SP, доказательства и список кандидатов. Для Dune: `0x002952`, 6282 байт, entry `0x08C3`, SP `0x1B20`, уверенность `high` (подтверждено конфигом и структурой ROM). Без `sounds.z80Driver` в конфиге инструмент ищет драйвер авто-детекцией. Конвертация нот в MIDI — planned (следующие шаги Этапа 4).
+Результат: `workspace/extracted/dune/sounds/driver.json` — определение драйвера (`GEMS`), смещение и размер Z80-образа в ROM, точка входа/SP, доказательства и список кандидатов. Для Dune: `0x002952`, 6282 байт, entry `0x08C3`, SP `0x1B20`, уверенность `high` (подтверждено конфигом и структурой ROM). Без `sounds.z80Driver` в конфиге инструмент ищет драйвер авто-детекцией.
+
+#### Реализовано (Этап 4.2): `extract-midi`
+
+```bash
+# MIDI главной темы Dune (sounds.music.mainTheme из games-configs/dune.json)
+node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Другой трек из sounds.music и/или явный путь вывода (внутри workspace/extracted)
+node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme extracted/dune/sounds/custom.mid
+```
+
+Формат вызова: `extract-midi <rom-path> [track-name] [output-path]`. Ключ трека ищется в `sounds.music.<track-name>` конфига игры (`{ title?, bankAddress, songId, durationTicks? }`); по умолчанию `mainTheme` → `extracted/<game>/sounds/main_theme.mid`. Для Dune: банк `0x0CF970`, `songId: 0`, 3072 тика → 6 MIDI-треков, 1026 нот, 9 темповых событий, ~75.43 с. Темп драйвера (`0x68`) переводится в темповую карту MIDI (PPQ 480, 20 MIDI-тиков на тик драйвера), громкость/инструменты/циклы учитываются. Однотрековые 60Hz effect-clock треки (`0x6d`) не поддерживаются и отклоняются; YM2612-патчи не разворачиваются (индекс инструмента → program change). Формат и ограничения — в `knowledge/sound-drivers.md`.
 
 #### Planned (Этап 5): `analyze-function`
 

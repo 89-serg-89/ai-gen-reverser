@@ -7,6 +7,7 @@ import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
 import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
+import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 
@@ -19,6 +20,7 @@ const KNOWN_COMMANDS = new Set([
   "inspect",
   "extract-graphics",
   "extract-sounds",
+  "extract-midi",
   "analyze-logic",
   "full-reverse",
   "extract-palette",
@@ -35,7 +37,9 @@ Usage:
   node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
     (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
   node dist/index.js extract-sounds <rom-path>
-    (Этап 4.1: детекция Z80-драйвера GEMS/SMPS/custom; MIDI — planned)
+    (Этап 4.1: детекция Z80-драйвера GEMS/SMPS/custom)
+  node dist/index.js extract-midi <rom-path> [track-name] [output-path]
+    (Этап 4.2: MIDI из sounds.music.<track-name> конфига; по умолчанию mainTheme -> main_theme.mid)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
   node dist/index.js analyze-function                 (not implemented)
@@ -46,6 +50,7 @@ Examples:
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
   node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 `);
 }
 
@@ -60,6 +65,14 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
 function formatWorkspacePath(absOrRelative: string): string {
   const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
   return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
+}
+
+function toSnakeCase(value: string): string {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
 }
 
 async function main(): Promise<void> {
@@ -192,6 +205,50 @@ async function main(): Promise<void> {
       }
       const savedPath = data.savedPath ?? outputPath;
       console.log(`Driver report: workspace/${formatWorkspacePath(savedPath)}`);
+      break;
+    }
+    case "extract-midi": {
+      messageBus.log("Main", "info", "Running MIDI conversion...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      const trackKey = process.argv[4] ?? "mainTheme";
+      const music = context.gameConfig?.sounds?.music;
+      const trackConfig = music?.[trackKey];
+      if (!trackConfig) {
+        console.error(
+          `Error: sound track '${trackKey}' is not defined. Add sounds.music.${trackKey} { bankAddress, songId, durationTicks? } to workspace/games-configs/<game>.json (game '${game}').`,
+        );
+        process.exit(1);
+      }
+      const outputPath =
+        process.argv[5] ??
+        `extracted/${game}/sounds/${toSnakeCase(trackKey) || "track"}.mid`;
+      const result = await new MidiConverterTool().execute({
+        romPath,
+        bankAddress: trackConfig.bankAddress,
+        songId: trackConfig.songId,
+        durationTicks: trackConfig.durationTicks,
+        title: trackConfig.title,
+        outputPath,
+      });
+      if (!result.success) {
+        console.error(`MIDI conversion failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        savedPath?: string | null;
+        songId: number;
+        trackCount: number;
+        noteCount: number;
+        durationSeconds: number;
+        tempoEventCount: number;
+      };
+      const savedPath = data.savedPath ?? outputPath;
+      console.log(`MIDI saved: workspace/${formatWorkspacePath(savedPath)}`);
+      console.log(
+        `Song ${data.songId}: ${data.trackCount} tracks, ${data.noteCount} notes, ${data.durationSeconds}s (${data.tempoEventCount} tempo events)`,
+      );
       break;
     }
     case "analyze-logic":
