@@ -76,7 +76,15 @@
 
 ### Цель: Получить TypeScript-функции ключевых механик с комментариями
 
-**Что делаем:**
+**Этап 5.1 (реализовано):**
+
+- `src/core/m68k.ts`: парсер вывода `r2 pd` и детерминированный конвертер функции M68k → валидный TS-модуль (state machine `switch(pc)`, `M68kMemory`, регистры/флаги/хелперы, `TODO(unsupported)` для неизвестных инструкций)
+- `LogicConverterTool` (`translate_m68k_function`): r2 `DisassemblerTool` (инжектируемый для тестов) → `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings }`, запись только в `workspace/extracted/`
+- CLI `analyze-function <rom> <address> [instructionCount] [outputPath]` → `extracted/<game>/logic/sub_<addr>.ts`
+- `knowledge/m68k-to-ts.md`: соглашения, поддержанные инструкции, ограничения и шаблоны Genesis-логики; тесты `tests/m68k.test.ts`, `tests/logic-converter-tool.test.ts`
+- Остаётся на 5.2+: `LogicAnalyzerAgent` (поиск функций по сигнатурам, LLM-осмысление и переименование), `TeamLead`-пайплайн и итеративный анализ
+
+**Что делаем (5.2+):**
 
 - `LogicAnalyzerAgent`: ищет функции по сигнатурам (чтение джойстика, обновление юнитов, бой)
 - Переводит M68k → TypeScript с комментариями

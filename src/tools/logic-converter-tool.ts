@@ -1,0 +1,163 @@
+import * as fs from "fs";
+import * as path from "path";
+import { Tool, ToolResult } from "../types/index.js";
+import { messageBus } from "../core/message-bus.js";
+import { parseAddress } from "../core/gfx.js";
+import {
+  DEFAULT_LOGIC_INSTRUCTION_COUNT,
+  MAX_LOGIC_INSTRUCTION_COUNT,
+  convertM68kToTypeScript,
+  isValidTsIdentifier,
+} from "../core/m68k.js";
+import { DisassemblerTool } from "./disassembler-tool.js";
+import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
+
+function hexAddress(value: number, width = 6): string {
+  return `0x${(value >>> 0).toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+/** Минимальный контракт дизассемблера для подмены в тестах. */
+export interface DisassemblerLike {
+  execute(args: Record<string, unknown>): Promise<ToolResult>;
+}
+
+export class LogicConverterTool implements Tool {
+  name = "translate_m68k_function";
+  description =
+    "Детерминированно дизассемблирует функцию Motorola 68000 из ROM Sega Genesis (radare2) и переводит её в TypeScript-модуль с комментариями (state machine по адресам инструкций). Результат может быть сохранён только внутри workspace/extracted.";
+
+  parameters = {
+    type: "object",
+    properties: {
+      romPath: { type: "string", description: "Путь к ROM внутри workspace" },
+      address: {
+        type: ["string", "number"],
+        description: "Адрес начала функции в ROM (hex-строка 0x... или число)",
+      },
+      instructionCount: {
+        type: "number",
+        description: `Количество инструкций для анализа (1..${MAX_LOGIC_INSTRUCTION_COUNT}, по умолчанию ${DEFAULT_LOGIC_INSTRUCTION_COUNT})`,
+      },
+      name: {
+        type: "string",
+        description: "Имя TS-функции (валидный идентификатор; по умолчанию sub_<hex адреса>)",
+      },
+      outputPath: {
+        type: "string",
+        description: "Куда сохранить .ts (относительно workspace, только внутри extracted/)",
+      },
+    },
+    required: ["romPath", "address"],
+  };
+
+  constructor(private readonly disassembler: DisassemblerLike = new DisassemblerTool()) {}
+
+  async execute(args: Record<string, unknown>): Promise<ToolResult> {
+    const fail = (error: string): ToolResult => ({ toolCallId: "", success: false, error });
+    const romPath = args.romPath;
+    const outputPath = args.outputPath;
+
+    if (typeof romPath !== "string" || romPath.trim().length === 0) return fail("romPath is required");
+
+    let absRom: string;
+    try {
+      absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+
+    let address: number;
+    try {
+      address = parseAddress(args.address, "address");
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+
+    let instructionCount = DEFAULT_LOGIC_INSTRUCTION_COUNT;
+    if (args.instructionCount !== undefined) {
+      instructionCount = Number(args.instructionCount);
+      if (
+        !Number.isInteger(instructionCount) ||
+        instructionCount < 1 ||
+        instructionCount > MAX_LOGIC_INSTRUCTION_COUNT
+      ) {
+        return fail(`instructionCount must be an integer in 1..${MAX_LOGIC_INSTRUCTION_COUNT}`);
+      }
+    }
+
+    let functionName: string | undefined;
+    if (args.name !== undefined) {
+      if (typeof args.name !== "string" || !isValidTsIdentifier(args.name.trim())) {
+        return fail("name must be a valid TypeScript identifier (letters, digits, _, $) and not a reserved word");
+      }
+      functionName = args.name.trim();
+    }
+
+    let absOut: string | null = null;
+    if (outputPath !== undefined) {
+      if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath must be a string");
+      try {
+        absOut = await resolveExtractedOutputPath(outputPath);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return fail(message.startsWith("outputPath ") ? message : `Invalid outputPath: ${message}`);
+      }
+    }
+
+    let romSize: number;
+    try {
+      romSize = fs.statSync(absRom).size;
+    } catch {
+      return fail(`ROM not found: ${absRom}`);
+    }
+    if (address >= romSize) {
+      return fail(`address ${hexAddress(address)} out of bounds (ROM size: ${romSize} bytes)`);
+    }
+
+    try {
+      const disassemblyResult = await this.disassembler.execute({
+        romPath: absRom,
+        startAddress: address,
+        instructionCount,
+      });
+      if (!disassemblyResult.success) {
+        return fail(disassemblyResult.error ?? "Disassembly failed");
+      }
+      const disassembly = (disassemblyResult.data as { disassembly?: unknown } | undefined)?.disassembly;
+      if (typeof disassembly !== "string" || disassembly.trim().length === 0) {
+        return fail("Disassembler returned empty output");
+      }
+
+      const converted = convertM68kToTypeScript({
+        disassembly,
+        functionName,
+        instructionCount,
+        source: path.basename(absRom),
+      });
+
+      let savedPath: string | null = null;
+      if (absOut) {
+        fs.mkdirSync(path.dirname(absOut), { recursive: true });
+        fs.writeFileSync(absOut, converted.typescript, "utf-8");
+        savedPath = absOut;
+        messageBus.log("LogicConverterTool", "info", `TypeScript function saved: ${absOut}`);
+      }
+
+      return {
+        toolCallId: "",
+        success: true,
+        data: {
+          savedPath,
+          name: converted.name,
+          address: hexAddress(converted.startAddress),
+          endAddress: hexAddress(converted.endAddress),
+          instructionCount: converted.instructionCount,
+          typescript: converted.typescript,
+          warnings: converted.warnings,
+        },
+      };
+    } catch (error) {
+      return fail(`Logic conversion failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}

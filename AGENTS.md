@@ -17,7 +17,8 @@
   - `extract-sounds <rom>` — Этап 4.1: детекция Z80-звукового драйвера (GEMS/SMPS/custom) по `sounds.z80Driver` конфига или авто-поиском → `extracted/<game>/sounds/driver.json`
   - `extract-midi <rom> [track-name] [outputPath]` — Этап 4.2: MIDI из `sounds.music.<track-name>` конфига (по умолчанию `mainTheme` → `extracted/<game>/sounds/main_theme.mid`)
   - `extract-music <rom> [track-name]` — Этап 4.3: `SoundHunterAgent` извлекает все треки `sounds.music` (или один по имени) в `extracted/<game>/sounds/*.mid`; без `sounds.music` — LLM-поиск банка/трека
-  - `analyze-logic`, `full-reverse` — заглушки; `analyze-function` — not implemented
+  - `analyze-function <rom> <address> [instructionCount] [outputPath]` — Этап 5.1: `RomInspectorAgent` → `LogicConverterTool` (r2 `DisassemblerTool` + детерминированный M68k→TS в `src/core/m68k.ts`) → `extracted/<game>/logic/sub_<addr>.ts`; `instructionCount` 1..1000 (по умолчанию 100)
+  - `analyze-logic`, `full-reverse` — заглушки (planned, Этапы 5.2+/6)
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
 ## Конвенции (нарушать нельзя)
@@ -38,16 +39,16 @@
 
 ## Карта кода
 
-- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI)
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI) / `m68k` (парсер вывода r2 и детерминированный конвертер M68k → TypeScript)
 - `src/core/gfx.ts` — переиспользуемые примитивы графики:
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
-- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
+- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
-- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4); `workspace` — `roms/extracted/games-configs`
+- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4 и `m68k-to-ts.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
 
 ## Графика (Этап 3): на что опираться
 
@@ -95,3 +96,13 @@
 - LLM-fallback: без `sounds.music` и без LLM — понятная ошибка про `sounds.music`/`OPENAI_API_KEY`; с LLM — `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` и инструментами (`r2`, bytes, `detect_sound_driver`, `convert_to_midi`, workspace). LLM возвращает JSON `{ "tracks": { "<key>": { "title"?, "bankAddress", "songId", "durationTicks"? } } }`; ответ валидируется zod-схемой `musicTracksConfigSchema`, проверяется реальной конверсией `convertGemsSongToMidi` и проверкой содержательности (`assertMeaningfulGemsSong`: есть ноты, валидные длительности/pitch/velocity, трек завершается `0x60` или доходит до конца окна); при ошибке — до 2 попыток с feedback. Результат `source: "llm"`.
 - CLI `extract-music <rom> [track-name]`: `RomInspectorAgent` → `SoundHunterAgent.huntSounds` → печать `MIDI saved: workspace/...` и метаданных треков.
 - Границы Этапа 4.3: агент ищет музыкальные треки в GEMS-подобных банках Dune; SFX/PCM/патчи YM2612 и 60Hz effect-clock по-прежнему не поддерживаются.
+
+## Логика (Этап 5.1): детерминированный M68k → TypeScript
+
+- `src/core/m68k.ts` — чистый парсер вывода `r2 pd` (M68k/Capstone, `scr.color=0`) и детерминированный конвертер одной функции в самодостаточный TS-модуль. Публичные функции: `parseM68kNumber`, `parseM68kRegister`, `parseM68kOperand`, `parseM68kDisassembly`, `convertM68kToTypeScript`, `defaultFunctionName`, `isValidTsIdentifier`, `logicFunctionFileName`; константы `DEFAULT_LOGIC_INSTRUCTION_COUNT = 100`, `MAX_LOGIC_INSTRUCTION_COUNT = 1000`.
+- Формат вывода конвертера: `export interface M68kMemory` (`read8/16/32`, `write8/16/32`), `export type M68kSize`, `export function <name>(memory: M68kMemory): void`; внутри — `d0–d7`, `a0–a6`, `sp`, `sr`, `flags {n,z,v,c,x}`, хелперы (`read/write*`, `_mask`, `_bits`, `_signExtend`, `_writeD`, `_writeA`, `_setLogicFlags`, `_setAddFlags`, `_setSubFlags`, `_getCCR`, `_setCCR`, `_shift`) и state machine `while (true) { switch (pc) { case 0x...: { ... } default: return; } }`. Переходы, вызовы (`jsr`/`bsr`), циклы (`bra`/`Bcc`/`DBcc`) сохраняются через `pc`; возврат из подпрограмм — `rts` → `return`.
+- Поддерживаемые инструкции: `nop`, `rts/rte/rtr/trap/stop/illegal/reset`; `move/movea/moveq`, `lea/pea`; `add/addx/adda/addq/addi`, `sub/subx/suba/subq/subi`; `and/andi/or/ori/eor/eori`, `cmp/cmpa/cmpi`; `clr/tst/not/neg/swap/ext/exg`, `mulu/muls`, `divu/divs`, `btst/bchg/bclr/bset`, `lsl/lsr/asl/asr/rol/ror`, `movem`, `link/unlk`, `tas`; ветви `bra`/`bsr`/`jmp`/`jsr`, `Bcc`, `DBcc`. Всё остальное превращается в `// TODO(unsupported): ...` и попадает в `warnings` (конвертация не падает).
+- Особенности парсера r2 m68k: плагин `m68k` (Capstone) печатает immediate без `#` (`moveq 0x0, d0`), а абсолютные адреса с суффиксом `.w`/`.l` (`0xc00004.w`), PC-relative — как абсолютный target (`0x000302(pc)`); источники разбираются с учётом роли операнда, `a7` нормализуется в `sp`, `r0..r15` поддерживаются.
+- `LogicConverterTool` (`name: "translate_m68k_function"`): `{ romPath, address, instructionCount?, name?, outputPath? }` → `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings }`; дизассемблер инжектируется в конструктор для тестов; `outputPath` только внутри `workspace/extracted/` (path-guard + symlink realpath); без `outputPath` возвращает `typescript` без записи.
+- CLI `analyze-function <rom> <address> [instructionCount] [outputPath]`: `RomInspectorAgent` → `LogicConverterTool` (r2 `DisassemblerTool` + `src/core/m68k.ts`) → `extracted/<game>/logic/<snake_name>.ts`; по умолчанию имя `sub_<hex адреса>` (например `sub_4000`). `analyze-logic` и `full-reverse` пока заглушки.
+- Границы Этапа 5.1: только детерминированный перевод ограниченного окна инструкций (1..1000) одной функции без LLM, без анализа границ функции/вызовов между функциями и без осмысленного переименования (`LogicAnalyzerAgent`/TeamLead — следующие подэтапы). Результирующий TS синтаксически валиден, но не является полным эмулятором: исключения/прерывания/привилегированные инструкции и точные тайминги не моделируются; детали и ограничения — `knowledge/m68k-to-ts.md`.

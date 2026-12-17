@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -93,12 +93,11 @@
 - `SoundHunterAgent` (`AssetHunterAgent.huntSounds`): детерминированное извлечение всех треков `sounds.music` (или одного по ключу) и LLM-поиск банка/трека при отсутствии конфига — реализовано, 4.3
 - Поддержка музыкальных банков других игр и 60Hz effect-clock треков (`0x6d`) — planned/ограничение; патчи YM2612 (FM-регистры) в MIDI не разворачиваются (индекс инструмента → program change)
 
-### 🧠 Анализ игровой логики (planned, Этап 5)
+### 🧠 Анализ игровой логики (Этап 5)
 
-- Дизассемблирование функций Motorola 68000 через `radare2`
-- Перевод M68k ассемблера в TypeScript с комментариями
-- Автоматическое именование функций (`sub_4000` → `calculate_unit_damage`)
-- Поиск ключевых паттернов (чтение джойстика, главный цикл, структура юнитов)
+- Дизассемблирование функции Motorola 68000 через `radare2` (`DisassemblerTool`, `analyze-function <rom> <address> [instructionCount] [outputPath]`) — реализовано, 5.1
+- Детерминированный перевод M68k → TypeScript (`src/core/m68k.ts`, `LogicConverterTool`): валидный TS-модуль с `M68kMemory`, регистрами, флагами и state machine по адресам инструкций (ветви/вызовы/циклы сохраняются); неподдерживаемые инструкции помечаются `// TODO(unsupported)` с предупреждениями — реализовано, 5.1
+- Автоматическое именование функций (`sub_4000` → `calculate_unit_damage`), поиск ключевых паттернов (чтение джойстика, главный цикл, структура юнитов), `LogicAnalyzerAgent` и LLM-осмысление — planned (5.2+)
 
 ### 📦 Инфраструктура
 
@@ -136,6 +135,7 @@
 | `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
 | `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
+| `LogicConverterTool`      | реализован (5.1) | Детерминированный перевод функции M68k (r2) в TypeScript-модуль  |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -204,6 +204,9 @@ docker-compose run --rm ai-reverser extract-midi "./workspace/roms/dune/Dune - T
 # Все треки sounds.music через SoundHunterAgent (Этап 4.3; без конфига — LLM-поиск)
 docker-compose run --rm ai-reverser extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
+# Детерминированный M68k → TypeScript для функции (Этап 5.1; 50 инструкций с 0x4000)
+docker-compose run --rm ai-reverser analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
+
 # Заглушки следующих этапов (печатают "coming soon"):
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -219,11 +222,11 @@ workspace/extracted/dune/
 ├── graphics/
 │   ├── title_screen.png # Заглавный экран
 │   └── palette.json # Палитра
-└── sounds/
-    ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
-    └── main_theme.mid # MIDI главной темы (Этап 4.2)
-
-# planned (следующие этапы): logic/ (TypeScript-функции)
+├── sounds/
+│   ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
+│   └── main_theme.mid # MIDI главной темы (Этап 4.2)
+└── logic/
+    └── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
 ```
 
 ### 📚 База знаний
@@ -231,6 +234,7 @@ workspace/extracted/dune/
 В папке `knowledge/` хранится документация для агентов (RAG на `knowledge/` — planned, Этап 6):
 
 - `m68k-instructions.md` — справочник по ассемблеру Motorola 68000 (реализовано)
+- `m68k-to-ts.md` — соглашения детерминированного перевода M68k → TypeScript, поддерживаемые инструкции/шаблоны и ограничения (реализовано, Этап 5.1)
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
@@ -297,15 +301,13 @@ node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Ar
 
 `SoundHunterAgent` (и `AssetHunterAgent.huntSounds`) при наличии `sounds.music` в `workspace/games-configs/<game>.json` валидирует его zod-схемой, конвертирует все треки (или указанный `trackKey`) в `extracted/<game>/sounds/<snake_case>.mid` и регистрирует ассеты `type: "sound"` в общем контексте; при ошибке на любом треке частичные файлы не остаются. Если `sounds.music` не задан, а LLM настроен, агент запускает `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` (инструменты r2/байты/детектор драйвера/конвертер MIDI), валидирует JSON-ответ zod-схемой, реальным парсингом и проверкой содержательности песни (до 2 попыток с feedback) и извлекает найденные треки. Без конфига и LLM — понятная ошибка с подсказкой добавить `sounds.music` или `OPENAI_API_KEY`.
 
-#### Planned (Этап 5): `analyze-function`
-
-Команда `analyze-function` пока явно отвечает `not implemented`. Целевой пример после реализации:
+#### Реализовано (Этап 5.1): `analyze-function`
 
 ```bash
 node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
 ```
 
-Результат: `workspace/extracted/dune/logic/sub_4000.ts`.
+Формат вызова: `analyze-function <rom-path> <address> [instructionCount] [output-path]`. Адрес задаётся hex-строкой (`0x4000`) или числом; `instructionCount` — от 1 до 1000 (по умолчанию 100); `output-path` — только внутри `workspace/extracted/`. Команда запускает `RomInspectorAgent` (определяет `<game>`), дизассемблирует функцию через `radare2` (`DisassemblerTool`) и детерминированно переводит её в валидный TS-модуль (`src/core/m68k.ts`, `LogicConverterTool`). Результат: `workspace/extracted/<game>/logic/sub_<addr>.ts` (для примера — `workspace/extracted/dune/logic/sub_4000.ts`). Неподдерживаемые инструкции не роняют конвертацию: в коде остаётся `// TODO(unsupported): ...`, а CLI печатает список предупреждений. Соглашения и ограничения — в `knowledge/m68k-to-ts.md`.
 
 #### Работа с другой игрой
 

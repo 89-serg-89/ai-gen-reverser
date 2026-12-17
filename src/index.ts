@@ -9,9 +9,12 @@ import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
 import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
+import { LogicConverterTool } from "./tools/logic-converter-tool.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
+import { parseAddress } from "./core/gfx.js";
+import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 
 config();
 
@@ -45,9 +48,10 @@ Usage:
     (Этап 4.2: MIDI из sounds.music.<track-name> конфига; по умолчанию mainTheme -> main_theme.mid)
   node dist/index.js extract-music <rom-path> [track-name]
     (Этап 4.3: SoundHunterAgent — все треки sounds.music или LLM-поиск банка/трека)
+  node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
+    (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
   node dist/index.js analyze-logic <rom-path>         (planned)
   node dist/index.js full-reverse <rom-path>          (planned)
-  node dist/index.js analyze-function                 (not implemented)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -57,6 +61,7 @@ Examples:
   node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
 `);
 }
 
@@ -84,11 +89,6 @@ async function main(): Promise<void> {
   if (!KNOWN_COMMANDS.has(command)) {
     console.error(`Unknown command: ${command}`);
     printUsage();
-    process.exit(1);
-  }
-
-  if (command === "analyze-function") {
-    console.error(`Command '${command}' is not implemented yet (planned for later ROADMAP stages).`);
     process.exit(1);
   }
 
@@ -269,6 +269,71 @@ async function main(): Promise<void> {
       } catch (error) {
         console.error(`Music extraction failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
+      }
+      break;
+    }
+    case "analyze-function": {
+      messageBus.log("Main", "info", "Running M68k function analysis...");
+      const addressArg = process.argv[4];
+      if (!addressArg) {
+        console.error("Error: function address is required");
+        printUsage();
+        process.exit(1);
+      }
+      let address: number;
+      try {
+        address = parseAddress(addressArg, "address");
+      } catch (error) {
+        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      let instructionCount: number | undefined;
+      if (process.argv[5] !== undefined) {
+        instructionCount = Number(process.argv[5]);
+        if (
+          !Number.isInteger(instructionCount) ||
+          instructionCount < 1 ||
+          instructionCount > MAX_LOGIC_INSTRUCTION_COUNT
+        ) {
+          console.error(`Error: instructionCount must be an integer in 1..${MAX_LOGIC_INSTRUCTION_COUNT}`);
+          process.exit(1);
+        }
+      }
+
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      const functionName = defaultFunctionName(address);
+      const outputPath =
+        process.argv[6] ?? `extracted/${game}/logic/${logicFunctionFileName(functionName)}`;
+      const toolArgs: Record<string, unknown> = {
+        romPath,
+        address,
+        name: functionName,
+        outputPath,
+      };
+      if (instructionCount !== undefined) toolArgs.instructionCount = instructionCount;
+
+      const result = await new LogicConverterTool().execute(toolArgs);
+      if (!result.success) {
+        console.error(`Function analysis failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        savedPath?: string | null;
+        name: string;
+        address: string;
+        endAddress: string;
+        instructionCount: number;
+        warnings: string[];
+      };
+      const savedPath = data.savedPath ?? outputPath;
+      console.log(`TypeScript saved: workspace/${formatWorkspacePath(savedPath)}`);
+      console.log(
+        `Function ${data.name}: ${data.instructionCount} instructions (${data.address}..${data.endAddress})`,
+      );
+      if (data.warnings.length > 0) {
+        console.log(`Warnings (${data.warnings.length}): ${data.warnings.join("; ")}`);
       }
       break;
     }

@@ -40,13 +40,14 @@ describe("CLI smoke: inspect", () => {
     expect(fs.readFileSync(reportPath, "utf-8")).toContain("| Checksum valid | yes |");
   });
 
-  it("явно сообщает о нереализованной команде и неизвестной команде", () => {
-    const notImplemented = spawnSync(process.execPath, [distEntry, "analyze-function"], {
+  it("analyze-function требует адрес и сообщает о неизвестной команде", () => {
+    const missingAddress = spawnSync(process.execPath, [distEntry, "analyze-function", ws.romPath], {
       cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
       encoding: "utf-8",
     });
-    expect(notImplemented.status).toBe(1);
-    expect(notImplemented.stderr).toMatch(/not implemented/);
+    expect(missingAddress.status).toBe(1);
+    expect(missingAddress.stderr).toMatch(/address is required/);
 
     const unknown = spawnSync(process.execPath, [distEntry, "nope", ws.romPath], {
       cwd: repoRoot,
