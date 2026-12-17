@@ -54,9 +54,25 @@ describe.skipIf(!hasRadare2() || !fs.existsSync(DUNE_PATH))("DisassemblerTool н
   beforeEach(() => {
     process.env.WORKSPACE_PATH = REPO_WORKSPACE;
   });
-  it("дизассемблирует точку входа Dune", async () => {
+  it("дизассемблирует точку входа Dune без ASCII-графики ветвей (каждая инструкция начинается с адреса)", async () => {
     const res = await tool.execute({ romPath: DUNE_PATH, startAddress: 0x200, instructionCount: 20 });
     expect(res.success).toBe(true);
-    expect(((res.data as any).disassembly as string).length).toBeGreaterThan(0);
+    const asm = (res.data as any).disassembly as string;
+    const lines = asm.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    const instructionLines = lines.filter((line) => line.trim().startsWith("0x"));
+    expect(instructionLines).toHaveLength(20);
+    for (const line of instructionLines) {
+      expect(line.trim()).toMatch(/^0x[0-9a-f]+\s+[0-9a-f]+/);
+    }
+    expect(asm).not.toMatch(/^\s*[,|:`.=<>]/m);
+  });
+
+  it("не подменяет immediate именем секции/флага и не обрезает байты длинных инструкций", async () => {
+    const res = await tool.execute({ romPath: DUNE_PATH, startAddress: 0xef8, instructionCount: 1 });
+    expect(res.success).toBe(true);
+    const asm = ((res.data as any).disassembly as string).trim();
+    expect(asm).toMatch(/move\.w\s+0x100,\s+0xa11100\.l/i);
+    expect(asm).not.toMatch(/section\.header/i);
+    expect(asm).not.toMatch(/\.\./);
   });
 });

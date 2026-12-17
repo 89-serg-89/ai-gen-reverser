@@ -124,12 +124,15 @@ describe("core/m68k: парсинг примитивов", () => {
       "0x00000202      7000          moveq 0x0, d0 ; comment",
       "some garbage line",
       "0x00000204      4e75          rts",
+      "0x00000206      33fc010000..  move.w 0x100, 0xa11100.l",
     ].join("\n");
     const instructions = parseM68kDisassembly(text);
-    expect(instructions).toHaveLength(3);
+    expect(instructions).toHaveLength(4);
     expect(instructions[0]).toMatchObject({ address: 0x200, bytes: "4e71", mnemonic: "nop" });
     expect(instructions[1].operands).toEqual(["0x0", "d0"]);
     expect(instructions[1]).toMatchObject({ mnemonic: "moveq", operandText: "0x0, d0" });
+    // r2 может обрезать колонку байт длинной инструкции символом ".." — строка не теряется.
+    expect(instructions[3]).toMatchObject({ address: 0x206, mnemonic: "move.w" });
   });
 });
 

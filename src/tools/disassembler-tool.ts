@@ -66,6 +66,16 @@ export class DisassemblerTool implements Tool {
       "scr.color=0",
       "-e",
       "scr.utf8=false",
+      // Без этого r2 6+ рисует ветви ASCII-графикой (|, ,=<), и строки с ветвями
+      // перестают начинаться с адреса — парсер M68k их теряет.
+      "-e",
+      "asm.lines=false",
+      // Полные байты длинных инструкций (иначе r2 обрезает колонку и ставит "..").
+      "-e",
+      "asm.nbytes=16",
+      // Не подменять immediates именами флагов/секций (например 0x100 -> section.header).
+      "-e",
+      "asm.sub.names=false",
       "-c",
       `s ${startHex}; pd ${instructionCount}`,
       absPath,
@@ -76,7 +86,13 @@ export class DisassemblerTool implements Tool {
 
     try {
       const { stdout, stderr } = await execFileAsync("r2", r2args, { timeout: 30000, maxBuffer: 10 * 1024 * 1024 });
-      if (stderr) messageBus.log("DisassemblerTool", "warn", `radare2 stderr: ${stderr}`);
+      // r2 при загрузке Genesis ROM печатает в stderr информационный баннер (INFO: ...).
+      // Логируем только реальные ошибки/предупреждения, чтобы не засорять CLI stderr.
+      const meaningfulStderr = stderr
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0 && !/^INFO:/i.test(line.trim()))
+        .join("\n");
+      if (meaningfulStderr) messageBus.log("DisassemblerTool", "warn", `radare2 stderr: ${meaningfulStderr}`);
       return {
         toolCallId: "",
         success: true,

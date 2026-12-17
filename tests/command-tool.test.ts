@@ -89,6 +89,6 @@ describe("CommandTool", () => {
     expect(Date.now() - started).toBeLessThan(5000);
 
     fs.writeFileSync(releasePath, "release\n");
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }, 10000);
 });

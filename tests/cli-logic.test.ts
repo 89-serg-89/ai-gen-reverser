@@ -56,4 +56,43 @@ describe.skipIf(!hasRadare2())("CLI smoke: analyze-function + r2 (фикстур
     expect(`${run.stdout}${run.stderr}`).toMatch(/extracted/);
     expect(fs.existsSync(path.join(ws.root, "roms", "evil.ts"))).toBe(false);
   });
+
+  it("analyze-logic проходит TeamLead → LogicAnalyzerAgent по logic.functions конфига", () => {
+    const configDir = path.join(ws.root, "games-configs");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "test-game.json"),
+      JSON.stringify({
+        id: "test-game",
+        name: "Test Game",
+        romFile: "test.gen",
+        soundDriver: "GEMS",
+        knownCompression: [],
+        logic: {
+          functions: {
+            mainEntry: {
+              address: "0x200",
+              instructionCount: 3,
+              description: "Точка входа тестовой фикстуры.",
+            },
+          },
+        },
+      }),
+    );
+
+    const run = spawnSync(process.execPath, [distEntry, "analyze-logic", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    const outPath = path.join(ws.root, "extracted", "test-game", "logic", "main_entry.ts");
+    expect(fs.existsSync(outPath)).toBe(true);
+    const source = fs.readFileSync(outPath, "utf-8");
+    expect(source).toContain("export function mainEntry(memory: M68kMemory): void");
+    expect(source).toContain("// Description: Точка входа тестовой фикстуры.");
+    expect(run.stdout).toMatch(/Logic saved: workspace\/extracted\/test-game\/logic\/main_entry\.ts/);
+    expect(run.stdout).toMatch(/Function mainEntry: 3 instructions/);
+    expect(run.stdout).toMatch(/Logic analysis \(config\): 1 function\(s\)/);
+  });
 });

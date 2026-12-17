@@ -9,6 +9,7 @@ import {
   convertM68kToTypeScript,
   isValidTsIdentifier,
 } from "../core/m68k.js";
+import { analyzeM68kDisassembly, logicAnalysisComments } from "../core/logic.js";
 import { DisassemblerTool } from "./disassembler-tool.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
 
@@ -41,6 +42,10 @@ export class LogicConverterTool implements Tool {
       name: {
         type: "string",
         description: "Имя TS-функции (валидный идентификатор; по умолчанию sub_<hex адреса>)",
+      },
+      description: {
+        type: "string",
+        description: "Пояснение назначения функции (комментарий в шапке .ts)",
       },
       outputPath: {
         type: "string",
@@ -93,6 +98,17 @@ export class LogicConverterTool implements Tool {
       functionName = args.name.trim();
     }
 
+    let description: string | undefined;
+    if (args.description !== undefined) {
+      if (typeof args.description !== "string" || args.description.trim().length === 0) {
+        return fail("description must be a non-empty string");
+      }
+      if (args.description.length > 2000) {
+        return fail("description must be at most 2000 characters");
+      }
+      description = args.description.trim();
+    }
+
     let absOut: string | null = null;
     if (outputPath !== undefined) {
       if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath must be a string");
@@ -128,11 +144,14 @@ export class LogicConverterTool implements Tool {
         return fail("Disassembler returned empty output");
       }
 
+      const analysis = analyzeM68kDisassembly(disassembly);
       const converted = convertM68kToTypeScript({
         disassembly,
         functionName,
         instructionCount,
         source: path.basename(absRom),
+        description,
+        comments: logicAnalysisComments(analysis),
       });
 
       let savedPath: string | null = null;
@@ -154,6 +173,8 @@ export class LogicConverterTool implements Tool {
           instructionCount: converted.instructionCount,
           typescript: converted.typescript,
           warnings: converted.warnings,
+          signatures: analysis.signatures.map((signature) => signature.kind),
+          suggestedName: analysis.suggestedName,
         },
       };
     } catch (error) {

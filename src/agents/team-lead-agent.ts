@@ -1,0 +1,79 @@
+import { LLMProvider } from "../core/llm-provider.js";
+import { messageBus } from "../core/message-bus.js";
+import {
+  LogicAnalyzerAgent,
+  LogicAnalyzerOptions,
+  LogicAnalysisSource,
+  AnalyzedLogicFunction,
+} from "./logic-analyzer-agent.js";
+import type { DisassemblerLike } from "../tools/logic-converter-tool.js";
+
+export interface TeamLeadOptions {
+  llm?: LLMProvider;
+  /** Причина, по которой LLM-провайдер недоступен (без секретов). */
+  llmUnavailableReason?: string;
+  /** Подмена дизассемблера для тестов. */
+  disassembler?: DisassemblerLike;
+}
+
+export interface TeamLeadOptionsForRun {
+  /** Проанализировать только одну ключевую функцию. */
+  functionKey?: string;
+}
+
+export interface TeamLeadResult {
+  game: string;
+  source: LogicAnalysisSource;
+  functions: AnalyzedLogicFunction[];
+}
+
+/**
+ * Итеративный пайплайн Этапа 5.2: TeamLead получает план ключевых функций
+ * (конфиг / LLM / сигнатуры) и по очереди запускает LogicAnalyzerAgent для каждой.
+ */
+export class TeamLeadAgent {
+  name = "TeamLead";
+  private logger = messageBus;
+  private analyzerOptions: LogicAnalyzerOptions;
+
+  constructor(options: TeamLeadOptions = {}) {
+    this.analyzerOptions = {
+      llm: options.llm,
+      llmUnavailableReason: options.llmUnavailableReason,
+      disassembler: options.disassembler,
+    };
+  }
+
+  /** Совместимость с интерфейсом Agent: task = путь к ROM. */
+  async run(task: string): Promise<string> {
+    const result = await this.analyzeLogic(task.trim());
+    return JSON.stringify(result);
+  }
+
+  async analyzeLogic(romPath: string, options: TeamLeadOptionsForRun = {}): Promise<TeamLeadResult> {
+    this.logger.log(this.name, "info", `Starting iterative logic analysis: ${romPath}`);
+    const analyzer = new LogicAnalyzerAgent(this.analyzerOptions);
+    const plan = await analyzer.plan(romPath, { functionKey: options.functionKey });
+    const keys = Object.keys(plan.functions);
+
+    const functions: AnalyzedLogicFunction[] = [];
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index];
+      this.logger.log(
+        this.name,
+        "info",
+        `Analyzing function '${key}' (${index + 1}/${keys.length}) via LogicAnalyzerAgent`,
+      );
+      const result = await analyzer.analyze(romPath, { functionKey: key, plan });
+      functions.push(...result.functions);
+    }
+
+    const result: TeamLeadResult = { game: plan.game, source: plan.source, functions };
+    this.logger.log(
+      this.name,
+      "info",
+      `Iterative logic analysis completed: ${functions.length} function(s) (${plan.source})`,
+    );
+    return result;
+  }
+}

@@ -3,7 +3,10 @@
 Документ описывает, как `LogicConverterTool` и `src/core/m68k.ts` переводят
 дизассемблированную функцию Motorola 68000 из Sega Genesis ROM в TypeScript,
 какие инструкции поддержаны, как читать сгенерированный код и где проходят
-границы этапа.
+границы этапа. Поиск/именование ключевых функций (`LogicAnalyzerAgent`,
+`TeamLeadAgent`, `logic.functions`, шаблоны Genesis) и комментарии `Description`/
+`Note: Detected signature ...` описаны в [`logic-patterns.md`](./logic-patterns.md)
+(Этап 5.2).
 
 ## Назначение и границы
 
@@ -171,11 +174,15 @@ export function sub_4000(memory: M68kMemory): void {
 - **Синтаксис r2**: парсер рассчитан на вывод `r2 pd` с плагином `m68k`
   (Capstone, `scr.color=0`). Другие синтаксисы (GNU с `#`/дисплейсментами,
   `r0..r15` в старых профилях) поддержаны частично.
-- **Именование**: `sub_<addr>` и `snake_case`-файл; осмысленные имена
-  (`calculate_unit_damage`) и аннотации — задача следующих подэтапов
-  (`LogicAnalyzerAgent`/LLM).
+- **Именование**: `LogicConverterTool` по умолчанию даёт `sub_<addr>` и
+  `snake_case`-файл, но принимает `name`/`description` и добавляет комментарии
+  сигнатур. Осмысленные имена (`readJoystickInput`, `updateUnitPosition`,
+  `calculateCombat`) и `Description` задаёт `LogicAnalyzerAgent` (Этап 5.2:
+  конфиг `logic.functions`, LLM или авто-имя по сигнатурам ROM).
 
 ## Типовые паттерны Genesis и как их читать в TS
+
+Краткие шаблоны и правила именования собраны также в [`logic-patterns.md`](./logic-patterns.md).
 
 ### Чтение джойстика (I/O порт `0xA10003` и т.п.)
 

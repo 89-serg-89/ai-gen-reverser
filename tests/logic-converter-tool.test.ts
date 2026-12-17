@@ -100,6 +100,33 @@ describe("LogicConverterTool: детерминированная конверт�
     expect(fs.existsSync(path.join(ws.root, "extracted"))).toBe(false);
   });
 
+  it("добавляет description и комментарии сигнатур в шапку TS и возвращает их в data", async () => {
+    const disassembly = [
+      "0x00000200      103900a10003  move.b 0xa10003.l, d0",
+      "0x00000206      0200003f      andi.b 0x3f, d0",
+      "0x0000020a      4e75          rts",
+    ].join("\n");
+    const tool = new LogicConverterTool(fakeDisassembler(disassembly));
+    const result = await tool.execute({
+      romPath: ws.romPath,
+      address: 0x200,
+      name: "readJoystickInput",
+      description: "Читает джойстик.\nФильтрует биты кнопок.",
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      typescript: string;
+      signatures: string[];
+      suggestedName: string | null;
+    };
+    expect(data.signatures).toEqual(["controller-read"]);
+    expect(data.suggestedName).toBe("readJoystickInput");
+    expect(data.typescript).toContain("export function readJoystickInput(memory: M68kMemory): void");
+    expect(data.typescript).toContain("// Description: Читает джойстик.");
+    expect(data.typescript).toContain("// Description: Фильтрует биты кнопок.");
+    expect(data.typescript).toContain("// Note: Detected signature controller-read (high):");
+  });
+
   it("ограничивает instructionCount и сообщает о неподдерживаемых инструкциях", async () => {
     const disassembly = [
       "0x00000200      4e71          nop",
@@ -144,6 +171,8 @@ describe("LogicConverterTool: детерминированная конверт�
     [{ address: 0x200, instructionCount: 1001 }, /instructionCount/],
     [{ address: 0x200, name: "class" }, /name must be a valid/],
     [{ address: 0x200, name: "1bad" }, /name must be a valid/],
+    [{ address: 0x200, description: "" }, /description/],
+    [{ address: 0x200, description: "x".repeat(2001) }, /description/],
     [{ address: 0x200, outputPath: "roms/evil.ts" }, /extracted/],
     [{ address: 0x200, outputPath: "extracted/../roms/evil.ts" }, /extracted/],
     [{ address: 0x20000 }, /out of bounds/],

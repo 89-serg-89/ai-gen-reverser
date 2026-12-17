@@ -79,18 +79,21 @@
 **Этап 5.1 (реализовано):**
 
 - `src/core/m68k.ts`: парсер вывода `r2 pd` и детерминированный конвертер функции M68k → валидный TS-модуль (state machine `switch(pc)`, `M68kMemory`, регистры/флаги/хелперы, `TODO(unsupported)` для неизвестных инструкций)
-- `LogicConverterTool` (`translate_m68k_function`): r2 `DisassemblerTool` (инжектируемый для тестов) → `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings }`, запись только в `workspace/extracted/`
+- `LogicConverterTool` (`translate_m68k_function`): r2 `DisassemblerTool` (инжектируемый для тестов) → `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings, signatures, suggestedName }`, запись только в `workspace/extracted/`
 - CLI `analyze-function <rom> <address> [instructionCount] [outputPath]` → `extracted/<game>/logic/sub_<addr>.ts`
 - `knowledge/m68k-to-ts.md`: соглашения, поддержанные инструкции, ограничения и шаблоны Genesis-логики; тесты `tests/m68k.test.ts`, `tests/logic-converter-tool.test.ts`
-- Остаётся на 5.2+: `LogicAnalyzerAgent` (поиск функций по сигнатурам, LLM-осмысление и переименование), `TeamLead`-пайплайн и итеративный анализ
 
-**Что делаем (5.2+):**
+**Этап 5.2 (реализовано):**
 
-- `LogicAnalyzerAgent`: ищет функции по сигнатурам (чтение джойстика, обновление юнитов, бой)
-- Переводит M68k → TypeScript с комментариями
-- Автоматически именует функции (`sub_4000` → `calculate_unit_damage`)
-- Создаём шаблоны в `knowledge/`: как выглядит чтение джойстика, главный цикл, структура юнитов
-- Итеративный пайплайн: `TeamLead` запускает `LogicAnalyzer` для каждой ключевой функции
+- `src/core/logic.ts`: детерминированный анализ сигнатур функций (`controller-read`, `vblank-wait`, `main-loop`, `jump-table`, `math`, `struct-access`), авто-подсказки имён (`readJoystickInput`, `waitForVBlank`, `mainLoop`, `calculateCombat`, `updateUnitPosition`) и скан сырого ROM на ссылки к портам контроллеров/VDP (`scanRomForSignatureCandidates`)
+- `LogicAnalyzerAgent`: план из `logic.functions` конфига (zod-валидация, запрет `sub_<addr>`), LLM-поиск с сигнатурами/инструментами r2 и feedback-повторами, либо детерминированный скан сигнатур; перевод M68k → TypeScript с комментариями `Description`/`Note: Detected signature ...`, осмысленное авто-именование, атомарная запись `extracted/<game>/logic/<snake_name>.ts` и ассеты `type: "logic"`
+- `TeamLeadAgent`: итеративный пайплайн — один план и запуск `LogicAnalyzerAgent` для каждой ключевой функции; CLI `analyze-logic <rom> [function-name]`
+- `knowledge/logic-patterns.md`: шаблоны чтения джойстика, главного цикла/VBlank, структур юнитов, боя, jump-таблиц, конфиг `logic.functions`, правила имён и ограничения; тесты `tests/logic-analysis.test.ts`, `tests/logic-analyzer-agent.test.ts`, CLI smoke
+
+**Остаётся на 5.3+/6:**
+
+- Полный `full-reverse`-пайплайн (сведение графики, звука и логики в единый отчёт/проект)
+- Межфункциональный граф вызовов и переименование `JSR`-целей, эмулятор для валидации гипотез (`EmulatorStateTool`)
 
 **Результат: Набор TS-функций `readJoystickInput()`, `updateUnitPosition()`, `calculateCombat()` с комментариями**
 

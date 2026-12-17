@@ -57,5 +57,24 @@
       }
     }
   },
+  "logic": {
+    "functions": {
+      "readJoystickInput": {
+        "address": "0x000EC0",
+        "instructionCount": 39,
+        "description": "Опрашивает оба контроллера (порты 0xA10003 и 0xA10005) с переключением направления 0x00/0x40, маскирует биты через 0xE41E и сохраняет состояние в 0xE41A/0xE41C; при 0xE41F != 0 вызывает callback из 0xE422."
+      },
+      "waitForVBlank": {
+        "address": "0x000FD4",
+        "instructionCount": 6,
+        "description": "Синхронизация с кадром: ждёт изменения счётчика VBlank 0xE006 (инкрементируется в обработчике VBlank 0x17F4)."
+      },
+      "runGameSessionLoop": {
+        "address": "0x00124DC",
+        "instructionCount": 108,
+        "description": "Внешний игровой цикл сессии/миссии: инициализирует подсистемы, обрабатывает состояния 0xFFC14C и 0xFFC19C, вызывает обновление кадра и игровые подсистемы, повторяет итерации пока 0xFFC19C != 0."
+      }
+    }
+  },
   "notes": "RTS game by Westwood Studios / Virgin Games. Uses GEMS sound driver (Z80 image at 0x2952-0x41DC, copied by 68k code to Z80 RAM 0xA00000). Title screen scenes use custom LZSS chunk streams and a 128x32 nametable layout with per-plane horizontal scroll (credits panel on the left, title panel on the right)."
 }

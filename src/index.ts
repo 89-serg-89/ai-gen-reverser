@@ -10,6 +10,7 @@ import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { LogicConverterTool } from "./tools/logic-converter-tool.js";
+import { TeamLeadAgent } from "./agents/team-lead-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
@@ -50,7 +51,8 @@ Usage:
     (Этап 4.3: SoundHunterAgent — все треки sounds.music или LLM-поиск банка/трека)
   node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
     (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
-  node dist/index.js analyze-logic <rom-path>         (planned)
+  node dist/index.js analyze-logic <rom-path> [function-name]
+    (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM)
   node dist/index.js full-reverse <rom-path>          (planned)
 
 Examples:
@@ -62,6 +64,7 @@ Examples:
   node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
+  node dist/index.js analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 `);
 }
 
@@ -337,10 +340,30 @@ async function main(): Promise<void> {
       }
       break;
     }
-    case "analyze-logic":
-      messageBus.log("Main", "info", "Running logic analysis...");
-      console.log("Logic analysis - coming soon");
+    case "analyze-logic": {
+      messageBus.log("Main", "info", "Running logic analysis pipeline...");
+      await new RomInspectorAgent().inspect(romPath);
+      const { llm, reason } = optionalLLM();
+      const functionKey = process.argv[4];
+      try {
+        const lead = new TeamLeadAgent({ llm, llmUnavailableReason: reason });
+        const result = await lead.analyzeLogic(romPath, functionKey ? { functionKey } : {});
+        for (const fn of result.functions) {
+          console.log(`Logic saved: workspace/${formatWorkspacePath(fn.filePath)}`);
+          const signatures = fn.signatures.length > 0 ? `, signatures: ${fn.signatures.join(", ")}` : "";
+          console.log(
+            `Function ${fn.name}: ${fn.instructionCount} instructions (${fn.address}..${fn.endAddress}${signatures})`,
+          );
+          if (fn.description) console.log(`Description: ${fn.description}`);
+          if (fn.warnings.length > 0) console.log(`Warnings (${fn.warnings.length}): ${fn.warnings.join("; ")}`);
+        }
+        console.log(`Logic analysis (${result.source}): ${result.functions.length} function(s)`);
+      } catch (error) {
+        console.error(`Logic analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       break;
+    }
     case "full-reverse":
       messageBus.log("Main", "info", "Running full reverse engineering pipeline...");
       console.log("Full pipeline - coming soon");

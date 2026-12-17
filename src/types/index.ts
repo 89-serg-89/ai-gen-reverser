@@ -139,6 +139,20 @@ export interface GameSoundConfig {
   music?: Record<string, MusicTrackConfig>;
 }
 
+export interface LogicFunctionConfig {
+  /** Адрес начала функции в ROM (hex-строка или число). */
+  address: string | number;
+  /** Сколько инструкций дизассемблировать (1..1000, по умолчанию 100). */
+  instructionCount?: number;
+  /** Пояснение/комментарий к функции (попадает в шапку сгенерированного TS). */
+  description?: string;
+}
+
+export interface GameLogicConfig {
+  /** Именованные ключевые функции логики (ключ — имя TS-функции). */
+  functions?: Record<string, LogicFunctionConfig>;
+}
+
 export interface GameConfig {
   id: string;
   name: string;
@@ -148,5 +162,6 @@ export interface GameConfig {
   knownAddresses?: Record<string, string>;
   graphics?: GameGraphicsConfig;
   sounds?: GameSoundConfig;
+  logic?: GameLogicConfig;
   notes?: string;
 }
