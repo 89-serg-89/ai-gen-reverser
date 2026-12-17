@@ -19,7 +19,7 @@
   - `extract-music <rom> [track-name]` — Этап 4.3: `SoundHunterAgent` извлекает все треки `sounds.music` (или один по имени) в `extracted/<game>/sounds/*.mid`; без `sounds.music` — LLM-поиск банка/трека
   - `analyze-function <rom> <address> [instructionCount] [outputPath]` — Этап 5.1: `RomInspectorAgent` → `LogicConverterTool` (r2 `DisassemblerTool` + детерминированный M68k→TS в `src/core/m68k.ts`) → `extracted/<game>/logic/sub_<addr>.ts`; `instructionCount` 1..1000 (по умолчанию 100)
   - `analyze-logic <rom> [function-name]` — Этап 5.2: `TeamLeadAgent` итеративно запускает `LogicAnalyzerAgent` для ключевых функций из `logic.functions` конфига, LLM-поиска или детерминированного скана сигнатур ROM → `extracted/<game>/logic/<snake_name>.ts`
-  - `full-reverse` — заглушка (planned, Этап 6)
+  - `full-reverse <rom>` — Этап 5.3: `FullReverseAgent` — инспекция + графика (`AssetHunterAgent`) + звук (детектор драйвера + `SoundHunterAgent`) + логика (`TeamLeadAgent`) → `extracted/<game>/manifest.json` и `report.md`; при ошибке любой секции пайплайн продолжает остальные, пишет отчёт с ошибками и завершается кодом 1
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
 ## Конвенции (нарушать нельзя)
@@ -40,14 +40,14 @@
 
 ## Карта кода
 
-- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI) / `m68k` (парсер вывода r2 и детерминированный конвертер M68k → TypeScript) / `logic` (детерминированные сигнатуры функций Genesis и скан портов ROM)
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown заголовка) / `full-report` (типы манифеста и детерминированный рендер единого `report.md` Этапа 5.3) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI) / `m68k` (парсер вывода r2 и детерминированный конвертер M68k → TypeScript) / `logic` (детерминированные сигнатуры функций Genesis и скан портов ROM)
 - `src/core/gfx.ts` — переиспользуемые примитивы графики:
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
 - `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
-- `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`), `logic-analyzer-agent` (`LogicAnalyzerAgent`), `team-lead-agent` (`TeamLeadAgent`)
+- `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`), `logic-analyzer-agent` (`LogicAnalyzerAgent`), `team-lead-agent` (`TeamLeadAgent`), `full-reverse-agent` (`FullReverseAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
 
@@ -116,4 +116,15 @@
 - `TeamLeadAgent` (`src/agents/team-lead-agent.ts`): `analyzeLogic(romPath, { functionKey? })` один раз получает план через `LogicAnalyzerAgent.plan()` и итеративно запускает `LogicAnalyzerAgent.analyze(..., { functionKey, plan })` для каждой ключевой функции (LLM-поиск не повторяется на каждую функцию).
 - CLI `analyze-logic <rom> [function-name]`: `RomInspectorAgent` → `TeamLeadAgent.analyzeLogic` → печать `Logic saved: workspace/...`, метаданных функций (адрес/инструкции/сигнатуры/description/warnings).
 - Документация/шаблоны: `knowledge/logic-patterns.md` (чтение джойстика, VBlank/главный цикл, структуры юнитов, бой, jump-таблицы, имена `readJoystickInput`/`updateUnitPosition`/`calculateCombat`, ограничения). Тесты: `tests/logic-analysis.test.ts`, `tests/logic-analyzer-agent.test.ts`, дополнения в `tests/logic-converter-tool.test.ts`, CLI smoke в `tests/cli-logic.test.ts`.
-- Границы Этапа 5.2: используется тот же конвертер одного окна инструкций (1..1000) без межфункционального графа вызовов/переименования `JSR`-целей; скан ROM — эвристика для подсказок/fallback; LLM даёт осмысленные имена/описания, без LLM доступны конфиг и авто-имена по сигнатурам. `full-reverse` (сведение графики/звука/логики) — следующий этап.
+- Границы Этапа 5.2: используется тот же конвертер одного окна инструкций (1..1000) без межфункционального графа вызовов/переименования `JSR`-целей; скан ROM — эвристика для подсказок/fallback; LLM даёт осмысленные имена/описания, без LLM доступны конфиг и авто-имена по сигнатурам. Сведение графики/звука/логики — Этап 5.3 (`full-reverse`).
+
+## Полный пайплайн (Этап 5.3): FullReverseAgent и full-reverse
+
+- `src/core/full-report.ts` — типы `FullReverseManifest` (`schemaVersion: 1`, `game`, `romPath`, `ok`, `header: RomInfo`, секции `graphics`/`sound`/`logic`, `assets`, `warnings`; статусы секций `ok`/`partial`/`failed`) и детерминированный рендер `renderFullReportMarkdown(manifest)` единого Markdown-отчёта (Summary, Graphics, Sound с треками, Logic с функциями/описаниями/сигнатурами, Assets, Warnings). Числа/адреса/пути берутся только из манифеста, не из LLM.
+- `FullReverseAgent` (`src/agents/full-reverse-agent.ts`, опции `llm?`, `llmUnavailableReason?`, `disassembler?` для тестов; совместим с `Agent` через `run(task)`): `reverse(romPath)` → `{ manifest, reportPath, manifestPath }`.
+  - Сначала `RomInspectorAgent.inspect(romPath)` (контекст, `header.md`), затем независимо выполняет три секции: графика (`AssetHunterAgent.hunt`), звук (детекция Z80-драйвера по `sounds.z80Driver`/`soundDriver` → `sounds/driver.json` + `SoundHunterAgent.huntSounds`), логика (`TeamLeadAgent.analyzeLogic`).
+  - Ошибка одной секции/подсекции не прерывает остальные: она попадает в `warnings`, поле `error`/`driverError`/`musicError` и даёт статус `failed` (звук — `partial`, если упал только драйвер или только музыка). `manifest.ok = true` только если все три секции `ok`.
+  - `assets` — детерминированный индекс извлечённого: графика (`palette.json`, `title_screen.png`), звук (`driver.json`, `*.mid` при наличии `savedPath`/треков), логика (`*.ts`); пути workspace-относительные.
+  - После секций всегда (если ROM распарсен) пишутся `extracted/<game>/manifest.json` (JSON-манифест) и `extracted/<game>/report.md` (`renderFullReportMarkdown`), даже при ошибках секций. Запись через `resolveExtractedOutputPath` (path-guard + symlink realpath).
+- CLI `full-reverse <rom>`: `FullReverseAgent.reverse(romPath)` → печать `Title screen:`/`Palette:`, `Sound driver:`/`Driver report:`, `MIDI saved:`/`Track ...`, `Logic saved:`/`Function ...`, `Report: workspace/...`, `Manifest: workspace/...`; при успехе `Full reverse (ok): N asset(s), ...` и код 0; при `manifest.ok === false` печатает ошибки секций в stderr, сообщение `Full reverse completed with errors; see report/manifest for details.` и завершается кодом 1 (отчёт/манифест при этом уже записаны).
+- Границы Этапа 5.3: пайплайн сводит уже реализованные извлекатели (заглавный экран, Z80-драйвер + GEMS-подобные треки, ключевые функции логики) в единый отчёт/манифест; межфункциональный граф вызовов/переименование `JSR`-целей, эмулятор `EmulatorStateTool`, RAG и новые форматы — Этап 6/позже. Тесты: `tests/full-report.test.ts`, `tests/full-reverse-agent.test.ts`, `tests/cli-full-reverse.test.ts` (успешный CLI smoke с r2 скипается без r2).

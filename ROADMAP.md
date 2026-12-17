@@ -90,9 +90,15 @@
 - `TeamLeadAgent`: итеративный пайплайн — один план и запуск `LogicAnalyzerAgent` для каждой ключевой функции; CLI `analyze-logic <rom> [function-name]`
 - `knowledge/logic-patterns.md`: шаблоны чтения джойстика, главного цикла/VBlank, структур юнитов, боя, jump-таблиц, конфиг `logic.functions`, правила имён и ограничения; тесты `tests/logic-analysis.test.ts`, `tests/logic-analyzer-agent.test.ts`, CLI smoke
 
-**Остаётся на 5.3+/6:**
+**Этап 5.3 (реализовано):**
 
-- Полный `full-reverse`-пайплайн (сведение графики, звука и логики в единый отчёт/проект)
+- `FullReverseAgent` (`full-reverse`): единый пайплайн — инспекция ROM + графика (`AssetHunterAgent`) + звук (детекция Z80-драйвера + `SoundHunterAgent`) + логика (`TeamLeadAgent`); секции независимы, ошибки не прерывают остальные и попадают в отчёт, но делают `manifest.ok = false`
+- `src/core/full-report.ts`: машиночитаемый `FullReverseManifest` (`schemaVersion`, `header: RomInfo`, секции `graphics`/`sound`/`logic` со статусами `ok`/`partial`/`failed`, `assets`, `warnings`) и детерминированный `renderFullReportMarkdown` → `extracted/<game>/manifest.json` + `extracted/<game>/report.md` (Summary, секции, ассеты, предупреждения)
+- CLI `full-reverse <rom>`: печатает пути/метаданные секций, `Report:`/`Manifest:`, при успехе `Full reverse (ok): ...` и код 0; при ошибках секций отчёт всё равно записан, CLI печатает ошибки и завершается кодом 1
+- Тесты: `tests/full-report.test.ts`, `tests/full-reverse-agent.test.ts`, `tests/cli-full-reverse.test.ts`; документация — `AGENTS.md`, `README.md`
+
+**Остаётся на 6:**
+
 - Межфункциональный граф вызовов и переименование `JSR`-целей, эмулятор для валидации гипотез (`EmulatorStateTool`)
 
 **Результат: Набор TS-функций `readJoystickInput()`, `updateUnitPosition()`, `calculateCombat()` с комментариями**

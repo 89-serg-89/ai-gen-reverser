@@ -97,7 +97,9 @@
 
 - Дизассемблирование функции Motorola 68000 через `radare2` (`DisassemblerTool`, `analyze-function <rom> <address> [instructionCount] [outputPath]`) — реализовано, 5.1
 - Детерминированный перевод M68k → TypeScript (`src/core/m68k.ts`, `LogicConverterTool`): валидный TS-модуль с `M68kMemory`, регистрами, флагами и state machine по адресам инструкций (ветви/вызовы/циклы сохраняются); неподдерживаемые инструкции помечаются `// TODO(unsupported)` с предупреждениями — реализовано, 5.1
-- Автоматическое именование функций (`sub_4000` → `calculate_unit_damage`), поиск ключевых паттернов (чтение джойстика, главный цикл, структура юнитов), `LogicAnalyzerAgent` и LLM-осмысление — planned (5.2+)
+- `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`): ключевые функции из `logic.functions`, LLM-поиска или детерминированного скана сигнатур ROM, осмысленные имена `camelCase` и комментарии `Description`/`Note: Detected signature` — реализовано, 5.2
+- Единый пайплайн `full-reverse`: инспекция + графика + звук (драйвер и треки) + логика → `extracted/<game>/manifest.json` и детерминированный `report.md`; ошибки секций отражаются в отчёте, не прерывая остальные — реализовано, 5.3
+- Автоматическое переименование `JSR`-целей и межфункциональный граф вызовов, `EmulatorStateTool` — planned, Этап 6
 
 ### 📦 Инфраструктура
 
@@ -118,8 +120,9 @@
 | `RomInspectorAgent`  | реализован        | Детерминированно парсит заголовок и пишет `header.md`                            |
 | `AssetHunterAgent`   | реализован        | Находит и извлекает графику заглавного экрана в PNG/JSON; поддерживает LLM-режим; `huntSounds` для музыки |
 | `SoundHunterAgent`   | реализован (4.3)  | Извлекает музыкальные треки по `sounds.music` или ищет банк/трек через LLM        |
-| `LogicAnalyzerAgent` | planned (Этап 5)  | Дизассемблирует и переводит логику в TS                                          |
-| `ReverserTeamLead`   | planned (Этап 5+) | Оркестратор пайплайна, коммитит результаты                                       |
+| `LogicAnalyzerAgent` | реализован (5.2)  | Планирует и переводит ключевые функции логики в TS с комментариями               |
+| `TeamLeadAgent`      | реализован (5.2)  | Итеративно запускает анализ ключевых функций по единому плану                    |
+| `FullReverseAgent`   | реализован (5.3)  | Сводит инспекцию, графику, звук и логику в `manifest.json` + `report.md`          |
 
 ### Инструменты (Tools)
 
@@ -207,8 +210,10 @@ docker-compose run --rm ai-reverser extract-music "./workspace/roms/dune/Dune - 
 # Детерминированный M68k → TypeScript для функции (Этап 5.1; 50 инструкций с 0x4000)
 docker-compose run --rm ai-reverser analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
 
-# Заглушки следующих этапов (печатают "coming soon"):
+# Ключевые функции логики через TeamLead + LogicAnalyzerAgent (Этап 5.2; для Dune — logic.functions из конфига)
 docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Полный пайплайн: графика + звук + логика → report.md и manifest.json (Этап 5.3)
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
@@ -219,6 +224,8 @@ docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - T
 ```raw
 workspace/extracted/dune/
 ├── header.md # Отчёт инспектора
+├── report.md # Единый отчёт полного реверса (Этап 5.3)
+├── manifest.json # Машиночитаемый индекс ассетов и статусов секций (Этап 5.3)
 ├── graphics/
 │   ├── title_screen.png # Заглавный экран
 │   └── palette.json # Палитра
@@ -226,7 +233,8 @@ workspace/extracted/dune/
 │   ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
 │   └── main_theme.mid # MIDI главной темы (Этап 4.2)
 └── logic/
-    └── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
+    ├── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
+    └── main_entry.ts # Ключевые функции из analyze-logic / full-reverse (Этап 5.2–5.3)
 ```
 
 ### 📚 База знаний

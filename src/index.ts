@@ -11,6 +11,7 @@ import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { LogicConverterTool } from "./tools/logic-converter-tool.js";
 import { TeamLeadAgent } from "./agents/team-lead-agent.js";
+import { FullReverseAgent } from "./agents/full-reverse-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
@@ -53,7 +54,8 @@ Usage:
     (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
   node dist/index.js analyze-logic <rom-path> [function-name]
     (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM)
-  node dist/index.js full-reverse <rom-path>          (planned)
+  node dist/index.js full-reverse <rom-path>
+    (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -364,10 +366,87 @@ async function main(): Promise<void> {
       }
       break;
     }
-    case "full-reverse":
+    case "full-reverse": {
       messageBus.log("Main", "info", "Running full reverse engineering pipeline...");
-      console.log("Full pipeline - coming soon");
+      const { llm, reason } = optionalLLM();
+      try {
+        const agent = new FullReverseAgent({ llm, llmUnavailableReason: reason });
+        const result = await agent.reverse(romPath);
+        const manifest = result.manifest;
+
+        if (manifest.graphics.status === "ok") {
+          if (manifest.graphics.titleScreenPath) {
+            console.log(`Title screen: workspace/${formatWorkspacePath(manifest.graphics.titleScreenPath)}`);
+          }
+          if (manifest.graphics.palettePath) {
+            console.log(`Palette: workspace/${formatWorkspacePath(manifest.graphics.palettePath)}`);
+          }
+        } else if (manifest.graphics.error) {
+          console.error(`Graphics failed: ${manifest.graphics.error}`);
+        }
+
+        if (manifest.sound.driver) {
+          const conflictNote = manifest.sound.driver.hintConflict
+            ? `, config hint '${manifest.sound.driver.hint}' conflicts with ROM`
+            : "";
+          console.log(
+            `Sound driver: ${manifest.sound.driver.driver} (${manifest.sound.driver.confidence} confidence${conflictNote})`,
+          );
+          if (manifest.sound.driver.savedPath) {
+            console.log(
+              `Driver report: workspace/${formatWorkspacePath(manifest.sound.driver.savedPath)}`,
+            );
+          }
+        } else if (manifest.sound.driverError) {
+          console.error(`Sound driver failed: ${manifest.sound.driverError}`);
+        }
+
+        if (manifest.sound.tracks && manifest.sound.tracks.length > 0) {
+          for (const track of manifest.sound.tracks) {
+            console.log(`MIDI saved: workspace/${formatWorkspacePath(track.midiPath)}`);
+            console.log(
+              `Track '${track.key}': ${track.trackCount} tracks, ${track.noteCount} notes, ${track.durationSeconds}s (${track.tempoEventCount} tempo events, source: ${manifest.sound.musicSource})`,
+            );
+          }
+        } else if (manifest.sound.musicError) {
+          console.error(`Music extraction failed: ${manifest.sound.musicError}`);
+        }
+
+        if (manifest.logic.functions) {
+          for (const fn of manifest.logic.functions) {
+            console.log(`Logic saved: workspace/${formatWorkspacePath(fn.filePath)}`);
+            const signatures =
+              fn.signatures.length > 0 ? `, signatures: ${fn.signatures.join(", ")}` : "";
+            console.log(
+              `Function ${fn.name}: ${fn.instructionCount} instructions (${fn.address}..${fn.endAddress}${signatures})`,
+            );
+            if (fn.description) console.log(`Description: ${fn.description}`);
+            if (fn.warnings.length > 0) {
+              console.log(`Warnings (${fn.warnings.length}): ${fn.warnings.join("; ")}`);
+            }
+          }
+          console.log(`Logic analysis (${manifest.logic.source}): ${manifest.logic.functions.length} function(s)`);
+        } else if (manifest.logic.error) {
+          console.error(`Logic analysis failed: ${manifest.logic.error}`);
+        }
+
+        console.log(`Report: workspace/${formatWorkspacePath(result.reportPath)}`);
+        console.log(`Manifest: workspace/${formatWorkspacePath(result.manifestPath)}`);
+        if (!manifest.ok) {
+          console.error("Full reverse completed with errors; see report/manifest for details.");
+          process.exit(1);
+        }
+        console.log(
+          `Full reverse (ok): ${manifest.assets.length} asset(s), ${manifest.sound.tracks?.length ?? 0} track(s), ${
+            manifest.logic.functions?.length ?? 0
+          } function(s)`,
+        );
+      } catch (error) {
+        console.error(`Full reverse failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       break;
+    }
   }
 
   messageBus.log("Main", "info", "Pipeline completed");
