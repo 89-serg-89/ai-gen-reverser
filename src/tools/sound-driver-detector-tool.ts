@@ -8,13 +8,7 @@ import {
   detectSoundDriver,
 } from "../core/sound.js";
 import { parseAddress } from "../core/gfx.js";
-import {
-  getWorkspaceRoot,
-  isInside,
-  resolveExistingInsideWorkspace,
-  resolveInsideWorkspace,
-  resolveRealPath,
-} from "./path-guard.js";
+import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
 
 function parseHint(value: unknown): SoundDriverKind | undefined {
   if (value === undefined) return undefined;
@@ -36,7 +30,7 @@ export class SoundDriverDetectorTool implements Tool {
         description:
           "Явное смещение Z80-образа драйвера в ROM (hex-строка 0x... или число). Не путать с адресом Z80 RAM 0xA00000.",
       },
-      size: { type: "number", description: "Размер Z80-образа драйвера в байтах (1..0x2000)" },
+      size: { type: "number", description: "Размер Z80-образа драйвера в байтах (0x20..0x2000)" },
       driverHint: {
         type: "string",
         enum: ["GEMS", "SMPS", "custom"],
@@ -88,23 +82,10 @@ export class SoundDriverDetectorTool implements Tool {
     if (outputPath !== undefined) {
       if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath must be a string");
       try {
-        const extractedRoot = path.join(getWorkspaceRoot(), "extracted");
-        const workspaceRelative = path.isAbsolute(outputPath)
-          ? outputPath
-          : path.resolve(getWorkspaceRoot(), outputPath);
-        const cwdRelative = resolveInsideWorkspace(outputPath);
-        const candidate = isInside(extractedRoot, workspaceRelative) ? workspaceRelative : cwdRelative;
-        if (!candidate || !isInside(extractedRoot, candidate)) {
-          return fail(`outputPath must be inside workspace/extracted: ${outputPath}`);
-        }
-        const realRoot = await resolveRealPath(extractedRoot);
-        const realOut = await resolveRealPath(candidate);
-        if (!isInside(realRoot, realOut)) {
-          return fail(`outputPath escapes workspace/extracted via symlink: ${outputPath}`);
-        }
-        absOut = candidate;
+        absOut = await resolveExtractedOutputPath(outputPath);
       } catch (error) {
-        return fail(`Invalid outputPath: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        return fail(message.startsWith("outputPath ") ? message : `Invalid outputPath: ${message}`);
       }
     }
 
@@ -122,6 +103,8 @@ export class SoundDriverDetectorTool implements Tool {
         },
         driver: detection.driver,
         confidence: detection.confidence,
+        hint: detection.hint ?? null,
+        hintConflict: detection.hintConflict ?? false,
         image:
           detection.romAddress === undefined
             ? null
@@ -155,6 +138,8 @@ export class SoundDriverDetectorTool implements Tool {
         data: {
           driver: detection.driver,
           confidence: detection.confidence,
+          hint: detection.hint ?? null,
+          hintConflict: detection.hintConflict ?? false,
           mode: detection.mode,
           romAddress: detection.romAddressHex ?? null,
           size: detection.size ?? null,

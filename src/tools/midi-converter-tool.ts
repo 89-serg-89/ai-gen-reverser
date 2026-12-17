@@ -7,13 +7,7 @@ import {
   DEFAULT_MIDI_DURATION_TICKS,
   convertGemsSongToMidi,
 } from "../core/midi.js";
-import {
-  getWorkspaceRoot,
-  isInside,
-  resolveExistingInsideWorkspace,
-  resolveInsideWorkspace,
-  resolveRealPath,
-} from "./path-guard.js";
+import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
 
 function hexAddress(value: number, width = 6): string {
   return `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
@@ -91,23 +85,10 @@ export class MidiConverterTool implements Tool {
     if (outputPath !== undefined) {
       if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath must be a string");
       try {
-        const extractedRoot = path.join(getWorkspaceRoot(), "extracted");
-        const workspaceRelative = path.isAbsolute(outputPath)
-          ? outputPath
-          : path.resolve(getWorkspaceRoot(), outputPath);
-        const cwdRelative = resolveInsideWorkspace(outputPath);
-        const candidate = isInside(extractedRoot, workspaceRelative) ? workspaceRelative : cwdRelative;
-        if (!candidate || !isInside(extractedRoot, candidate)) {
-          return fail(`outputPath must be inside workspace/extracted: ${outputPath}`);
-        }
-        const realRoot = await resolveRealPath(extractedRoot);
-        const realOut = await resolveRealPath(candidate);
-        if (!isInside(realRoot, realOut)) {
-          return fail(`outputPath escapes workspace/extracted via symlink: ${outputPath}`);
-        }
-        absOut = candidate;
+        absOut = await resolveExtractedOutputPath(outputPath);
       } catch (error) {
-        return fail(`Invalid outputPath: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        return fail(message.startsWith("outputPath ") ? message : `Invalid outputPath: ${message}`);
       }
     }
 

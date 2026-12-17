@@ -163,9 +163,85 @@ describe("core/sound: Z80-детектор", () => {
       size: 0x100,
       hint: "SMPS",
     });
-    expect(detection.driver).toBe("SMPS");
+    expect(detection.driver).toBe("GEMS");
     expect(detection.confidence).toBe("low");
+    expect(detection.hint).toBe("SMPS");
+    expect(detection.hintConflict).toBe(true);
     expect(detection.evidence.some((line) => line.includes("conflicts"))).toBe(true);
+  });
+
+  it("unknown/custom + подсказка конфига даёт medium", () => {
+    writeDriver(0x3000, buildDriverImage({ stackPointer: 0x1d00 }));
+    const custom = detectSoundDriver(fs.readFileSync(ws.romPath), {
+      address: 0x3000,
+      size: 0x100,
+      hint: "GEMS",
+    });
+    expect(custom.driver).toBe("GEMS");
+    expect(custom.confidence).toBe("medium");
+    expect(custom.hintConflict).toBe(false);
+    expect(custom.evidence.some((line) => line.includes("no conflicting ROM signature"))).toBe(true);
+  });
+
+  it("подсказка участвует в ранжировании кандидатов авто-поиска", () => {
+    writeDriver(0x3000, buildDriverImage());
+    writeDriver(0x4000, buildDriverImage({ stackPointer: 0x1f00 }));
+    const rom = fs.readFileSync(ws.romPath);
+
+    const withoutHint = detectSoundDriver(rom);
+    expect(withoutHint.romAddress).toBe(0x3000);
+    expect(withoutHint.driver).toBe("GEMS");
+
+    const withSmpsHint = detectSoundDriver(rom, { hint: "SMPS" });
+    expect(withSmpsHint.romAddress).toBe(0x4000);
+    expect(withSmpsHint.driver).toBe("SMPS");
+    expect(withSmpsHint.hintConflict).toBe(false);
+
+    const withGemsHint = detectSoundDriver(rom, { hint: "GEMS" });
+    expect(withGemsHint.romAddress).toBe(0x3000);
+    expect(withGemsHint.driver).toBe("GEMS");
+  });
+
+  it("явный адрес без size выводит размер по 68k-копировщику и помечает sizeInferred", () => {
+    writeDriver(0x3000, buildDriverImage(), 0x1200);
+    const detection = detectSoundDriver(fs.readFileSync(ws.romPath), { address: 0x3000 });
+    expect(detection.size).toBe(0x100);
+    expect(detection.candidates[0].sizeInferred).toBe(true);
+    expect(detection.evidence.some((line) => line.includes("size inferred"))).toBe(true);
+  });
+
+  it("распознаёт PC-relative LEA, MOVEA.L/MOVEA.W #imm и не путает ASCII GEMS с драйвером", () => {
+    // MOVEA.L #$3000,A0; LEA end(pc),A1; LEA $A00000,A2
+    writeDriver(0x3000, buildDriverImage());
+    const rom = fs.readFileSync(ws.romPath);
+    const end = 0x3100;
+    const routine = Buffer.alloc(32, 0);
+    const at = 0x1200;
+    routine[0] = 0x20; // MOVEA.L #imm,A0
+    routine[1] = 0x7c;
+    routine.writeUInt32BE(0x3000, 2);
+    routine[6] = 0x43; // LEA (d16,PC),A1
+    routine[7] = 0xfa;
+    routine.writeInt16BE(end - (at + 6 + 4), 8);
+    routine[10] = 0x45; // LEA $A00000,A2
+    routine[11] = 0xf9;
+    routine.writeUInt32BE(Z80_RAM_BASE, 12);
+    routine.copy(rom, at);
+    fs.writeFileSync(ws.romPath, rom);
+
+    expect(inferDriverSizeFromRom(rom, 0x3000)).toBe(0x100);
+    expect(findCopyReferencedDrivers(rom)).toContainEqual({ address: 0x3000, size: 0x100 });
+
+    // MOVEA.W #imm,An: src 0x3000 и end 0x3100 помещаются в знаковое 16-битное.
+    const romWord = buildFixtureRom();
+    buildDriverImage().copy(romWord, 0x3000);
+    Buffer.from([0x30, 0x7c, 0x30, 0x00, 0x32, 0x7c, 0x31, 0x00]).copy(romWord, 0x1200);
+    expect(inferDriverSizeFromRom(romWord, 0x3000)).toBe(0x100);
+
+    // Строка "GEMS" в данных без Z80-входа не должна давать GEMS.
+    const asciiRom = buildFixtureRom();
+    Buffer.from("GEMS", "ascii").copy(asciiRom, 0x3000);
+    expect(detectSoundDriver(asciiRom).driver).toBe("unknown");
   });
 
   it("валидирует address/size", () => {
@@ -204,6 +280,40 @@ describe("SoundDriverDetectorTool", () => {
       entryOffset: "0x08C3",
       stackPointer: "0x1B20",
     });
+  });
+
+  it("защищает outputPath от symlink-escape и фиксирует конфликт подсказки", async () => {
+    writeDriver(0x3000, buildDriverImage());
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agr-sound-outside-"));
+    const extracted = path.join(ws.root, "extracted");
+    fs.mkdirSync(extracted, { recursive: true });
+    const link = path.join(extracted, "link");
+    try {
+      fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+      const escape = await tool.execute({
+        romPath: ws.romPath,
+        address: "0x3000",
+        size: 0x100,
+        outputPath: "extracted/link/driver.json",
+      });
+      expect(escape.success).toBe(false);
+      expect(escape.error).toMatch(/symlink/);
+    } finally {
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        // ignore
+      }
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+
+    const conflict = await tool.execute({ romPath: ws.romPath, address: "0x3000", size: 0x100, driverHint: "SMPS" });
+    expect(conflict.success).toBe(true);
+    const data = conflict.data as any;
+    expect(data.driver).toBe("GEMS");
+    expect(data.confidence).toBe("low");
+    expect(data.hint).toBe("SMPS");
+    expect(data.hintConflict).toBe(true);
   });
 
   it("работает с явным адресом/размером без записи файла", async () => {

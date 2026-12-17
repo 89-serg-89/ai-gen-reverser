@@ -197,217 +197,257 @@ export function parseGemsSong(rom: Buffer, options: ParseGemsSongOptions): GemsS
 
   const sharedTable = new Uint8Array(256);
 
-  const parseTrack = (trackIndex: number, startAddress: number): ParsedTrackInternal => {
-    let pos = startAddress;
-    let time = 0;
-    let delay = 0;
-    let gate = 0;
-    let instrument: number | null = null;
-    let channelVolume = 0;
-    let steps = 0;
-    let stoppedAtTick: number | undefined;
-    let usesFrameClock = false;
-    const loops: Array<{ count: number; pos: number }> = [];
-    const rawNotes: RawNote[] = [];
-    const programChanges: GemsProgramChange[] = [];
-    const tempoEvents: RawTempoEvent[] = [];
-    const globalVolumeEvents: RawGlobalVolumeEvent[] = [];
+  interface TrackState {
+    index: number;
+    startAddress: number;
+    pos: number;
+    time: number;
+    delay: number;
+    gate: number;
+    instrument: number | null;
+    channelVolume: number;
+    steps: number;
+    stoppedAtTick?: number;
+    usesFrameClock: boolean;
+    done: boolean;
+    loops: Array<{ count: number; pos: number }>;
+    rawNotes: RawNote[];
+    programChanges: GemsProgramChange[];
+    tempoEvents: RawTempoEvent[];
+    globalVolumeEvents: RawGlobalVolumeEvent[];
+  }
 
-    const readByte = (): number => {
-      if (pos < 0 || pos >= rom.length) {
-        throw new Error(
-          `song ${songId} track ${trackIndex} pointer out of bounds: ${hexAddress(pos)} (ROM size: ${rom.length})`,
-        );
-      }
-      const byte = rom[pos];
-      pos += 1;
-      return byte;
-    };
+  const states: TrackState[] = trackAddresses.map((address, index) => ({
+    index,
+    startAddress: address,
+    pos: address,
+    time: 0,
+    delay: 0,
+    gate: 0,
+    instrument: null,
+    channelVolume: 0,
+    steps: 0,
+    usesFrameClock: false,
+    done: false,
+    loops: [],
+    rawNotes: [],
+    programChanges: [],
+    tempoEvents: [],
+    globalVolumeEvents: [],
+  }));
 
-    while (time < durationTicks) {
-      steps += 1;
-      if (steps > maxSteps) {
-        throw new Error(
-          `song ${songId} track ${trackIndex} exceeded maxSteps=${maxSteps} (possible zero-delay loop) at tick ${time}`,
-        );
-      }
-
-      const token = readByte();
-
-      if (token < 0x60) {
-        const noteLength = gate > 0 ? gate : delay > 0 ? delay : 1;
-        rawNotes.push({
-          startTick: time,
-          endTick: time + noteLength,
-          pitch: token + GEMS_NOTE_PITCH_OFFSET,
-          channelVolume,
-          instrument,
-        });
-        time += delay;
-        continue;
-      }
-
-      if (token < 0x80) {
-        const command = token - 0x60;
-        switch (command) {
-          case 0: // stop track
-            stoppedAtTick = time;
-            time = durationTicks;
-            continue;
-          case 1: {
-            const value = readByte();
-            instrument = value;
-            programChanges.push({ tick: time, instrument: value });
-            time += delay;
-            continue;
-          }
-          case 2: // effect/sfx trigger (0x62)
-          case 6: // flag bit6 (0x66)
-          case 7: // flag bit7 (0x67)
-          case 9: // channel mute/unmute (0x69)
-          case 10: // channel control (0x6a)
-          case 11: // song load/change trigger (0x6b)
-          case 14: // instrument-specific byte (0x6e)
-            readByte();
-            time += delay;
-            continue;
-          case 3: // wait current delay (0x63)
-            time += delay;
-            continue;
-          case 4: {
-            const count = readByte();
-            loops.push({ count, pos });
-            continue; // immediate
-          }
-          case 5: {
-            const entry = loops[loops.length - 1];
-            if (!entry) {
-              time += delay;
-              continue;
-            }
-            if (entry.count === 0x7f) {
-              pos = entry.pos;
-              continue; // immediate infinite loop
-            }
-            entry.count -= 1;
-            if (entry.count <= 0) {
-              loops.pop();
-              continue;
-            }
-            pos = entry.pos;
-            continue;
-          }
-          case 8: {
-            const value = readByte();
-            tempoEvents.push({ tick: time, value });
-            time += delay;
-            continue;
-          }
-          case 12: // pitch slide / envelope parameter pair (0x6c)
-            readByte();
-            readByte();
-            time += delay;
-            continue;
-          case 13: // 60Hz effect clock flag (0x6d)
-            usesFrameClock = true;
-            time += delay;
-            continue;
-          case 15: {
-            const lo = readByte();
-            const hi = readByte();
-            const signed = (lo | (hi << 8)) << 16 >> 16;
-            pos += signed;
-            continue; // immediate relative jump
-          }
-          case 16: {
-            const index = readByte();
-            const value = readByte();
-            sharedTable[index & 0xff] = value & 0xff;
-            time += delay;
-            continue;
-          }
-          case 17: {
-            const index = readByte();
-            const op = readByte();
-            const value = readByte();
-            const jumpOffset = readByte();
-            const current = sharedTable[index & 0xff];
-            let take: boolean;
-            switch (op) {
-              case 1:
-                take = value === current;
-                break;
-              case 2:
-                take = value >= current;
-                break;
-              case 3:
-                take = value > current;
-                break;
-              case 4:
-                take = value <= current;
-                break;
-              case 5:
-                take = value < current;
-                break;
-              case 6:
-                take = value !== current;
-                break;
-              default:
-                take = false;
-            }
-            if (take) pos += jumpOffset;
-            continue; // immediate
-          }
-          case 18: {
-            const selector = readByte();
-            const value = readByte();
-            if (selector === 4) {
-              globalVolumeEvents.push({ tick: time, value });
-            } else if (selector === 5) {
-              channelVolume = value;
-            }
-            time += delay;
-            continue;
-          }
-          default:
-            // 0x73..0x7f: драйвер переходит к чтению следующего события без задержки.
-            continue;
-        }
-      }
-
-      if (token < 0xc0) {
-        // Gate duration VLQ: старт и продолжения в 0x80..0xBF, 6 бит на байт.
-        let value = token & 0x3f;
-        while (pos < rom.length && rom[pos] >= 0x80 && rom[pos] <= 0xbf) {
-          const next = readByte();
-          value = value * 64 + (next & 0x3f);
-        }
-        gate = value;
-        continue;
-      }
-
-      // Event delay VLQ: старт и продолжения в 0xC0..0xFF, 6 бит на байт.
-      let value = token & 0x3f;
-      while (pos < rom.length && rom[pos] >= 0xc0 && rom[pos] <= 0xff) {
-        const next = readByte();
-        value = value * 64 + (next & 0x3f);
-      }
-      delay = value;
+  const readByte = (state: TrackState): number => {
+    if (state.pos < 0 || state.pos >= rom.length) {
+      throw new Error(
+        `song ${songId} track ${state.index} pointer out of bounds: ${hexAddress(state.pos)} (ROM size: ${rom.length})`,
+      );
     }
-
-    return {
-      index: trackIndex,
-      startAddress,
-      rawNotes,
-      programChanges,
-      tempoEvents,
-      globalVolumeEvents,
-      stoppedAtTick,
-      usesFrameClock,
-    };
+    const byte = rom[state.pos];
+    state.pos += 1;
+    return byte;
   };
 
-  const internalTracks = trackAddresses.map((address, index) => parseTrack(index, address));
+  const processToken = (state: TrackState): void => {
+    state.steps += 1;
+    if (state.steps > maxSteps) {
+      throw new Error(
+        `song ${songId} track ${state.index} exceeded maxSteps=${maxSteps} (possible zero-delay loop) at tick ${state.time}`,
+      );
+    }
+
+    const token = readByte(state);
+
+    if (token < 0x60) {
+      const noteLength = state.gate > 0 ? state.gate : state.delay > 0 ? state.delay : 1;
+      state.rawNotes.push({
+        startTick: state.time,
+        endTick: state.time + noteLength,
+        pitch: token + GEMS_NOTE_PITCH_OFFSET,
+        channelVolume: state.channelVolume,
+        instrument: state.instrument,
+      });
+      state.time += state.delay;
+      return;
+    }
+
+    if (token < 0x80) {
+      const command = token - 0x60;
+      switch (command) {
+        case 0: // stop track
+          state.stoppedAtTick = state.time;
+          state.time = durationTicks;
+          state.done = true;
+          return;
+        case 1: {
+          const value = readByte(state);
+          state.instrument = value;
+          state.programChanges.push({ tick: state.time, instrument: value });
+          state.time += state.delay;
+          return;
+        }
+        case 2: // effect/sfx trigger (0x62)
+        case 6: // flag bit6 (0x66)
+        case 7: // flag bit7 (0x67)
+        case 9: // channel mute/unmute (0x69)
+        case 10: // channel control (0x6a)
+        case 11: // song load/change trigger (0x6b)
+        case 14: // instrument-specific byte (0x6e)
+          readByte(state);
+          state.time += state.delay;
+          return;
+        case 3: // wait current delay (0x63)
+          state.time += state.delay;
+          return;
+        case 4: {
+          const count = readByte(state);
+          state.loops.push({ count, pos: state.pos });
+          return; // immediate
+        }
+        case 5: {
+          const entry = state.loops[state.loops.length - 1];
+          if (!entry) {
+            state.time += state.delay;
+            return;
+          }
+          if (entry.count === 0x7f) {
+            state.pos = entry.pos;
+            return; // immediate infinite loop
+          }
+          entry.count -= 1;
+          if (entry.count <= 0) {
+            state.loops.pop();
+            return;
+          }
+          state.pos = entry.pos;
+          return;
+        }
+        case 8: {
+          const value = readByte(state);
+          state.tempoEvents.push({ tick: state.time, value });
+          state.time += state.delay;
+          return;
+        }
+        case 12: // pitch slide / envelope parameter pair (0x6c)
+          readByte(state);
+          readByte(state);
+          state.time += state.delay;
+          return;
+        case 13: // 60Hz effect clock flag (0x6d)
+          state.usesFrameClock = true;
+          state.time += state.delay;
+          return;
+        case 15: {
+          const lo = readByte(state);
+          const hi = readByte(state);
+          const signed = (lo | (hi << 8)) << 16 >> 16;
+          state.pos += signed;
+          return; // immediate relative jump
+        }
+        case 16: {
+          const index = readByte(state);
+          const value = readByte(state);
+          sharedTable[index & 0xff] = value & 0xff;
+          state.time += state.delay;
+          return;
+        }
+        case 17: {
+          const index = readByte(state);
+          const op = readByte(state);
+          const value = readByte(state);
+          const jumpOffset = readByte(state);
+          const current = sharedTable[index & 0xff];
+          let take: boolean;
+          switch (op) {
+            case 1:
+              take = value === current;
+              break;
+            case 2:
+              take = value >= current;
+              break;
+            case 3:
+              take = value > current;
+              break;
+            case 4:
+              take = value <= current;
+              break;
+            case 5:
+              take = value < current;
+              break;
+            case 6:
+              take = value !== current;
+              break;
+            default:
+              take = false;
+          }
+          if (take) state.pos += jumpOffset;
+          return; // immediate
+        }
+        case 18: {
+          const selector = readByte(state);
+          const value = readByte(state);
+          if (selector === 4) {
+            state.globalVolumeEvents.push({ tick: state.time, value });
+          } else if (selector === 5) {
+            state.channelVolume = value;
+          }
+          state.time += state.delay;
+          return;
+        }
+        default:
+          // 0x73..0x7f: драйвер переходит к чтению следующего события без задержки.
+          return;
+      }
+    }
+
+    if (token < 0xc0) {
+      // Gate duration VLQ: старт и продолжения в 0x80..0xBF, 6 бит на байт.
+      let value = token & 0x3f;
+      while (state.pos < rom.length && rom[state.pos] >= 0x80 && rom[state.pos] <= 0xbf) {
+        const next = readByte(state);
+        value = value * 64 + (next & 0x3f);
+      }
+      state.gate = value;
+      return;
+    }
+
+    // Event delay VLQ: старт и продолжения в 0xC0..0xFF, 6 бит на байт.
+    let value = token & 0x3f;
+    while (state.pos < rom.length && rom[state.pos] >= 0xc0 && rom[state.pos] <= 0xff) {
+      const next = readByte(state);
+      value = value * 64 + (next & 0x3f);
+    }
+    state.delay = value;
+  };
+
+  // Тиковый планировщик: драйвер обрабатывает треки по очереди (track 0, track 1, ...)
+  // на каждом музыкальном тике, поэтому общая таблица sharedTable (0x70/0x71)
+  // должна видеть записи в хронологическом порядке, а не целиком по одному треку.
+  while (true) {
+    let currentTick = Infinity;
+    for (const state of states) {
+      if (state.done) continue;
+      if (state.time < durationTicks && state.time < currentTick) currentTick = state.time;
+    }
+    if (!Number.isFinite(currentTick)) break;
+
+    for (const state of states) {
+      if (state.done || state.time !== currentTick) continue;
+      while (!state.done && state.time === currentTick && state.time < durationTicks) {
+        processToken(state);
+      }
+    }
+  }
+
+  const internalTracks: ParsedTrackInternal[] = states.map((state) => ({
+    index: state.index,
+    startAddress: state.startAddress,
+    rawNotes: state.rawNotes,
+    programChanges: state.programChanges,
+    tempoEvents: state.tempoEvents,
+    globalVolumeEvents: state.globalVolumeEvents,
+    stoppedAtTick: state.stoppedAtTick,
+    usesFrameClock: state.usesFrameClock,
+  }));
 
   // Общий глобальный тайминг (команда 0x68) — последняя запись на том же тике
   // в порядке обработки треков драйвером (track 0, track 1, ...).
@@ -491,6 +531,40 @@ export function parseGemsSong(rom: Buffer, options: ParseGemsSongOptions): GemsS
   };
 }
 
+/**
+ * Проверяет содержательность распарсенной песни (защита от «мусорного» банка,
+ * который технически парсится без исключений, но не является осмысленной песней).
+ */
+export function assertMeaningfulGemsSong(song: GemsSong): void {
+  if (song.noteCount === 0) {
+    throw new Error("song contains no notes");
+  }
+  for (const track of song.tracks) {
+    for (const note of track.notes) {
+      if (!Number.isFinite(note.startTick) || !Number.isFinite(note.endTick) || note.endTick <= note.startTick) {
+        throw new Error(`track ${track.index} has a note with invalid duration at tick ${note.startTick}`);
+      }
+      if (note.pitch < 0 || note.pitch > 127) {
+        throw new Error(`track ${track.index} has out-of-range pitch ${note.pitch} at tick ${note.startTick}`);
+      }
+      if (note.velocity < 1 || note.velocity > 127) {
+        throw new Error(`track ${track.index} has out-of-range velocity ${note.velocity} at tick ${note.startTick}`);
+      }
+    }
+  }
+
+  // Осмысленный трек либо завершается командой 0x60 (stoppedAtTick), либо
+  // реально играет до конца запрошенного окна extraction.
+  const hasCleanStop = song.tracks.some((track) => track.stoppedAtTick !== undefined);
+  const reachesEnd = song.tracks.some((track) => {
+    const last = track.notes[track.notes.length - 1];
+    return last !== undefined && last.endTick >= song.durationTicks;
+  });
+  if (!hasCleanStop && !reachesEnd) {
+    throw new Error("song has no track that stops cleanly or reaches the extraction end");
+  }
+}
+
 function encodeVlq(value: number): number[] {
   if (!Number.isInteger(value) || value < 0) {
     throw new Error(`VLQ value must be a non-negative integer (got ${value})`);
@@ -570,8 +644,22 @@ export function buildMidiFromGemsSong(song: GemsSong, options: BuildGemsMidiOpti
 
   const chunks: Buffer[] = [encodeTrackChunk(conductorEvents, endTick)];
 
+  // Каналы уникальны для любого числа треков до GEMS_MAX_TRACKS (16).
+  // До 15 треков пропускаем канал 10 (индекс 9, percussion); при 16 треках
+  // занимаем все 16 MIDI-каналов, чтобы не смешивать треки 14 и 15.
+  const useAllChannels = song.tracks.length >= GEMS_MAX_TRACKS;
+  const channelByTrackIndex = new Map<number, number>();
   for (const track of song.tracks) {
-    const channel = track.index < 9 ? track.index : track.index + 1 <= 15 ? track.index + 1 : track.index % 16;
+    const channel = useAllChannels
+      ? track.index % 16
+      : track.index < 9
+        ? track.index
+        : (track.index + 1) % 16;
+    channelByTrackIndex.set(track.index, channel);
+  }
+
+  for (const track of song.tracks) {
+    const channel = channelByTrackIndex.get(track.index)!;
     const events: RawMidiEvent[] = [];
     push(events, 0, 0, metaTextEvent(0x03, `Track ${track.index}`));
 

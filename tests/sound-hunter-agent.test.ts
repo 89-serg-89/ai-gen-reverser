@@ -151,6 +151,70 @@ describe("SoundHunterAgent: детерминированный пайплайн"
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-rom-domestic", "sounds"))).toBe(false);
   });
 
+  it("валидирует sounds.music из конфига схемой до конвертации и не создаёт файлов", async () => {
+    prepareMusicRom();
+    writeGameConfig({
+      id: "test-game",
+      name: "Test Game",
+      romFile: "test.gen",
+      soundDriver: "GEMS",
+      knownCompression: [],
+      sounds: {
+        music: {
+          mainTheme: { bankAddress: "zzz", songId: 0 },
+        },
+      },
+    });
+    await expect(new SoundHunterAgent().huntSounds(ws.romPath)).rejects.toThrow(
+      /Invalid sounds\.music.*Invalid MusicTracksConfig/i,
+    );
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds"))).toBe(false);
+    expect(sharedContext.getExtractedAssets()).toHaveLength(0);
+  });
+
+  it("отклоняет коллизию snake_case-ключей без частичной записи", async () => {
+    prepareSoundFixture();
+    const configPath = path.join(ws.root, "games-configs", "test-game.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    config.sounds.music.main_theme = { bankAddress: "0x8100", songId: 0, durationTicks: 100 };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    await expect(new SoundHunterAgent().huntSounds(ws.romPath)).rejects.toThrow(/same MIDI file 'main_theme\.mid'/);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds"))).toBe(false);
+    expect(sharedContext.getExtractedAssets()).toHaveLength(0);
+  });
+
+  it("не оставляет частичных файлов и ассетов при ошибке на втором треке", async () => {
+    prepareMusicRom();
+    writeGameConfig({
+      id: "test-game",
+      name: "Test Game",
+      romFile: "test.gen",
+      soundDriver: "GEMS",
+      knownCompression: [],
+      sounds: {
+        music: {
+          mainTheme: { bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+          brokenTheme: { bankAddress: "0x9000", songId: 0, durationTicks: 100 },
+        },
+      },
+    });
+    await expect(new SoundHunterAgent().huntSounds(ws.romPath)).rejects.toThrow(
+      /Failed to convert sound track 'brokenTheme'/,
+    );
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds"))).toBe(false);
+    expect(sharedContext.getExtractedAssets()).toHaveLength(0);
+  });
+
+  it("защищается от прототипных ключей trackKey", async () => {
+    prepareSoundFixture();
+    for (const key of ["toString", "constructor", "__proto__"]) {
+      await expect(new SoundHunterAgent().huntSounds(ws.romPath, { trackKey: key })).rejects.toThrow(
+        /sounds\.music/,
+      );
+    }
+  });
+
   it("игнорирует несоответствующий ROM gameConfig в sharedContext", async () => {
     prepareSoundFixture();
     const otherRom = path.join(ws.root, "roms", "other.gen");
@@ -232,6 +296,60 @@ describe("SoundHunterAgent: LLM-ветка", () => {
     expect(call).toBe(2);
     expect(prompts[1]).toMatch(/failed validation/i);
     expect(prompts[0]).toMatch(/Requested track key: mainTheme/);
+  });
+
+  it("повторяет попытку, если LLM вернул валидно парсящийся, но бессодержательный банк", async () => {
+    prepareMusicRom();
+    const rom = fs.readFileSync(ws.romPath);
+    // Банк парсится без исключений: 1 трек, wait 3 тика, stop, но 0 нот.
+    buildSongBank(rom, 0x8200, [[Buffer.from([0xc3, 0x63, 0x60])]]);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const prompts: string[] = [];
+    const responses = [
+      JSON.stringify({
+        tracks: { mainTheme: { bankAddress: "0x8200", songId: 0, durationTicks: 100 } },
+      }),
+      JSON.stringify({
+        tracks: { mainTheme: { bankAddress: "0x8000", songId: 0, durationTicks: 100 } },
+      }),
+    ];
+    let call = 0;
+    const llm: LLMProvider = {
+      async chat(messages: Message[]): Promise<LLMResponse> {
+        prompts.push(messages[messages.length - 1].content);
+        return { content: responses[Math.min(call++, responses.length - 1)], finishReason: "stop" };
+      },
+    };
+
+    const result = await new SoundHunterAgent({ llm }).huntSounds(ws.romPath);
+    expect(result.source).toBe("llm");
+    expect(result.tracks[0].bankAddress).toBe("0x008000");
+    expect(result.tracks[0].noteCount).toBe(3);
+    expect(call).toBe(2);
+    expect(prompts[1]).toMatch(/failed validation.*no notes/i);
+  });
+
+  it("фильтрует лишние ключи LLM-ответа, когда запрошен trackKey", async () => {
+    prepareMusicRom();
+    const llm: LLMProvider = {
+      async chat(): Promise<LLMResponse> {
+        return {
+          content: JSON.stringify({
+            tracks: {
+              mainTheme: { bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+              extraTheme: { bankAddress: "0x8100", songId: 0, durationTicks: 100 },
+            },
+          }),
+          finishReason: "stop",
+        };
+      },
+    };
+    const result = await new SoundHunterAgent({ llm }).huntSounds(ws.romPath, { trackKey: "mainTheme" });
+    expect(result.tracks.map((t) => t.key)).toEqual(["mainTheme"]);
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-rom-domestic", "sounds", "extra_theme.mid"))).toBe(
+      false,
+    );
   });
 
   it("после двух невалидных ответов бросает понятную ошибку", async () => {

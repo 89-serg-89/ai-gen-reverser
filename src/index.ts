@@ -11,6 +11,7 @@ import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
+import { toSnakeCase } from "./core/text.js";
 
 config();
 
@@ -70,14 +71,6 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
 function formatWorkspacePath(absOrRelative: string): string {
   const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
   return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
-}
-
-function toSnakeCase(value: string): string {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/[^a-zA-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toLowerCase();
 }
 
 async function main(): Promise<void> {
@@ -183,6 +176,8 @@ async function main(): Promise<void> {
       const data = result.data as {
         driver: string;
         confidence: string;
+        hint?: string | null;
+        hintConflict?: boolean;
         romAddress?: string | null;
         size?: number | null;
         entryOffset?: number | null;
@@ -196,7 +191,8 @@ async function main(): Promise<void> {
         );
         process.exit(1);
       }
-      console.log(`Sound driver: ${data.driver} (${data.confidence} confidence)`);
+      const conflictNote = data.hintConflict ? `, config hint '${data.hint}' conflicts with ROM` : "";
+      console.log(`Sound driver: ${data.driver} (${data.confidence} confidence${conflictNote})`);
       if (data.romAddress) {
         const entry =
           typeof data.entryOffset === "number"

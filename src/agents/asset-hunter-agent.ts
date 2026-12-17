@@ -6,6 +6,7 @@ import { sharedContext } from "../core/shared-context.js";
 import { LLMProvider } from "../core/llm-provider.js";
 import { BaseAgent } from "../core/agent.js";
 import { parseAddress } from "../core/gfx.js";
+import { extractJsonObject } from "../core/llm-json.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { SoundHunterAgent, SoundExtractionResult, SoundHuntOptions } from "./sound-hunter-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
@@ -108,19 +109,7 @@ export function validateSceneConfig(value: unknown): TitleScreenConfig {
   return result.data as TitleScreenConfig;
 }
 
-export function extractJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("LLM response does not contain a JSON object");
-  try {
-    return JSON.parse(candidate.slice(start, end + 1));
-  } catch (error) {
-    throw new Error(`LLM returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+export { extractJsonObject } from "../core/llm-json.js";
 
 const VDP_ADDRESS_PATTERN = /0xc0000[0-9a-f]/gi;
 const ROM_ABS_ADDRESS_PATTERN = /\b0x0{0,2}([0-9a-f]{5,6})\b/gi;

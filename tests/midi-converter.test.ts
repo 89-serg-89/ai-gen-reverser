@@ -5,8 +5,10 @@ import * as path from "path";
 import {
   MIDI_PPQ,
   MIDI_TICKS_PER_DRIVER_TICK,
+  assertMeaningfulGemsSong,
   buildMidiFromGemsSong,
   convertGemsSongToMidi,
+  driverTickSeconds,
   parseGemsSong,
   tempoIncrementFromValue,
 } from "../src/core/midi.js";
@@ -262,6 +264,181 @@ describe("core/midi: Dune GEMS sequence parser", () => {
     expect(song.tracks[0].usesFrameClock).toBe(true);
     expect(() => buildMidiFromGemsSong(song)).toThrow(/60Hz/);
   });
+
+  it("обрабатывает общую таблицу 0x70/0x71 в хронологическом порядке тиков между треками", () => {
+    // Трек 0 пишет table[1]=1 на тике 100 (до этого там 0).
+    const writer = Buffer.from([
+      0xc1, 0xe4, // delay 100
+      0x3c, // note at 0 -> time 100
+      0x70, 0x01, 0x01, // table[1] = 1 at tick 100 -> time 200
+      0x60, // stop at 200
+    ]);
+    // Трек 1: проверка table[1]==1 на тике 10 (ещё 0 -> играет ноту 0x3c),
+    // затем на тике 200 (уже 1 -> прыжок пропускает 0x3c и играет 0x40).
+    const reader = Buffer.from([
+      0xca, 0x63, // delay 10, wait -> time 10
+      0x71, 0x01, 0x01, 0x01, 0x07, // if table[1]==1 jump to equal branch (+7)
+      // non-equal branch (ticks 10..200):
+      0x3c, // note 0x3c at tick 10 -> time 20
+      0xc2, 0xf4, // delay 180
+      0x63, // wait -> time 200
+      0x6f, 0x03, 0x00, // jump to common (+3)
+      // equal branch (ticks 10..200):
+      0xc2, 0xfe, // delay 190
+      0x63, // wait -> time 200
+      // common at tick 200:
+      0x71, 0x01, 0x01, 0x01, 0x01, // if table[1]==1 skip next note byte
+      0x3c,
+      0x40,
+      0x60,
+    ]);
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[writer, reader]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 400 });
+    const track = song.tracks[1];
+    expect(track.notes.map((n) => [n.startTick, n.pitch])).toEqual([
+      [10, 0x3c + 12],
+      [200, 0x40 + 12],
+    ]);
+  });
+
+  it("0x71 поддерживает операции 2..6 и не прыгает при ложном условии", () => {
+    const cases: Array<[number, number, boolean]> = [
+      [1, 5, true],
+      [1, 4, false],
+      [2, 6, true],
+      [2, 4, false],
+      [3, 6, true],
+      [3, 5, false],
+      [4, 5, true],
+      [4, 6, false],
+      [5, 4, true],
+      [5, 5, false],
+      [6, 4, true],
+      [6, 5, false],
+      [7, 5, false],
+    ];
+    for (const [op, value, take] of cases) {
+      const track = Buffer.from([
+        0xca, // delay 10
+        0x70, 0x01, 0x05, // table[1] = 5 at tick 10
+        0x71, 0x01, op, value, 0x01, // condition at tick 10, jump +1
+        0x3c, // false branch note
+        0x40, // true branch note
+        0x60,
+      ]);
+      const rom = buildFixtureRom();
+      buildSongBank(rom, 0x8000, [[track]]);
+      const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 100 });
+      expect(song.tracks[0].notes[0]?.pitch, `op=${op} value=${value}`).toBe((take ? 0x40 : 0x3c) + 12);
+    }
+  });
+
+  it("поддерживает отрицательный относительный переход 0x6f и ловит бесконечный прыжок через maxSteps", () => {
+    const loopTrack = Buffer.from([
+      0x6f, 0x02, 0x00, // jump +2
+      0x3d, 0x3d, // skipped
+      0xca, // delay 10
+      0x3c, // note
+      0x6f, 0xfc, 0xff, // jump back to note (-4)
+    ]);
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[loopTrack]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 30 });
+    expect(song.tracks[0].notes.map((n) => n.startTick)).toEqual([0, 10, 20]);
+
+    const infiniteTrack = Buffer.from([0x6f, 0xfd, 0xff]); // jump to itself (-3)
+    const romInfinite = buildFixtureRom();
+    buildSongBank(romInfinite, 0x8000, [[infiniteTrack]]);
+    expect(() =>
+      parseGemsSong(romInfinite, { bankAddress: 0x8000, songId: 0, durationTicks: 100, maxSteps: 100 }),
+    ).toThrow(/maxSteps=100/);
+  });
+
+  it("на одном тике побеждает последний обработанный трек для темпа и глобальной громкости", () => {
+    const track0 = Buffer.from([0x68, 0x40, 0x72, 0x04, 0x14, 0xca, 0x3c, 0x60]);
+    const track1 = Buffer.from([0x68, 0x50, 0x72, 0x04, 0x28, 0xca, 0x3c, 0x60]);
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[track0, track1]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 100 });
+    expect(song.tempoEvents).toHaveLength(1);
+    expect(song.tempoEvents[0].value).toBe(0x50);
+    expect(song.tracks[0].notes[0].velocity).toBe(0x28);
+    expect(song.tracks[1].notes[0].velocity).toBe(0x28);
+  });
+
+  it("пересчитывает durationSeconds при смене темпа в середине песни", () => {
+    const track = Buffer.from([
+      0x68, 0x50,
+      0xc1, 0xe4, 0x3c, // note -> time 100
+      0x68, 0x28, // tempo change at 100 -> time 200
+      0x60,
+    ]);
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[track]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 200 });
+    expect(song.tempoEvents.map((e) => [e.tick, e.value])).toEqual([
+      [0, 0x50],
+      [100, 0x28],
+    ]);
+    const expected = 100 * driverTickSeconds(0x50) + 100 * driverTickSeconds(0x28);
+    expect(song.durationSeconds).toBeCloseTo(expected, 3);
+    expect(tempoIncrementFromValue(0)).toBe(Math.floor((0x28 * 436) / 256));
+    expect(tempoIncrementFromValue(0xff)).toBe(Math.floor(((0xff + 0x28) * 436) / 256));
+  });
+
+  it("gate=0 откатывается к delay/1, ноты обрезаются по durationTicks, а ноты на durationTicks не попадают", () => {
+    const gateZero = Buffer.from([0xca, 0x3c, 0x60]); // delay 10, gate 0
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[gateZero]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 100 });
+    expect(song.tracks[0].notes[0]).toMatchObject({ startTick: 0, endTick: 10 });
+
+    // Нота начинается на 0 и длиной 10 тиков, extraction заканчивается на 3.
+    const longNote = Buffer.from([0x8a, 0xc5, 0x3c, 0x60]);
+    const romLong = buildFixtureRom();
+    buildSongBank(romLong, 0x8000, [[longNote]]);
+    const { midi } = convertGemsSongToMidi(romLong, { bankAddress: 0x8000, songId: 0, durationTicks: 3 });
+    const parsed = parseMidiFile(midi);
+    const notesTrack = parsed.tracks[1];
+    const noteOff = notesTrack.find((e) => e.type === "noteOff");
+    expect(noteOff?.tick).toBe(3 * MIDI_TICKS_PER_DRIVER_TICK);
+
+    // Нет delay-токена после note? используем wait до тика 5 и ноту ровно на durationTicks.
+    const atEnd = Buffer.from([0xc5, 0x63, 0x3c, 0x60]); // delay 5, wait -> time 5
+    const romEnd = buildFixtureRom();
+    buildSongBank(romEnd, 0x8000, [[atEnd]]);
+    const endSong = parseGemsSong(romEnd, { bankAddress: 0x8000, songId: 0, durationTicks: 5 });
+    expect(endSong.tracks[0].notes).toHaveLength(0);
+  });
+
+  it("сообщает о выходе указателя трека за пределы ROM (включая обрыв VLQ в конце файла)", () => {
+    const rom = buildFixtureRom();
+    const base = 0x8000;
+    // header offset 2 (0x8002): trackCount=1, track offset 0x7FFE -> 0xFFFE.
+    rom.writeUInt16LE(2, base);
+    rom.writeUInt8(1, base + 2);
+    rom.writeUInt16LE(0x7ffe, base + 3);
+    rom[0xfffe] = 0xc1; // начало VLQ задержки, продолжение уже за пределами ROM
+    expect(() => parseGemsSong(rom, { bankAddress: base, songId: 0, durationTicks: 100 })).toThrow(
+      /pointer out of bounds/,
+    );
+  });
+
+  it("assertMeaningfulGemsSong отклоняет песню без нот и без чистого завершения", () => {
+    const empty = Buffer.from([0xc3, 0x63, 0x60]);
+    const rom = buildFixtureRom();
+    buildSongBank(rom, 0x8000, [[empty]]);
+    const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 100 });
+    expect(() => assertMeaningfulGemsSong(song)).toThrow(/no notes/);
+
+    const shortTrack = Buffer.from([0xc5, 0x3c, 0xca, 0x63]); // note 0..5, time уходит на 15
+    const romShort = buildFixtureRom();
+    buildSongBank(romShort, 0x8000, [[shortTrack]]);
+    const shortSong = parseGemsSong(romShort, { bankAddress: 0x8000, songId: 0, durationTicks: 15 });
+    expect(shortSong.tracks[0].stoppedAtTick).toBeUndefined();
+    expect(() => assertMeaningfulGemsSong(shortSong)).toThrow(/stops cleanly|reaches/);
+  });
 });
 
 describe("core/midi: SMF writer", () => {
@@ -304,6 +481,37 @@ describe("core/midi: SMF writer", () => {
     ]);
     expect(song.noteCount).toBe(5);
   });
+
+  it("даёт уникальные MIDI-каналы для 16 треков и пропускает канал 9 при <=15 треках", () => {
+    const buildTracks = (count: number): Buffer[] =>
+      Array.from({ length: count }, (_, i) => Buffer.from([0x83, 0xc3, 0x30 + i, 0x60]));
+
+    const rom16 = buildFixtureRom();
+    buildSongBank(rom16, 0x8000, [buildTracks(16)]);
+    const { midi: midi16, song: song16 } = convertGemsSongToMidi(rom16, {
+      bankAddress: 0x8000,
+      songId: 0,
+      durationTicks: 50,
+    });
+    expect(song16.trackCount).toBe(16);
+    const parsed16 = parseMidiFile(midi16);
+    const channels16 = parsed16.tracks.slice(1).map((track) => track.find((e) => e.type === "noteOn")?.channel);
+    expect(channels16).toHaveLength(16);
+    expect(new Set(channels16).size).toBe(16);
+    expect(channels16).toEqual([...Array(16).keys()]);
+
+    const rom10 = buildFixtureRom();
+    buildSongBank(rom10, 0x8000, [buildTracks(10)]);
+    const { midi: midi10 } = convertGemsSongToMidi(rom10, {
+      bankAddress: 0x8000,
+      songId: 0,
+      durationTicks: 50,
+    });
+    const parsed10 = parseMidiFile(midi10);
+    const channels10 = parsed10.tracks.slice(1).map((track) => track.find((e) => e.type === "noteOn")?.channel);
+    expect(channels10).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 10]);
+    expect(channels10).not.toContain(9);
+  });
 });
 
 describe("MidiConverterTool", () => {
@@ -342,6 +550,29 @@ describe("MidiConverterTool", () => {
     });
     expect(outside.success).toBe(false);
     expect(outside.error).toMatch(/extracted/);
+
+    const otherOut = fs.mkdtempSync(path.join(os.tmpdir(), "agr-midi-symlink-"));
+    const extracted = path.join(ws.root, "extracted");
+    fs.mkdirSync(extracted, { recursive: true });
+    const link = path.join(extracted, "link");
+    try {
+      fs.symlinkSync(otherOut, link, process.platform === "win32" ? "junction" : "dir");
+      const escaped = await tool.execute({
+        romPath: ws.romPath,
+        bankAddress: "0x8000",
+        songId: 0,
+        outputPath: "extracted/link/evil.mid",
+      });
+      expect(escaped.success).toBe(false);
+      expect(escaped.error).toMatch(/symlink/);
+    } finally {
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        // ignore
+      }
+      fs.rmSync(otherOut, { recursive: true, force: true });
+    }
 
     const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), "agr-midi-outside-"));
     const outsideRom = path.join(otherDir, "outside.gen");

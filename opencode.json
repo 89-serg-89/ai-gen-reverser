@@ -14,6 +14,25 @@
           "limit": { "context": 1000000 }
         }
       }
+    },
+    "opencode-go": {
+      "name": "OpenCode Go",
+      "env": ["OPENCODE_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://opencode.ai/inference/go/openai/v1"
+      },
+      "models": {
+        "deepseek-v4.1-flash-1214": {
+          "modelID": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (OpenCode Go)",
+          "capabilities": { "tools": true },
+          "limit": {
+            "context": 1000000,
+            "output": 384000
+          }
+        }
+      }
     }
   },
   "permissions": [

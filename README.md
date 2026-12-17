@@ -87,7 +87,7 @@
 ### 🎵 Извлечение звуков (Этапы 4.1–4.3)
 
 - Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано, 4.1)
-- Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), подсказка из `sounds.z80Driver`/`soundDriver` конфига игры
+- Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), 68k-паттерны `LEA abs.L/(d16,PC)/(xxx).W` и `MOVEA.L/W #imm`; подсказка из `sounds.z80Driver`/`soundDriver` конфига игры участвует в ранжировании кандидатов, а при конфликте со структурой ROM отдаётся структурное семейство с `confidence: "low"` и `hintConflict: true`
 - Парсинг музыкальных банков Dune GEMS-формата: таблица песен → заголовок треков → поток событий (ноты/инструменты/темп/циклы/gate+delay VLQ, относительные и условные переходы) — реализовано, 4.2 (`src/core/midi.ts`)
 - Конвертация в стандартный MIDI (SMF format 1, PPQ 480, темповая карта, program change, velocity, note on/off): `MidiConverterTool`, `extract-midi` → `workspace/extracted/<game>/sounds/<track>.mid`; для Dune — `main_theme.mid` (реализовано, 4.2)
 - `SoundHunterAgent` (`AssetHunterAgent.huntSounds`): детерминированное извлечение всех треков `sounds.music` (или одного по ключу) и LLM-поиск банка/трека при отсутствии конфига — реализовано, 4.3
@@ -152,7 +152,7 @@
 - **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
 - **Графика (Этап 3):** `pngjs` (рендер PNG)
-- **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`); `midi-writer-js` остаётся в зависимостях для дальнейших MIDI-экспериментов
+- **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
@@ -295,7 +295,7 @@ node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Ar
 node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme
 ```
 
-`SoundHunterAgent` (и `AssetHunterAgent.huntSounds`) при наличии `sounds.music` в `workspace/games-configs/<game>.json` конвертирует все треки (или указанный `trackKey`) через `MidiConverterTool` в `extracted/<game>/sounds/<snake_case>.mid` и регистрирует ассеты `type: "sound"` в общем контексте. Если `sounds.music` не задан, а LLM настроен, агент запускает `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` (инструменты r2/байты/детектор драйвера/конвертер MIDI), валидирует JSON-ответ zod-схемой и реальным парсингом песни (до 2 попыток с feedback) и извлекает найденные треки. Без конфига и LLM — понятная ошибка с подсказкой добавить `sounds.music` или `OPENAI_API_KEY`.
+`SoundHunterAgent` (и `AssetHunterAgent.huntSounds`) при наличии `sounds.music` в `workspace/games-configs/<game>.json` валидирует его zod-схемой, конвертирует все треки (или указанный `trackKey`) в `extracted/<game>/sounds/<snake_case>.mid` и регистрирует ассеты `type: "sound"` в общем контексте; при ошибке на любом треке частичные файлы не остаются. Если `sounds.music` не задан, а LLM настроен, агент запускает `BaseAgent` с `SOUND_HUNTER_SYSTEM_PROMPT` (инструменты r2/байты/детектор драйвера/конвертер MIDI), валидирует JSON-ответ zod-схемой, реальным парсингом и проверкой содержательности песни (до 2 попыток с feedback) и извлекает найденные треки. Без конфига и LLM — понятная ошибка с подсказкой добавить `sounds.music` или `OPENAI_API_KEY`.
 
 #### Planned (Этап 5): `analyze-function`
 

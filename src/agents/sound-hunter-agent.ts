@@ -7,7 +7,13 @@ import { sharedContext } from "../core/shared-context.js";
 import { LLMProvider } from "../core/llm-provider.js";
 import { BaseAgent } from "../core/agent.js";
 import { parseAddress } from "../core/gfx.js";
-import { DEFAULT_MIDI_DURATION_TICKS, convertGemsSongToMidi } from "../core/midi.js";
+import {
+  DEFAULT_MIDI_DURATION_TICKS,
+  assertMeaningfulGemsSong,
+  convertGemsSongToMidi,
+} from "../core/midi.js";
+import { extractJsonObject } from "../core/llm-json.js";
+import { toSnakeCase } from "../core/text.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
@@ -17,8 +23,11 @@ import { WorkspaceTool } from "../tools/workspace-tool.js";
 import {
   getWorkspaceRoot,
   resolveExistingInsideWorkspace,
+  resolveExtractedOutputPath,
   resolveInsideWorkspace,
 } from "../tools/path-guard.js";
+
+export { extractJsonObject, toSnakeCase };
 
 export interface SoundHuntOptions {
   /** Извлечь только один трек из sounds.music (по ключу). */
@@ -100,25 +109,11 @@ export function validateMusicTracksConfig(value: unknown): Record<string, MusicT
 }
 
 export function extractMusicJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("LLM response does not contain a JSON object");
-  try {
-    return JSON.parse(candidate.slice(start, end + 1));
-  } catch (error) {
-    throw new Error(`LLM returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  return extractJsonObject(text);
 }
 
-export function toSnakeCase(value: string): string {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/[^a-zA-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toLowerCase();
+function hexAddress(value: number, width = 6): string {
+  return `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
 }
 
 export const SOUND_HUNTER_SYSTEM_PROMPT = `Ты — SoundHunterAgent в системе AI Genesis Reverser.
@@ -218,12 +213,20 @@ export class SoundHunterAgent {
     let source: "config" | "llm";
 
     if (configuredTracks && Object.keys(configuredTracks).length > 0) {
-      if (trackKey && !(trackKey in configuredTracks)) {
+      let validatedTracks: Record<string, MusicTrackConfig>;
+      try {
+        validatedTracks = validateMusicTracksConfig({ tracks: configuredTracks });
+      } catch (error) {
+        throw new Error(
+          `Invalid sounds.music for game '${game}': ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (trackKey && !Object.hasOwn(validatedTracks, trackKey)) {
         throw new Error(
           `Sound track '${trackKey}' is not defined. Add sounds.music.${trackKey} { bankAddress, songId, durationTicks? } to workspace/games-configs/<game>.json (game '${game}').`,
         );
       }
-      entries = trackKey ? { [trackKey]: configuredTracks[trackKey] } : { ...configuredTracks };
+      entries = trackKey ? { [trackKey]: validatedTracks[trackKey] } : validatedTracks;
       source = "config";
     } else {
       if (!this.llm) {
@@ -253,9 +256,23 @@ export class SoundHunterAgent {
     entries: Record<string, MusicTrackConfig>,
   ): Promise<ExtractedMusicTrack[]> {
     const workspaceRoot = getWorkspaceRoot();
-    const results: ExtractedMusicTrack[] = [];
-    const usedFiles = new Map<string, string>();
+    const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+    const rom = fs.readFileSync(absRom);
 
+    interface PreparedTrack {
+      key: string;
+      track: MusicTrackConfig;
+      outputPath: string;
+      absOut: string;
+      midiPath: string;
+      durationTicks: number;
+      bankAddress: number;
+    }
+
+    const usedFiles = new Map<string, string>();
+    const prepared: PreparedTrack[] = [];
+
+    // Сначала проверяем все ключи, коллизии и outputPath, ничего не записывая.
     for (const [key, track] of Object.entries(entries)) {
       const fileKey = toSnakeCase(key) || "track";
       const previousKey = usedFiles.get(fileKey);
@@ -265,58 +282,106 @@ export class SoundHunterAgent {
       usedFiles.set(fileKey, key);
 
       const outputPath = `extracted/${game}/sounds/${fileKey}.mid`;
-      const durationTicks = track.durationTicks ?? DEFAULT_MIDI_DURATION_TICKS;
-      const toolResult = await this.midiTool.execute({
-        romPath,
-        bankAddress: track.bankAddress,
-        songId: track.songId,
-        durationTicks,
-        title: track.title,
-        outputPath,
-      });
-      if (!toolResult.success) {
-        throw new Error(`Failed to convert sound track '${key}': ${toolResult.error ?? "unknown error"}`);
+      let absOut: string;
+      try {
+        absOut = await resolveExtractedOutputPath(outputPath);
+      } catch (error) {
+        throw new Error(
+          `Invalid output path for sound track '${key}': ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
-      const data = toolResult.data as {
-        savedPath?: string | null;
-        midiSize: number;
-        bankAddress: string;
-        songId: number;
-        trackCount: number;
-        noteCount: number;
-        tempoEventCount: number;
-        durationTicks: number;
-        durationSeconds: number;
-      };
-      const savedAbs = data.savedPath ?? path.join(workspaceRoot, outputPath);
-      const midiPath = path.relative(workspaceRoot, savedAbs).split(path.sep).join("/");
-
-      results.push({
+      let bankAddress: number;
+      try {
+        bankAddress = parseAddress(track.bankAddress, `tracks.${key}.bankAddress`);
+      } catch (error) {
+        throw new Error(
+          `Invalid bankAddress for sound track '${key}': ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      prepared.push({
         key,
-        title: track.title,
-        bankAddress: data.bankAddress,
-        songId: data.songId,
-        durationTicks: data.durationTicks,
-        midiPath,
-        midiSize: data.midiSize,
-        trackCount: data.trackCount,
-        noteCount: data.noteCount,
-        tempoEventCount: data.tempoEventCount,
-        durationSeconds: data.durationSeconds,
+        track,
+        outputPath,
+        absOut,
+        midiPath: path.relative(workspaceRoot, absOut).split(path.sep).join("/"),
+        durationTicks: track.durationTicks ?? DEFAULT_MIDI_DURATION_TICKS,
+        bankAddress,
       });
+    }
 
+    interface ConvertedTrack extends PreparedTrack {
+      midi: Buffer;
+      song: ReturnType<typeof convertGemsSongToMidi>["song"];
+    }
+
+    // Конвертируем все треки в память до записи файлов: при ошибке на N-м треке
+    // на диске и в sharedContext не остаётся частичных результатов.
+    const converted: ConvertedTrack[] = [];
+    for (const item of prepared) {
+      try {
+        const { midi, song } = convertGemsSongToMidi(rom, {
+          bankAddress: item.bankAddress,
+          songId: item.track.songId,
+          durationTicks: item.durationTicks,
+          title: item.track.title,
+        });
+        converted.push({ ...item, midi, song });
+      } catch (error) {
+        throw new Error(
+          `Failed to convert sound track '${item.key}': ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    const writtenFiles: string[] = [];
+    try {
+      for (const item of converted) {
+        fs.mkdirSync(path.dirname(item.absOut), { recursive: true });
+        fs.writeFileSync(item.absOut, item.midi);
+        writtenFiles.push(item.absOut);
+        messageBus.log(this.name, "info", `MIDI saved: ${item.absOut}`);
+      }
+    } catch (error) {
+      for (const file of writtenFiles) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // best-effort rollback
+        }
+      }
+      throw new Error(
+        `Failed to write MIDI files: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const results: ExtractedMusicTrack[] = [];
+    for (const item of converted) {
+      const bankAddressHex = hexAddress(item.bankAddress);
+      results.push({
+        key: item.key,
+        title: item.track.title,
+        bankAddress: bankAddressHex,
+        songId: item.song.songId,
+        durationTicks: item.song.durationTicks,
+        midiPath: item.midiPath,
+        midiSize: item.midi.length,
+        trackCount: item.song.trackCount,
+        noteCount: item.song.noteCount,
+        tempoEventCount: item.song.tempoEvents.length,
+        durationSeconds: item.song.durationSeconds,
+      });
       sharedContext.addExtractedAsset({
         type: "sound",
         format: "midi",
-        path: midiPath,
+        path: item.midiPath,
         metadata: {
           kind: "music",
-          key,
-          bankAddress: data.bankAddress,
-          songId: data.songId,
-          trackCount: data.trackCount,
-          noteCount: data.noteCount,
-          durationSeconds: data.durationSeconds,
+          key: item.key,
+          bankAddress: bankAddressHex,
+          songId: item.song.songId,
+          trackCount: item.song.trackCount,
+          noteCount: item.song.noteCount,
+          durationSeconds: item.song.durationSeconds,
         },
       });
     }
@@ -369,22 +434,23 @@ export class SoundHunterAgent {
       const agent = new BaseAgent("SoundHunterLLM", SOUND_HUNTER_SYSTEM_PROMPT, this.tools, this.llm, 16);
       const response = await agent.run(prompt);
       try {
-        const json = extractMusicJsonObject(response);
+        const json = extractJsonObject(response);
         let tracks = validateMusicTracksConfig(json);
         if (trackKey) {
-          if (!(trackKey in tracks)) {
+          if (!Object.hasOwn(tracks, trackKey)) {
             throw new Error(`LLM response does not define requested track '${trackKey}'`);
           }
           tracks = { [trackKey]: tracks[trackKey] };
         }
         for (const [key, track] of Object.entries(tracks)) {
           try {
-            convertGemsSongToMidi(rom, {
+            const { song } = convertGemsSongToMidi(rom, {
               bankAddress: parseAddress(track.bankAddress, `tracks.${key}.bankAddress`),
               songId: track.songId,
               durationTicks: track.durationTicks ?? DEFAULT_MIDI_DURATION_TICKS,
               title: track.title,
             });
+            assertMeaningfulGemsSong(song);
           } catch (error) {
             throw new Error(
               `track '${key}' failed validation: ${error instanceof Error ? error.message : String(error)}`,

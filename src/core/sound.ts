@@ -66,6 +66,10 @@ export interface SoundDriverDetection {
   size?: number;
   entryOffset?: number;
   stackPointer?: number;
+  /** Подсказка из game config, если была передана. */
+  hint?: SoundDriverKind;
+  /** Подсказка конфликтует со структурно определённым семейством ROM. */
+  hintConflict?: boolean;
   evidence: string[];
   candidates: SoundDriverCandidateReport[];
 }
@@ -154,39 +158,79 @@ function containsAsciiCI(image: Buffer, needle: string): boolean {
   return image.toString("latin1").toLowerCase().includes(needle.toLowerCase());
 }
 
+type AddressOperandKind = "lea-abs" | "lea-pc" | "lea-short" | "movea-l" | "movea-w";
+
+interface AddressOperand {
+  q: number;
+  next: number;
+  target: number;
+  kind: AddressOperandKind;
+}
+
+/**
+ * Разбирает 68k-инструкцию в позиции q, если она загружает константный адрес:
+ * LEA abs.L/(d16,PC)/(xxx).W,An; MOVEA.L #imm,An; MOVEA.W #imm,An.
+ */
+function readAddressOperandAt(rom: Buffer, q: number): AddressOperand | undefined {
+  if (q < 0 || q + 4 > rom.length) return undefined;
+  const b0 = rom[q];
+  const b1 = rom[q + 1];
+
+  if (b0 >= 0x41 && b0 <= 0x47) {
+    if (b1 === 0xf9 && q + 6 <= rom.length) {
+      return { q, next: q + 6, target: rom.readUInt32BE(q + 2), kind: "lea-abs" };
+    }
+    if (b1 === 0xfa) {
+      const displacement = rom.readInt16BE(q + 2);
+      return { q, next: q + 4, target: q + 4 + displacement, kind: "lea-pc" };
+    }
+    if (b1 === 0xf8) {
+      const target = rom.readInt16BE(q + 2);
+      return { q, next: q + 4, target, kind: "lea-short" };
+    }
+  }
+
+  if (b1 === 0x7c && (b0 & 0xf1) === 0x20 && q + 6 <= rom.length) {
+    return { q, next: q + 6, target: rom.readUInt32BE(q + 2), kind: "movea-l" };
+  }
+  if (b1 === 0x7c && (b0 & 0xf1) === 0x30) {
+    return { q, next: q + 4, target: rom.readInt16BE(q + 2), kind: "movea-w" };
+  }
+  return undefined;
+}
+
+function findAddressReferences(rom: Buffer, address: number): AddressOperand[] {
+  const refs: AddressOperand[] = [];
+  for (let q = Z80_ENTRY_SCAN_START; q + 4 <= rom.length; q++) {
+    const op = readAddressOperandAt(rom, q);
+    if (!op || op.target !== address) continue;
+    refs.push(op);
+    q = op.next - 1;
+  }
+  return refs;
+}
+
 /**
  * Ищет размер Z80-образа по 68k-копировщику:
- * `LEA src.l,A0/An; ... LEA end.l,Am` (как в Dune: src=0x2952, end=0x41DC)
- * или по `MOVE.W #(size-1),Dn` рядом со ссылкой на источник/0xA00000.
+ * `LEA/MOVEA src,..., ... LEA/MOVEA end,...` (как в Dune: src=0x2952, end=0x41DC)
+ * или по `MOVE.W/MOVEA.W #(size-1),...` рядом с распознанной ссылкой на источник.
  */
 export function inferDriverSizeFromRom(rom: Buffer, address: number): number | undefined {
   if (!Number.isInteger(address) || address < 0 || address >= rom.length) return undefined;
-  const needle = Buffer.alloc(4);
-  needle.writeUInt32BE(address, 0);
+  const refs = findAddressReferences(rom, address);
   let immediateFallback: number | undefined;
 
-  let pos = rom.indexOf(needle, Z80_ENTRY_SCAN_START);
-  while (pos >= 0) {
-    const opcodeAt = pos - 2;
-    const isLea =
-      opcodeAt >= 0 &&
-      rom[opcodeAt] >= 0x40 &&
-      rom[opcodeAt] <= 0x47 &&
-      rom[opcodeAt + 1] === 0xf9;
-
-    if (isLea) {
-      const limit = Math.min(rom.length - 6, pos + 4 + 48);
-      for (let q = pos + 4; q <= limit; q++) {
-        if (rom[q] >= 0x40 && rom[q] <= 0x47 && rom[q + 1] === 0xf9) {
-          const end = rom.readUInt32BE(q + 2);
-          const size = end - address;
-          if (size >= 0x40 && size <= MAX_DRIVER_SIZE) return size;
-        }
-      }
+  for (const ref of refs) {
+    const limit = Math.min(rom.length - 6, ref.next + 48);
+    for (let q = ref.next; q <= limit; q++) {
+      const endRef = readAddressOperandAt(rom, q);
+      if (!endRef) continue;
+      const size = endRef.target - address;
+      if (size >= 0x40 && size <= MAX_DRIVER_SIZE) return size;
     }
 
-    const windowStart = Math.max(0, pos - 48);
-    const windowEnd = Math.min(rom.length - 4, pos + 4 + 48);
+    const windowStart = Math.max(0, ref.q - 48);
+    const windowEnd = Math.min(rom.length - 4, ref.next + 48);
     for (let q = windowStart; q <= windowEnd; q++) {
       if ((rom[q] & 0xf0) === 0x30 && (rom[q + 1] === 0x3c || rom[q + 1] === 0x7c)) {
         const size = rom.readUInt16BE(q + 2) + 1;
@@ -195,8 +239,6 @@ export function inferDriverSizeFromRom(rom: Buffer, address: number): number | u
         }
       }
     }
-
-    pos = rom.indexOf(needle, pos + 1);
   }
 
   return immediateFallback;
@@ -224,8 +266,9 @@ export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number;
     const from = Math.max(0, hit - 64);
     const to = Math.min(rom.length - 6, hit + 64);
     for (let q = from; q <= to; q++) {
-      if (!(rom[q] >= 0x40 && rom[q] <= 0x47 && rom[q + 1] === 0xf9)) continue;
-      const value = rom.readUInt32BE(q + 2);
+      const op = readAddressOperandAt(rom, q);
+      if (!op) continue;
+      const value = op.target;
       if (value < Z80_ENTRY_SCAN_START || value + 0x20 > rom.length) continue;
       const entry = analyzeZ80Entry(rom.subarray(value, Math.min(rom.length, value + 16)));
       if (!entry.entrySignature) continue;
@@ -333,6 +376,9 @@ function analyzeCandidate(
   const hasGemsString = containsAsciiCI(image, "GEMS");
   const hasSmpsString = containsAsciiCI(image, "SMPS");
   const structural = classifyStructural(entry, hardware, hasGemsString, hasSmpsString);
+  if (sizeInferred) {
+    structural.evidence.push(`driver size inferred heuristically as ${size} bytes (verify via sounds.z80Driver config)`);
+  }
 
   return {
     romAddress: address,
@@ -354,10 +400,10 @@ function analyzeCandidate(
 function applyHint(
   candidate: SoundDriverCandidateReport,
   hint?: SoundDriverKind,
-): { driver: DetectedSoundDriverKind; confidence: DriverConfidence; evidence: string[] } {
+): { driver: DetectedSoundDriverKind; confidence: DriverConfidence; evidence: string[]; hintConflict: boolean } {
   const evidence = [...candidate.evidence];
   if (!hint) {
-    return { driver: candidate.family, confidence: candidate.confidence, evidence };
+    return { driver: candidate.family, confidence: candidate.confidence, evidence, hintConflict: false };
   }
 
   if (candidate.family === hint) {
@@ -366,19 +412,22 @@ function applyHint(
       driver: hint,
       confidence: candidate.family === "custom" ? candidate.confidence : "high",
       evidence,
+      hintConflict: false,
     };
   }
 
   if (candidate.family === "unknown" || candidate.family === "custom") {
     evidence.push(`game config hint: ${hint} (no conflicting ROM signature)`);
-    return { driver: hint, confidence: "medium", evidence };
+    return { driver: hint, confidence: "medium", evidence, hintConflict: false };
   }
 
-  evidence.push(`game config hint: ${hint} conflicts with ROM signature (${candidate.family})`);
-  return { driver: hint, confidence: "low", evidence };
+  evidence.push(
+    `game config hint: ${hint} conflicts with ROM signature (${candidate.family}); reporting structural family ${candidate.family}`,
+  );
+  return { driver: candidate.family, confidence: "low", evidence, hintConflict: true };
 }
 
-function candidateScore(candidate: SoundDriverCandidateReport): number {
+function candidateScore(candidate: SoundDriverCandidateReport, hint?: SoundDriverKind): number {
   let score = 0;
   if (candidate.family === "GEMS" || candidate.family === "SMPS") score += 4 + (candidate.confidence === "high" ? 2 : 0);
   else if (candidate.family === "custom") score += 1;
@@ -386,6 +435,10 @@ function candidateScore(candidate: SoundDriverCandidateReport): number {
   if (candidate.discoveredBy.includes("m68k-copy-routine")) score += 2;
   if (candidate.sizeInferred) score += 1;
   if (candidate.hardware.ym2612References > 0) score += 1;
+  if (hint) {
+    if (candidate.family === hint) score += 4;
+    else if (candidate.family !== "unknown" && candidate.family !== "custom") score -= 4;
+  }
   return score;
 }
 
@@ -427,6 +480,8 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
       size: candidate.size,
       entryOffset: candidate.entryOffset,
       stackPointer: candidate.stackPointer,
+      hint,
+      hintConflict: classified.hintConflict,
       evidence: classified.evidence,
       candidates: [candidate],
     };
@@ -438,6 +493,8 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
       driver: "unknown",
       confidence: "low",
       mode: "auto-discovery",
+      hint,
+      hintConflict: false,
       evidence: ["no Z80 driver entry signature or 68k copy reference found in ROM"],
       candidates: [],
     };
@@ -450,7 +507,9 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
     return analyzeCandidate(rom, seed.address, resolvedSize, sizeInferred, [...seed.discoveredBy]);
   });
 
-  const ranked = [...candidates].sort((a, b) => candidateScore(b) - candidateScore(a) || a.romAddress - b.romAddress);
+  const ranked = [...candidates].sort(
+    (a, b) => candidateScore(b, hint) - candidateScore(a, hint) || a.romAddress - b.romAddress,
+  );
   const selected = ranked[0];
   const classified = applyHint(selected, hint);
   if (hint) classified.evidence.push(`selected candidate: ${selected.romAddressHex} (${selected.size} bytes)`);
@@ -464,6 +523,8 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
     size: selected.size,
     entryOffset: selected.entryOffset,
     stackPointer: selected.stackPointer,
+    hint,
+    hintConflict: classified.hintConflict,
     evidence: classified.evidence,
     candidates,
   };

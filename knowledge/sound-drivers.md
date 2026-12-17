@@ -179,8 +179,19 @@ and 68k copy references next to `0xA00000`, scores them, and reports:
     "entryOffset": "0x08C3",
     "stackPointer": "0x1B20"
   },
+  "hint": "GEMS",
+  "hintConflict": false,
   "evidence": ["..."],
-  "candidates": ["..."]
+  "candidates": [
+    {
+      "romAddress": "0x002952",
+      "size": 6282,
+      "sizeInferred": true,
+      "family": "GEMS",
+      "confidence": "medium",
+      "discoveredBy": ["z80-entry-signature", "m68k-copy-routine"]
+    }
+  ]
 }
 ```
 
@@ -190,6 +201,14 @@ Confidence levels:
 - `medium` — structural heuristic (stack layout, YM/PSG access) or config hint
   without conflicting signature
 - `low` — weak/custom match or config/ROM conflict
+
+If `driverHint` conflicts with a structurally recognized ROM family
+(`GEMS`/`SMPS`), the report returns the structural family in `driver` with
+`confidence: "low"`, `hintConflict: true`, and keeps the hint in `hint`; the
+hint never overrides the ROM signature. During auto-discovery the hint also
+participates in candidate ranking (bonus for a matching family, penalty for a
+conflicting one). Driver size inferred from 68k code is marked `sizeInferred`
+and noted in `evidence`; an explicit `sounds.z80Driver.size` has priority.
 
 Stage 4.1 scope: detection and JSON report only. MIDI conversion is covered by
 Stage 4.2 below.
@@ -223,8 +242,10 @@ header at `0x0CF98A` has 6 tracks; offsets are `0x39, 0x23A, 0x357, 0x447,
 ### Track event stream
 
 The driver keeps per-track state: current gate, current event delay, current
-instrument, channel volume, loop stack (up to 4 entries), and the shared
-16-byte/tables state. Parsing rules:
+instrument, channel volume, a loop stack (the parser does not impose a fixed
+depth limit), and the shared 256-byte table state. Tracks are processed tick by
+tick in track index order (`track 0, track 1, ...`), so `0x70` writes and `0x71`
+reads of the shared table are evaluated in chronological tick order. Parsing rules:
 
 | Byte/range | Meaning |
 | --- | --- |
@@ -291,8 +312,9 @@ MIDI conversion (`src/core/midi.ts`, `MidiConverterTool`):
   integer rounding of the driver's 60 Hz accumulator; real-time timing matches
   the driver.)
 - One conductor track (title, 4/4, tempo map, EOT at extraction end) + one
-  MIDI track per song track (channel = track index, skipping channel 9 for
-  tracks after index 8).
+  MIDI track per song track. MIDI channels are unique: for up to 15 tracks,
+  channel index 9 (10th MIDI channel, percussion) is skipped; a 16-track song
+  occupies all 16 MIDI channels so tracks 14 and 15 do not collide.
 - Notes: `NoteOn 0x90|ch pitch velocity`, `NoteOff 0x80|ch pitch 0`;
   pitch = `driverNote + 12`; velocity = clamp(global volume + channel volume,
   1, 127).
@@ -378,9 +400,15 @@ converter into an agent pipeline:
 
    The answer is validated by `musicTracksConfigSchema` (zod) and every track
    is verified by actually parsing/converting the song with
-   `convertGemsSongToMidi`; invalid answers are retried up to 2 times with
-   feedback. If neither `sounds.music` nor an LLM is available, the agent
-   raises an error mentioning `sounds.music` and `OPENAI_API_KEY`.
+   `convertGemsSongToMidi` plus a content check (`noteCount > 0`, valid note
+   durations/pitch/velocity, and a track that stops cleanly or reaches the
+   extraction end); invalid or contentless garbage banks are retried up to 2
+   times with feedback. Configured `sounds.music` is validated by the same zod
+   schema before conversion. If neither `sounds.music` nor an LLM is available,
+   the agent raises an error mentioning `sounds.music` and `OPENAI_API_KEY`.
+   Batch extraction converts all tracks in memory before writing files and
+   registering assets, so a failure on a later track leaves no partial MIDI
+   files behind.
 
 CLI:
 
