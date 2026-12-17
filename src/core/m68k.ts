@@ -117,8 +117,15 @@ const TS_KEYWORDS = new Set([
   "public",
 ]);
 
+const FORBIDDEN_IDENTIFIERS = new Set(["__proto__", "constructor", "prototype"]);
+
 export function isValidTsIdentifier(name: string): boolean {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !TS_KEYWORDS.has(name) && name.length <= 128;
+  return (
+    /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) &&
+    !TS_KEYWORDS.has(name) &&
+    !FORBIDDEN_IDENTIFIERS.has(name) &&
+    name.length <= 128
+  );
 }
 
 export function defaultFunctionName(address: number): string {
@@ -654,6 +661,59 @@ function planWrite(ctx: TranslateContext, op: M68kOperand, size: M68kSize): Oper
   }
 }
 
+interface OperandReadWritePlan {
+  before: string[];
+  readExpr: string;
+  afterRead: string[];
+  writeBefore: string[];
+  writeStatement: string;
+  writeAfter: string[];
+}
+
+/**
+ * План чтения и записи одного alterable-операнда для RMW-инструкций
+ * (ADD/SUB/AND/OR/EOR/NOT/NEG/сдвиги/BIT/TAS).
+ * Для (An)+/-(An) эффективный адрес вычисляется один раз до чтения:
+ * инкремент/декремент регистра выполняется ровно один раз (после записи для (An)+,
+ * до чтения для -(An)), а запись идёт по исходному эффективному адресу.
+ */
+function planReadWrite(ctx: TranslateContext, op: M68kOperand, size: M68kSize): OperandReadWritePlan | null {
+  if (op.kind === "postinc") {
+    const reg = regName("a", op.reg);
+    return {
+      before: [`const _ea = (${reg}) >>> 0;`],
+      readExpr: `${readFunctionName(size)}(_ea)`,
+      afterRead: [`${reg} = (${reg} + ${sizeInBytes(size)}) >>> 0;`],
+      writeBefore: [],
+      writeStatement: `${writeFunctionName(size)}(_ea, _v);`,
+      writeAfter: [],
+    };
+  }
+  if (op.kind === "predec") {
+    const reg = regName("a", op.reg);
+    const bytes = sizeInBytes(size);
+    return {
+      before: [`${reg} = (${reg} - ${bytes}) >>> 0;`, `const _ea = (${reg}) >>> 0;`],
+      readExpr: `${readFunctionName(size)}(_ea)`,
+      afterRead: [],
+      writeBefore: [],
+      writeStatement: `${writeFunctionName(size)}(_ea, _v);`,
+      writeAfter: [],
+    };
+  }
+  const read = planRead(ctx, op, size);
+  const write = planWrite(ctx, op, size);
+  if (!read || !write) return null;
+  return {
+    before: read.before,
+    readExpr: read.expr,
+    afterRead: read.after,
+    writeBefore: write.before,
+    writeStatement: write.statement,
+    writeAfter: write.after,
+  };
+}
+
 function parseBranchTarget(raw: string): number | null {
   const parsed = parseM68kOperand(raw);
   if (parsed.kind === "abs") return parsed.address;
@@ -718,13 +778,12 @@ function emitAddSub(
     return { statements };
   }
 
-  const dstRead = planRead(ctx, dst, size);
-  const dstWrite = planWrite(ctx, dst, size);
-  if (!dstRead || !dstWrite) return null;
+  const dstPlan = planReadWrite(ctx, dst, size);
+  if (!dstPlan) return null;
 
-  statements.push(...dstRead.before);
-  statements.push(`const _d = ${dstRead.expr};`);
-  statements.push(...dstRead.after);
+  statements.push(...dstPlan.before);
+  statements.push(`const _d = ${dstPlan.readExpr};`);
+  statements.push(...dstPlan.afterRead);
   if (kind === "add") {
     statements.push(
       withExtend
@@ -738,9 +797,9 @@ function emitAddSub(
         : `const _v = _setSubFlags(_d, _s, "${size}");`,
     );
   }
-  statements.push(...dstWrite.before);
-  statements.push(dstWrite.statement);
-  statements.push(...dstWrite.after);
+  statements.push(...dstPlan.writeBefore);
+  statements.push(dstPlan.writeStatement);
+  statements.push(...dstPlan.writeAfter);
   return { statements };
 }
 
@@ -762,18 +821,17 @@ function emitImmediateArithmetic(
     const op = kind === "add" ? "+" : "-";
     return { statements: [`${reg} = (${reg} ${op} ${imm}) >>> 0;`] };
   }
-  const dstRead = planRead(ctx, dst, size);
-  const dstWrite = planWrite(ctx, dst, size);
-  if (!dstRead || !dstWrite) return null;
+  const dstPlan = planReadWrite(ctx, dst, size);
+  if (!dstPlan) return null;
   const helper = kind === "add" ? "_setAddFlags" : "_setSubFlags";
   const statements = [
-    ...dstRead.before,
-    `const _d = ${dstRead.expr};`,
-    ...dstRead.after,
+    ...dstPlan.before,
+    `const _d = ${dstPlan.readExpr};`,
+    ...dstPlan.afterRead,
     `const _v = ${helper}(_d, ${srcRead.expr}, "${size}");`,
-    ...dstWrite.before,
-    dstWrite.statement,
-    ...dstWrite.after,
+    ...dstPlan.writeBefore,
+    dstPlan.writeStatement,
+    ...dstPlan.writeAfter,
   ];
   return { statements };
 }
@@ -796,21 +854,20 @@ function emitLogic(ctx: TranslateContext, kind: "and" | "or" | "eor", size: M68k
     return { statements: [`sr = (sr ${jsOp} ${imm}) & 0xffff; _setCCR(sr);`] };
   }
 
-  const dstRead = planRead(ctx, dst, size);
-  const dstWrite = planWrite(ctx, dst, size);
-  if (!dstRead || !dstWrite) return null;
+  const dstPlan = planReadWrite(ctx, dst, size);
+  if (!dstPlan) return null;
   const jsOp = kind === "and" ? "&" : kind === "or" ? "|" : "^";
   const statements = [
     ...srcRead.before,
     `const _s = ${srcRead.expr};`,
     ...srcRead.after,
-    ...dstRead.before,
-    `const _d = ${dstRead.expr};`,
-    ...dstRead.after,
+    ...dstPlan.before,
+    `const _d = ${dstPlan.readExpr};`,
+    ...dstPlan.afterRead,
     `const _v = _setLogicFlags(_d ${jsOp} _s, "${size}");`,
-    ...dstWrite.before,
-    dstWrite.statement,
-    ...dstWrite.after,
+    ...dstPlan.writeBefore,
+    dstPlan.writeStatement,
+    ...dstPlan.writeAfter,
   ];
   return { statements };
 }
@@ -858,18 +915,17 @@ function emitShift(ctx: TranslateContext, kind: string, size: M68kSize): Transla
     else if (countOperand.kind === "dreg") countExpr = `d${countOperand.index}`;
     else return null;
   }
-  const dstRead = planRead(ctx, dst, size);
-  const dstWrite = planWrite(ctx, dst, size);
-  if (!dstRead || !dstWrite) return null;
+  const dstPlan = planReadWrite(ctx, dst, size);
+  if (!dstPlan) return null;
   return {
     statements: [
-      ...dstRead.before,
-      `const _d = ${dstRead.expr};`,
-      ...dstRead.after,
+      ...dstPlan.before,
+      `const _d = ${dstPlan.readExpr};`,
+      ...dstPlan.afterRead,
       `const _v = _shift("${kind}", _d, ${countExpr}, "${size}");`,
-      ...dstWrite.before,
-      dstWrite.statement,
-      ...dstWrite.after,
+      ...dstPlan.writeBefore,
+      dstPlan.writeStatement,
+      ...dstPlan.writeAfter,
     ],
   };
 }
@@ -897,21 +953,20 @@ function emitBitOp(ctx: TranslateContext, kind: "btst" | "bchg" | "bclr" | "bset
     return { statements };
   }
 
-  const dstRead = planRead(ctx, dst, "b");
-  const dstWrite = planWrite(ctx, dst, "b");
-  if (!dstRead || !dstWrite) return null;
-  statements.push(...dstRead.before);
-  statements.push(`const _d = ${dstRead.expr};`);
-  statements.push(...dstRead.after);
+  const dstPlan = planReadWrite(ctx, dst, "b");
+  if (!dstPlan) return null;
+  statements.push(...dstPlan.before);
+  statements.push(`const _d = ${dstPlan.readExpr};`);
+  statements.push(...dstPlan.afterRead);
   statements.push(`const _mask = (1 << (_bit & 7)) & 0xff;`);
   statements.push(`flags.z = (_d & _mask) === 0 ? 1 : 0;`);
   if (kind === "btst") return { statements };
   if (kind === "bchg") statements.push(`const _v = _d ^ _mask;`);
   if (kind === "bclr") statements.push(`const _v = _d & ~_mask & 0xff;`);
   if (kind === "bset") statements.push(`const _v = _d | _mask;`);
-  statements.push(...dstWrite.before);
-  statements.push(dstWrite.statement);
-  statements.push(...dstWrite.after);
+  statements.push(...dstPlan.writeBefore);
+  statements.push(dstPlan.writeStatement);
+  statements.push(...dstPlan.writeAfter);
   return { statements };
 }
 
@@ -1200,36 +1255,34 @@ function translateInstruction(ctx: TranslateContext): TranslatedInstruction {
     case "not": {
       if (inst.operands.length !== 1) return unsupported(ctx);
       const dst = parseM68kOperand(inst.operands[0]);
-      const read = planRead(ctx, dst, linearSize);
-      const write = planWrite(ctx, dst, linearSize);
-      if (!read || !write) return unsupported(ctx);
+      const plan = planReadWrite(ctx, dst, linearSize);
+      if (!plan) return unsupported(ctx);
       return {
         statements: [
-          ...read.before,
-          `const _d = ${read.expr};`,
-          ...read.after,
+          ...plan.before,
+          `const _d = ${plan.readExpr};`,
+          ...plan.afterRead,
           `const _v = _setLogicFlags(~_d, "${linearSize}");`,
-          ...write.before,
-          write.statement,
-          ...write.after,
+          ...plan.writeBefore,
+          plan.writeStatement,
+          ...plan.writeAfter,
         ],
       };
     }
     case "neg": {
       if (inst.operands.length !== 1) return unsupported(ctx);
       const dst = parseM68kOperand(inst.operands[0]);
-      const read = planRead(ctx, dst, linearSize);
-      const write = planWrite(ctx, dst, linearSize);
-      if (!read || !write) return unsupported(ctx);
+      const plan = planReadWrite(ctx, dst, linearSize);
+      if (!plan) return unsupported(ctx);
       return {
         statements: [
-          ...read.before,
-          `const _d = ${read.expr};`,
-          ...read.after,
+          ...plan.before,
+          `const _d = ${plan.readExpr};`,
+          ...plan.afterRead,
           `const _v = _setSubFlags(0, _d, "${linearSize}");`,
-          ...write.before,
-          write.statement,
-          ...write.after,
+          ...plan.writeBefore,
+          plan.writeStatement,
+          ...plan.writeAfter,
         ],
       };
     }
@@ -1390,19 +1443,18 @@ function translateInstruction(ctx: TranslateContext): TranslatedInstruction {
     case "tas": {
       if (inst.operands.length !== 1) return unsupported(ctx);
       const dst = parseM68kOperand(inst.operands[0]);
-      const read = planRead(ctx, dst, "b");
-      const write = planWrite(ctx, dst, "b");
-      if (!read || !write) return unsupported(ctx);
+      const plan = planReadWrite(ctx, dst, "b");
+      if (!plan) return unsupported(ctx);
       return {
         statements: [
-          ...read.before,
-          `const _d = ${read.expr};`,
-          ...read.after,
+          ...plan.before,
+          `const _d = ${plan.readExpr};`,
+          ...plan.afterRead,
           `_setLogicFlags(_d, "b");`,
           `const _v = _d | 0x80;`,
-          ...write.before,
-          write.statement,
-          ...write.after,
+          ...plan.writeBefore,
+          plan.writeStatement,
+          ...plan.writeAfter,
         ],
       };
     }
@@ -1496,6 +1548,7 @@ function generateTypeScript(
   source: string | undefined,
   description?: string,
   comments?: string[],
+  warnings: string[] = [],
 ): string {
   const lines: string[] = [];
   lines.push("// Auto-generated by AI Genesis Reverser (Stage 5.2: LogicAnalyzerAgent / LogicConverterTool).");
@@ -1646,6 +1699,7 @@ function generateTypeScript(
         : inst.address + Math.max(2, Math.ceil(inst.bytes.length / 2));
     const ctx: TranslateContext = { inst, nextAddress, warnings: [] };
     const translated = translateInstruction(ctx);
+    warnings.push(...ctx.warnings);
     lines.push(`      case ${hexAddress(inst.address)}: {`);
     lines.push(`        // ${inst.raw}`);
     for (const statement of translated.statements) {
@@ -1696,8 +1750,9 @@ export function convertM68kToTypeScript(options: ConvertM68kOptions): ConvertedM
     );
   }
 
+  // Предупреждения собираются напрямую из translateInstruction (не парсингом готового TS,
+  // чтобы комментарии description/comments не давали ложных срабатываний).
   const warnings: string[] = [];
-  // Прогоняем перевод заранее, чтобы собрать предупреждения; сама генерация детерминирована.
   const typescript = generateTypeScript(
     name,
     instructions,
@@ -1706,16 +1761,8 @@ export function convertM68kToTypeScript(options: ConvertM68kOptions): ConvertedM
     options.source,
     options.description,
     options.comments,
+    warnings,
   );
-  const warnMatch = /\/\/ TODO\(unsupported\):/g;
-  const matches = typescript.match(warnMatch);
-  if (matches) {
-    for (const line of typescript.split(/\r?\n/)) {
-      if (line.includes("// TODO(unsupported):")) {
-        warnings.push(`Unsupported instruction: ${line.trim().replace("// TODO(unsupported): ", "")}`);
-      }
-    }
-  }
 
   return {
     name,

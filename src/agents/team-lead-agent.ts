@@ -55,18 +55,18 @@ export class TeamLeadAgent {
     const analyzer = new LogicAnalyzerAgent(this.analyzerOptions);
     const plan = await analyzer.plan(romPath, { functionKey: options.functionKey });
     const keys = Object.keys(plan.functions);
-
-    const functions: AnalyzedLogicFunction[] = [];
     for (let index = 0; index < keys.length; index++) {
-      const key = keys[index];
       this.logger.log(
         this.name,
         "info",
-        `Analyzing function '${key}' (${index + 1}/${keys.length}) via LogicAnalyzerAgent`,
+        `Planning function '${keys[index]}' (${index + 1}/${keys.length}) via LogicAnalyzerAgent`,
       );
-      const result = await analyzer.analyze(romPath, { functionKey: key, plan });
-      functions.push(...result.functions);
     }
+
+    // Один вызов analyze() на весь план: LogicAnalyzerAgent сначала конвертирует все функции
+    // в память и только затем атомарно пишет файлы/регистрирует ассеты (без «теневых» .ts при ошибке N-й функции).
+    const analyzed = await analyzer.analyze(romPath, { functionKey: options.functionKey, plan });
+    const functions: AnalyzedLogicFunction[] = analyzed.functions;
 
     const result: TeamLeadResult = { game: plan.game, source: plan.source, functions };
     this.logger.log(

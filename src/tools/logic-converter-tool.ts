@@ -145,13 +145,17 @@ export class LogicConverterTool implements Tool {
       }
 
       const analysis = analyzeM68kDisassembly(disassembly);
+      const analysisComments = [
+        ...logicAnalysisComments(analysis),
+        ...analysis.warnings.map((warning) => `Analysis warning: ${warning}`),
+      ];
       const converted = convertM68kToTypeScript({
         disassembly,
         functionName,
         instructionCount,
         source: path.basename(absRom),
         description,
-        comments: logicAnalysisComments(analysis),
+        comments: analysisComments,
       });
 
       let savedPath: string | null = null;
@@ -173,6 +177,7 @@ export class LogicConverterTool implements Tool {
           instructionCount: converted.instructionCount,
           typescript: converted.typescript,
           warnings: converted.warnings,
+          analysisWarnings: analysis.warnings,
           signatures: analysis.signatures.map((signature) => signature.kind),
           suggestedName: analysis.suggestedName,
         },

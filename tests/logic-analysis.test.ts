@@ -82,6 +82,33 @@ describe("core/logic: сигнатуры функций", () => {
     expect(update.suggestedName).toBe("updateUnitPosition");
   });
 
+  it("распознаёт DBcc-обратные ветви (dbf/dbra/dbcc) в backwardBranches и сигнатурах", () => {
+    for (const mnemonic of ["dbf", "dbra", "dbcc"]) {
+      const loop = analyzeM68kDisassembly(`0x00000200      51c8fffe      ${mnemonic} d0, 0x000001fe`);
+      expect(loop.backwardBranches, mnemonic).toBe(1);
+
+      const vblankLoop = analyzeM68kDisassembly(
+        [
+          "0x00000300      08390003000c0004  btst 0x3, 0xc00004.l",
+          `0x00000308      51c8fff6      ${mnemonic} d0, 0x00000300`,
+          "0x0000030a      4e75          rts",
+        ].join("\n"),
+      );
+      expect(vblankLoop.signatures.map((s) => s.kind), mnemonic).toContain("vblank-wait");
+      expect(vblankLoop.suggestedName, mnemonic).toBe("waitForVBlank");
+    }
+
+    const mainLoop = analyzeM68kDisassembly(
+      [
+        "0x00000200      4eb900000400  jsr 0x00000400.l",
+        "0x00000206      51c8fff8      dbra d0, 0x00000200",
+        "0x00000208      4e75          rts",
+      ].join("\n"),
+    );
+    expect(mainLoop.signatures.map((s) => s.kind)).toContain("main-loop");
+    expect(mainLoop.suggestedName).toBe("mainLoop");
+  });
+
   it("не выдумывает сигнатуры для нейтральной функции и формирует комментарии", () => {
     const neutral = analyzeM68kDisassembly(
       ["0x00000200      4e71          nop", "0x00000202      7000          moveq 0x0, d0", "0x00000204      4e75          rts"].join("\n"),

@@ -93,6 +93,11 @@ function escapeCell(value: string): string {
   return value.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
 }
 
+/** Нормализует многострочный текст для списковых пунктов Markdown (описания/предупреждения). */
+function normalizeListText(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function summaryDetails(manifest: FullReverseManifest): { graphics: string; sound: string; logic: string } {
   const graphics = manifest.graphics;
   const graphicsDetails =
@@ -113,7 +118,14 @@ function summaryDetails(manifest: FullReverseManifest): { graphics: string; soun
   const logicDetails =
     logic.status === "ok"
       ? `${logic.source ?? "unknown"} source, ${logic.functions?.length ?? 0} function(s)`
-      : logic.error ?? "see details";
+      : logic.status === "partial"
+        ? [
+            `${logic.source ?? "unknown"} source, ${logic.functions?.length ?? 0} function(s)`,
+            logic.error,
+          ]
+            .filter(Boolean)
+            .join("; ")
+        : logic.error ?? "see details";
 
   return { graphics: graphicsDetails, sound: soundDetails, logic: logicDetails };
 }
@@ -234,13 +246,17 @@ export function renderFullReportMarkdown(manifest: FullReverseManifest): string 
     const described = logic.functions.filter((fn) => fn.description);
     if (described.length > 0) {
       lines.push("", "### Descriptions", "");
-      for (const fn of described) lines.push(`- **${fn.name}:** ${fn.description}`);
+      for (const fn of described) {
+        lines.push(`- **${fn.name}:** ${normalizeListText(fn.description ?? "")}`);
+      }
     }
     const withWarnings = logic.functions.filter((fn) => fn.warnings.length > 0);
     if (withWarnings.length > 0) {
       lines.push("", "### Logic warnings", "");
       for (const fn of withWarnings) {
-        for (const warning of fn.warnings) lines.push(`- **${fn.name}:** ${warning}`);
+        for (const warning of fn.warnings) {
+          lines.push(`- **${fn.name}:** ${normalizeListText(warning)}`);
+        }
       }
     }
   } else if (!logic.error) {
@@ -263,10 +279,14 @@ export function renderFullReportMarkdown(manifest: FullReverseManifest): string 
   lines.push("");
 
   lines.push("## Warnings", "");
-  if (manifest.warnings.length === 0) {
+  const warningLines = [
+    ...manifest.header.warnings.map((warning) => `Header: ${normalizeListText(warning)}`),
+    ...manifest.warnings.map((warning) => normalizeListText(warning)),
+  ];
+  if (warningLines.length === 0) {
     lines.push("_No warnings._");
   } else {
-    for (const warning of manifest.warnings) lines.push(`- ${warning}`);
+    for (const warning of warningLines) lines.push(`- ${warning}`);
   }
   lines.push("");
 

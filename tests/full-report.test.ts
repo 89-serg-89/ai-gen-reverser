@@ -140,6 +140,40 @@ describe("renderFullReportMarkdown", () => {
     expect(md).toContain("_No warnings._");
   });
 
+  it("выводит header.warnings с префиксом Header: и нормализует многострочные description/warnings", () => {
+    const md = renderFullReportMarkdown(
+      sampleManifest({
+        header: sampleHeader({ warnings: ["Invalid ROM checksum\ncalculated differs"] }),
+        logic: {
+          status: "partial",
+          source: "config",
+          error: "second function failed",
+          functions: [
+            {
+              key: "readJoystickInput",
+              name: "readJoystickInput",
+              address: "0x000200",
+              endAddress: "0x00020C",
+              instructionCount: 3,
+              filePath: "extracted/test-game/logic/read_joystick_input.ts",
+              warnings: ["first line\nsecond line"],
+              signatures: [],
+              description: "desc line 1\ndesc line 2",
+            },
+          ],
+        },
+        warnings: ["Logic: failed\nmore details"],
+      }),
+    );
+    expect(md).toContain("| Logic | partial | config source, 1 function(s); second function failed |");
+    expect(md).toContain("- **readJoystickInput:** desc line 1 desc line 2");
+    expect(md).toContain("- **readJoystickInput:** first line second line");
+    expect(md).toContain("- Header: Invalid ROM checksum calculated differs");
+    expect(md).toContain("- Logic: failed more details");
+    expect(md).not.toContain("desc line 1\ndesc line 2");
+    expect(md).not.toContain("_No warnings._");
+  });
+
   it("отражает ошибки секций, частичный статус звука, предупреждения и экранирование |", () => {
     const md = renderFullReportMarkdown(
       sampleManifest({

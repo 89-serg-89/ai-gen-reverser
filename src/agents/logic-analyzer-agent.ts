@@ -109,12 +109,13 @@ export const logicFunctionsConfigSchema = z
         message: "at least one logic function is required",
       });
     }
+    const fileNames = new Map<string, string>();
     for (const key of keys) {
       if (!isValidTsIdentifier(key)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["functions", key],
-          message: "must be a valid TypeScript identifier (letters, digits, _, $) and not a reserved word",
+          message: "must be a valid TypeScript identifier (letters, digits, _, $), not a reserved word or forbidden property name (__proto__/constructor/prototype)",
         });
       } else if (!isMeaningfulLogicName(key)) {
         ctx.addIssue({
@@ -122,6 +123,18 @@ export const logicFunctionsConfigSchema = z
           path: ["functions", key],
           message: "must be a meaningful function name (e.g. readJoystickInput), not a sub_<addr> placeholder",
         });
+      } else {
+        const fileName = logicFunctionFileName(key);
+        const previousKey = fileNames.get(fileName);
+        if (previousKey) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["functions", key],
+            message: `collides with '${previousKey}': both map to TypeScript file '${fileName}'`,
+          });
+        } else {
+          fileNames.set(fileName, key);
+        }
       }
     }
   });
@@ -190,12 +203,66 @@ export class LogicAnalyzerAgent {
     this.llmUnavailableReason = options.llmUnavailableReason;
     this.disassembler = options.disassembler ?? new DisassemblerTool();
     this.converter = new LogicConverterTool(this.disassembler);
-    this.tools = [
-      new DisassemblerTool(),
-      this.extractor,
-      this.converter,
-      this.workspace,
-    ];
+
+    const disassembler = this.disassembler;
+    const disassembleTool: Tool = {
+      name: "disassemble",
+      description:
+        "Дизассемблирует Motorola 68000 код из ROM через radare2. ROM должен быть внутри workspace. Возвращает N инструкций с указанного адреса.",
+      parameters: {
+        type: "object",
+        properties: {
+          romPath: { type: "string", description: "Путь к ROM внутри workspace" },
+          startAddress: { type: "number", description: "Начальный адрес (десятичное число)" },
+          instructionCount: { type: "number", description: "Количество инструкций (1–10000)" },
+        },
+        required: ["romPath", "startAddress", "instructionCount"],
+      },
+      execute: (args) => disassembler.execute(args),
+    };
+
+    // Discovery-режим LLM: translate_m68k_function только проверяет кандидата и не пишет файлы.
+    // outputPath намеренно отсутствует в схеме и отклоняется, если LLM его всё же передаст.
+    const discoveryConverter: Tool = {
+      name: "translate_m68k_function",
+      description:
+        "Детерминированно дизассемблирует функцию M68k и переводит её в TypeScript для проверки кандидата. На этапе поиска файлы не сохраняются (outputPath запрещён).",
+      parameters: {
+        type: "object",
+        properties: {
+          romPath: { type: "string", description: "Путь к ROM внутри workspace" },
+          address: {
+            type: ["string", "number"],
+            description: "Адрес начала функции в ROM (hex-строка 0x... или число)",
+          },
+          instructionCount: {
+            type: "number",
+            description: `Количество инструкций для анализа (1..${MAX_LOGIC_INSTRUCTION_COUNT}, по умолчанию ${DEFAULT_LOGIC_INSTRUCTION_COUNT})`,
+          },
+          name: {
+            type: "string",
+            description: "Имя TS-функции (валидный идентификатор; по умолчанию sub_<hex адреса>)",
+          },
+          description: {
+            type: "string",
+            description: "Пояснение назначения функции (комментарий в шапке .ts)",
+          },
+        },
+        required: ["romPath", "address"],
+      },
+      execute: (args) => {
+        if (args.outputPath !== undefined) {
+          return Promise.resolve({
+            toolCallId: "",
+            success: false,
+            error: "outputPath is not allowed during LLM discovery; files are written only after validation",
+          });
+        }
+        return this.converter.execute(args);
+      },
+    };
+
+    this.tools = [disassembleTool, this.extractor, discoveryConverter, this.workspace];
   }
 
   /** Совместимость с интерфейсом Agent: task = путь к ROM. */
@@ -383,18 +450,33 @@ export class LogicAnalyzerAgent {
       });
     }
 
-    const writtenFiles: string[] = [];
+    // Запись через временный файл + rename; для отката храним снимок прежнего содержимого,
+    // чтобы ошибка на N-й функции не удаляла существовавшие до запуска файлы.
+    const written: Array<{ absOut: string; previous: Buffer | null }> = [];
     try {
       for (const item of converted) {
         fs.mkdirSync(path.dirname(item.absOut), { recursive: true });
-        fs.writeFileSync(item.absOut, item.typescript, "utf-8");
-        writtenFiles.push(item.absOut);
+        const previous = fs.existsSync(item.absOut) ? fs.readFileSync(item.absOut) : null;
+        const tmpPath = `${item.absOut}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+        try {
+          fs.writeFileSync(tmpPath, item.typescript, "utf-8");
+          fs.renameSync(tmpPath, item.absOut);
+        } catch (writeError) {
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // best-effort cleanup of temp file
+          }
+          throw writeError;
+        }
+        written.push({ absOut: item.absOut, previous });
         messageBus.log(this.name, "info", `Logic function saved: ${item.absOut}`);
       }
     } catch (error) {
-      for (const file of writtenFiles) {
+      for (const entry of written.reverse()) {
         try {
-          fs.unlinkSync(file);
+          if (entry.previous !== null) fs.writeFileSync(entry.absOut, entry.previous);
+          else fs.unlinkSync(entry.absOut);
         } catch {
           // best-effort rollback
         }
@@ -479,7 +561,8 @@ export class LogicAnalyzerAgent {
     rom: Buffer,
   ): Promise<Record<string, LogicFunctionConfig>> {
     const candidates = scanRomForSignatureCandidates(rom, { maxCandidates: 8 });
-    const functions: Record<string, LogicFunctionConfig> = {};
+    // Null-prototype объект защищает от спец-ключей (__proto__/constructor), даже если имя придёт из эвристики.
+    const functions: Record<string, LogicFunctionConfig> = Object.create(null);
     let lastError: string | null = null;
 
     for (const candidate of candidates) {

@@ -275,6 +275,59 @@ describe("core/m68k: преобразование в TypeScript", () => {
     );
   });
 
+  it("RMW-инструкции с (An)+/-(An): эффективный адрес вычисляется один раз, запись по нему", () => {
+    const converted = convertM68kToTypeScript({
+      disassembly: [
+        "0x00000200  46d8      not.w (a0)+",
+        "0x00000202  d158      add.w d0, (a0)+",
+        "0x00000204  5258      addq.w 0x1, (a0)+",
+        "0x00000206  5258      addq.w 0x1, -(a0)",
+        "0x00000208  01d8      bset d0, (a0)+",
+        "0x0000020a  4e75      rts",
+      ].join("\n"),
+    });
+    expect(converted.warnings).toEqual([]);
+    const ts = converted.typescript;
+    // (An)+: ровно один инкремент на инструкцию (3 слова + bset как байт), чтение и запись по _ea.
+    expect(ts.match(/a0 = \(a0 \+ 2\) >>> 0;/g)).toHaveLength(3);
+    expect(ts.match(/a0 = \(a0 \+ 1\) >>> 0;/g)).toHaveLength(1);
+    // -(An): ровно один декремент и запись по _ea.
+    expect(ts.match(/a0 = \(a0 - 2\) >>> 0;/g)).toHaveLength(1);
+    expect(ts).toContain("const _ea = (a0) >>> 0;");
+    expect(ts).toContain("write16(_ea, _v);");
+    expect(ts).toContain("write8(_ea, _v);");
+    expect(checkTypeScript(ts)).toEqual([]);
+
+    // Исполняем not.w (a0)+ отдельно: запись по старому адресу (a0 = 0), не по a0+2.
+    const notConverted = convertM68kToTypeScript({
+      disassembly: [
+        "0x00000200  46d8      not.w (a0)+",
+        "0x00000202  4e75      rts",
+      ].join("\n"),
+    });
+    const { memory, writes } = memoryMock();
+    memory.write16(0, 0x00ff);
+    writes.length = 0;
+    const fn = loadGeneratedFunction(notConverted.typescript, "sub_0200");
+    fn(memory);
+    expect(writes).toEqual([["w", 0, 0xff00]]);
+  });
+
+  it("warnings не зависят от текста description/comments", () => {
+    const converted = convertM68kToTypeScript({
+      disassembly: ["0x00000200  4e71      nop", "0x00000202  4e75      rts"].join("\n"),
+      description: "Комментарий // TODO(unsupported): это не инструкция",
+      comments: ["// TODO(unsupported): и это тоже"],
+    });
+    expect(converted.warnings).toEqual([]);
+
+    const unsupportedOnly = convertM68kToTypeScript({
+      disassembly: ["0x00000200  ffff      invalid", "0x00000202  4e75      rts"].join("\n"),
+    });
+    expect(unsupportedOnly.warnings).toHaveLength(1);
+    expect(unsupportedOnly.warnings[0]).toMatch(/Unsupported instruction 'invalid' at 0x000200/);
+  });
+
   it("хелперы имён и файлов", () => {
     expect(defaultFunctionName(0x4000)).toBe("sub_4000");
     expect(defaultFunctionName(0x123)).toBe("sub_0123");
@@ -282,6 +335,9 @@ describe("core/m68k: преобразование в TypeScript", () => {
     expect(isValidTsIdentifier("doThing$")).toBe(true);
     expect(isValidTsIdentifier("class")).toBe(false);
     expect(isValidTsIdentifier("1abc")).toBe(false);
+    expect(isValidTsIdentifier("__proto__")).toBe(false);
+    expect(isValidTsIdentifier("constructor")).toBe(false);
+    expect(isValidTsIdentifier("prototype")).toBe(false);
     expect(logicFunctionFileName("sub_4000")).toBe("sub_4000.ts");
     expect(logicFunctionFileName("doThing")).toBe("do_thing.ts");
   });

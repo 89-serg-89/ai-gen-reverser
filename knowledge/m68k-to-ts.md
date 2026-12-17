@@ -45,8 +45,11 @@ node dist/index.js analyze-function \
   `extracted/<game>/logic/<snake_name>.ts` (`RomInspectorAgent` определяет
   `<game>` по `games-configs/<id>.json` / имени ROM).
 - `LogicConverterTool` (`name: "translate_m68k_function"`):
-  `{ romPath, address, instructionCount?, name?, outputPath? }` →
-  `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings }`.
+  `{ romPath, address, instructionCount?, name?, description?, outputPath? }` →
+  `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings, analysisWarnings, signatures, suggestedName }`.
+  `warnings` — неподдерживаемые инструкции конвертера (собираются напрямую из `translateInstruction`),
+  `analysisWarnings` — предупреждения анализа сигнатур (`src/core/logic.ts`, также попадают в шапку TS как `Note: Analysis warning: ...`),
+  `signatures`/`suggestedName` — найденные сигнатуры и предложенное авто-имя.
   Дизассемблер (`DisassemblerTool`) можно подменить в конструкторе для тестов.
 
 ## Формат сгенерированного модуля
@@ -151,7 +154,10 @@ export function sub_4000(memory: M68kMemory): void {
 Эффективные адреса: `Dn`, `An`, `#imm`, `(An)`, `(An)+`, `-(An)`,
 `d16(An)`, `d16(PC)` (абсолютный target из r2), `d8(An, Dn.w/l*scale)`,
 `d8(PC, …)` (абсолютный base из r2) и абсолютные адреса. Для `(An)+`/`-(An)`
-инкремент/декремент выполняется на размер операнда (1/2/4).
+инкремент/декремент выполняется на размер операнда (1/2/4). Для RMW-инструкций
+(`add/sub/and/or/eor/not/neg/сдвиги/btst..bset/tas`) эффективный адрес вычисляется
+один раз (`const _ea = ...`): чтение и запись идут по нему, а `(An)+`/`-(An)`
+меняют регистр ровно один раз (после чтения для `(An)+`, до чтения для `-(An)`).
 
 ## Ограничения и подводные камни
 

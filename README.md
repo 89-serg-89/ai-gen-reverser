@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -243,6 +243,7 @@ workspace/extracted/dune/
 
 - `m68k-instructions.md` — справочник по ассемблеру Motorola 68000 (реализовано)
 - `m68k-to-ts.md` — соглашения детерминированного перевода M68k → TypeScript, поддерживаемые инструкции/шаблоны и ограничения (реализовано, Этап 5.1)
+- `logic-patterns.md` — шаблоны игровой логики Genesis, сигнатуры `src/core/logic.ts`, формат `logic.functions`, LLM-контракт `LogicAnalyzerAgent` и `TeamLeadAgent` (реализовано, Этапы 5.2–5.3)
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)

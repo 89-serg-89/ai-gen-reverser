@@ -146,6 +146,29 @@ describe("LogicConverterTool: детерминированная конверт�
     expect(data.typescript).toContain("// TODO(unsupported): invalid");
   });
 
+  it("возвращает analysisWarnings и не считает TODO в description неподдерживаемой инструкцией", async () => {
+    const disassembly = [
+      "0x00000200      08390003000c0004  btst 0x3, 0xc00004.l",
+      "0x00000206      4e75          rts",
+    ].join("\n");
+    const tool = new LogicConverterTool(fakeDisassembler(disassembly));
+    const result = await tool.execute({
+      romPath: ws.romPath,
+      address: "0x200",
+      description: "Текст // TODO(unsupported): не инструкция",
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      warnings: string[];
+      analysisWarnings: string[];
+      typescript: string;
+    };
+    expect(data.warnings).toEqual([]);
+    expect(data.analysisWarnings).toHaveLength(1);
+    expect(data.analysisWarnings[0]).toMatch(/VDP status port 0xC00004 referenced without a backward branch/);
+    expect(data.typescript).toContain("// Note: Analysis warning:");
+  });
+
   it("пробрасывает ошибку дизассемблера и пустой вывод", async () => {
     const failing = new LogicConverterTool(fakeDisassembler(R2_DISASSEMBLY, { success: false, error: "r2 failed" }));
     const failed = await failing.execute({ romPath: ws.romPath, address: 0x200 });

@@ -204,7 +204,7 @@ describe("LogicAnalyzerAgent: детерминированный пайплай�
     });
     const agent = new LogicAnalyzerAgent({ disassembler: fakeDisassembler({}) });
     await expect(agent.analyze(ws.romPath)).rejects.toThrow(
-      /same TypeScript file 'read_joystick_input\.ts'/,
+      /TypeScript file 'read_joystick_input\.ts'/,
     );
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "logic"))).toBe(false);
 
@@ -220,6 +220,30 @@ describe("LogicAnalyzerAgent: детерминированный пайплай�
       /Failed to analyze logic function 'waitForVBlank'/,
     );
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "logic"))).toBe(false);
+    expect(sharedContext.getExtractedAssets()).toHaveLength(0);
+  });
+
+  it("откат записи сохраняет существовавшие до запуска файлы и не оставляет временных", async () => {
+    writeLogicConfig({
+      readJoystickInput: { address: "0x200", instructionCount: 3 },
+      waitForVBlank: { address: "0x300", instructionCount: 3 },
+    });
+    const logicDir = path.join(ws.root, "extracted", "test-game", "logic");
+    fs.mkdirSync(logicDir, { recursive: true });
+    const firstFile = path.join(logicDir, "read_joystick_input.ts");
+    fs.writeFileSync(firstFile, "OLD CONTENT", "utf-8");
+    // Второй путь занимает директория — запись/чтение снимка упадёт после записи первого файла.
+    fs.mkdirSync(path.join(logicDir, "wait_for_vblank.ts"), { recursive: true });
+
+    const agent = new LogicAnalyzerAgent({
+      disassembler: fakeDisassembler({
+        0x200: controllerDisasm(0x200),
+        0x300: vblankDisasm(0x300),
+      }),
+    });
+    await expect(agent.analyze(ws.romPath)).rejects.toThrow(/Failed to write logic files/);
+    expect(fs.readFileSync(firstFile, "utf-8")).toBe("OLD CONTENT");
+    expect(fs.readdirSync(logicDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     expect(sharedContext.getExtractedAssets()).toHaveLength(0);
   });
 
@@ -401,6 +425,97 @@ describe("LogicAnalyzerAgent: LLM-поиск и авто-именование", 
     expect(missingCalls).toBe(2);
   });
 
+  it("LLM вызывает инструменты: disassemble использует инжектированный дизассемблер, outputPath запрещён", async () => {
+    prepareSignatureRom();
+    const toolMessages: string[] = [];
+    let llmTools: Tool[] | undefined;
+    let call = 0;
+    const llm: LLMProvider = {
+      async chat(messages: Message[], tools?: Tool[]): Promise<LLMResponse> {
+        if (call === 0) {
+          call++;
+          llmTools = tools;
+          return {
+            content: "",
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                id: "call-1",
+                name: "disassemble",
+                arguments: { romPath: ws.romPath, startAddress: 0x402, instructionCount: 3 },
+              },
+              {
+                id: "call-2",
+                name: "translate_m68k_function",
+                arguments: {
+                  romPath: ws.romPath,
+                  address: "0x402",
+                  instructionCount: 3,
+                  outputPath: "extracted/test-rom-domestic/logic/evil.ts",
+                },
+              },
+            ],
+          };
+        }
+        for (const message of messages) {
+          if (message.role === "tool") toolMessages.push(message.content);
+        }
+        call++;
+        return {
+          content: JSON.stringify({
+            functions: { readJoystickInput: { address: "0x402", instructionCount: 3 } },
+          }),
+          finishReason: "stop",
+        };
+      },
+    };
+    const disassembler = fakeDisassembler({ 0x402: controllerDisasm(0x402) });
+    const result = await new LogicAnalyzerAgent({ llm, disassembler }).analyze(ws.romPath);
+    expect(result.source).toBe("llm");
+    expect(result.functions[0].name).toBe("readJoystickInput");
+
+    const toolNames = (llmTools ?? []).map((tool) => tool.name);
+    expect(toolNames).toContain("disassemble");
+    expect(toolNames).toContain("translate_m68k_function");
+    const translateTool = (llmTools ?? []).find((tool) => tool.name === "translate_m68k_function");
+    expect(JSON.stringify(translateTool?.parameters ?? {})).not.toContain("outputPath");
+    // disassemble вызвал именно инжектированный fake-дизассемблер (без реального r2).
+    expect(disassembler.calls.some((args) => args.startAddress === 0x402)).toBe(true);
+    // outputPath отклонён на этапе discovery — файл не создан.
+    expect(fs.existsSync(path.join(ws.root, "extracted/test-rom-domestic/logic/evil.ts"))).toBe(false);
+    expect(toolMessages.join("\n")).toMatch(/outputPath is not allowed during LLM discovery/);
+  });
+
+  it("повторяет попытку при коллизии snake_case-имён в ответе LLM", async () => {
+    prepareSignatureRom();
+    const prompts: string[] = [];
+    const responses = [
+      JSON.stringify({
+        functions: {
+          readJoystickInput: { address: "0x402", instructionCount: 3 },
+          read_joystick_input: { address: "0x402", instructionCount: 3 },
+        },
+      }),
+      JSON.stringify({
+        functions: { readJoystickInput: { address: "0x402", instructionCount: 3 } },
+      }),
+    ];
+    let call = 0;
+    const llm: LLMProvider = {
+      async chat(messages: Message[]): Promise<LLMResponse> {
+        prompts.push(messages[messages.length - 1].content);
+        return { content: responses[Math.min(call++, responses.length - 1)], finishReason: "stop" };
+      },
+    };
+    const result = await new LogicAnalyzerAgent({
+      llm,
+      disassembler: fakeDisassembler({ 0x402: controllerDisasm(0x402) }),
+    }).analyze(ws.romPath);
+    expect(result.functions.map((f) => f.name)).toEqual(["readJoystickInput"]);
+    expect(call).toBe(2);
+    expect(prompts[1]).toMatch(/TypeScript file 'read_joystick_input\.ts'/);
+  });
+
   it("после двух невалидных ответов бросает ошибку и ничего не пишет", async () => {
     let calls = 0;
     const llm: LLMProvider = {
@@ -492,6 +607,19 @@ describe("TeamLeadAgent: итеративный пайплайн", () => {
     expect(single.functions.map((f) => f.name)).toEqual(["waitForVBlank"]);
   });
 
+  it("при ошибке на второй функции не оставляет файлов и ассетов (атомарность TeamLead)", async () => {
+    writeLogicConfig({
+      readJoystickInput: { address: "0x200", instructionCount: 3 },
+      waitForVBlank: { address: "0x300", instructionCount: 3 },
+    });
+    const disassembler = fakeDisassembler({ 0x200: controllerDisasm(0x200) });
+    await expect(new TeamLeadAgent({ disassembler }).analyzeLogic(ws.romPath)).rejects.toThrow(
+      /Failed to analyze logic function 'waitForVBlank'/,
+    );
+    expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "logic"))).toBe(false);
+    expect(sharedContext.getExtractedAssets()).toHaveLength(0);
+  });
+
   it("LLM-план ищется один раз на весь итеративный прогон", async () => {
     prepareSignatureRom();
     let llmCalls = 0;
@@ -542,6 +670,15 @@ describe("LogicAnalyzerAgent: валидация и утилиты", () => {
       { functions: { "bad-name": { address: "0x400" } } },
       { functions: { sub_4000: { address: "0x400" } } },
       { functions: { class: { address: "0x400" } } },
+      { functions: { constructor: { address: "0x400" } } },
+      { functions: { prototype: { address: "0x400" } } },
+      JSON.parse('{"functions":{"__proto__":{"address":"0x400"}}}'),
+      {
+        functions: {
+          readJoystickInput: { address: "0x400" },
+          read_joystick_input: { address: "0x400" },
+        },
+      },
     ];
     for (const value of invalidCases) {
       expect(() => validateLogicFunctionsConfig(value)).toThrow(/Invalid LogicFunctionsConfig/i);
@@ -549,6 +686,9 @@ describe("LogicAnalyzerAgent: валидация и утилиты", () => {
     expect(isMeaningfulLogicName("calculateCombat")).toBe(true);
     expect(isMeaningfulLogicName("sub_4000")).toBe(false);
     expect(isMeaningfulLogicName("1bad")).toBe(false);
+    expect(isMeaningfulLogicName("__proto__")).toBe(false);
+    expect(isMeaningfulLogicName("constructor")).toBe(false);
+    expect(isMeaningfulLogicName("prototype")).toBe(false);
   });
 
   it("extractLogicJsonObject извлекает объект из разметки", () => {

@@ -75,7 +75,7 @@ function prepareSyntheticRom(): void {
   fs.writeFileSync(ws.romPath, rom);
 }
 
-function writeGameConfig(): void {
+function writeGameConfig(logicFunctions?: Record<string, unknown>): void {
   const configDir = path.join(ws.root, "games-configs");
   fs.mkdirSync(configDir, { recursive: true });
   fs.writeFileSync(
@@ -101,7 +101,7 @@ function writeGameConfig(): void {
         },
       },
       logic: {
-        functions: {
+        functions: logicFunctions ?? {
           readJoystickInput: {
             address: "0x200",
             instructionCount: 3,
@@ -208,10 +208,32 @@ describe("FullReverseAgent", () => {
     expect(report).toContain("`extracted/test-game/sounds/main_theme.mid`");
     expect(report).toContain("`extracted/test-game/logic/read_joystick_input.ts`");
     expect(report).toContain("- **readJoystickInput:** Читает контроллер 1.");
-    expect(report).toContain("_No warnings._");
+    expect(report).toContain("- Header: Checksum mismatch:");
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "header.md"))).toBe(true);
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "graphics", "title_screen.png"))).toBe(true);
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "sounds", "main_theme.mid"))).toBe(true);
+  });
+
+  it("при падении второй функции логики не оставляет теневых .ts и ассетов, ok=false", async () => {
+    prepareSyntheticRom();
+    writeGameConfig({
+      readJoystickInput: { address: "0x200", instructionCount: 3 },
+      waitForVBlank: { address: "0x300", instructionCount: 3 },
+    });
+    const result = await new FullReverseAgent({ disassembler: fakeDisassembler() }).reverse(ws.romPath);
+    const manifest = result.manifest;
+    expect(manifest.ok).toBe(false);
+    expect(manifest.graphics.status).toBe("ok");
+    expect(manifest.sound.status).toBe("ok");
+    expect(manifest.logic.status).toBe("failed");
+    expect(manifest.logic.error).toMatch(/waitForVBlank/);
+    expect(manifest.logic.functions).toBeUndefined();
+    expect(manifest.assets.some((asset) => asset.type === "logic")).toBe(false);
+    expect(fs.existsSync(path.join(ws.root, "extracted/test-game/logic/read_joystick_input.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(ws.root, "extracted/test-game/logic/wait_for_vblank.ts"))).toBe(false);
+    expect(sharedContext.getExtractedAssets().filter((asset) => asset.type === "logic")).toEqual([]);
+    const report = fs.readFileSync(path.join(ws.root, result.reportPath), "utf-8");
+    expect(report).toContain("| Logic | failed |");
   });
 
   it("при ошибках секций продолжает пайплайн, пишет отчёт с ошибками и ok=false", async () => {

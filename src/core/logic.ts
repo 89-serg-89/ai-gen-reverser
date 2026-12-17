@@ -72,10 +72,12 @@ function instructionNumericValues(inst: M68kInstruction): number[] {
 
 function branchTarget(inst: M68kInstruction): number | null {
   const base = inst.mnemonic.split(".")[0].toLowerCase();
-  if (!/^(b[a-z]{1,2}|bra|bsr)$/.test(base) || base === "bsr") return null;
+  const isDbcc = /^db[a-z]{1,2}$/.test(base);
+  const isBranch = /^(b[a-z]{1,2}|bra)$/.test(base);
+  if ((!isDbcc && !isBranch) || base === "bsr") return null;
   if (inst.operands.length === 0) return null;
   // DBcc has register first and target second.
-  const targetRaw = /^db/.test(base) ? inst.operands[1] : inst.operands[0];
+  const targetRaw = isDbcc ? inst.operands[1] : inst.operands[0];
   if (!targetRaw) return null;
   const op = parseM68kOperand(targetRaw);
   if (op.kind === "abs") return op.address;
