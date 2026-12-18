@@ -1,0 +1,1976 @@
+// Этап 6.3: детерминированный эмулятор подмножества Motorola 68000 для валидации гипотез агента.
+// Не полный эмулятор Sega Genesis: моделируется адресное пространство ROM + 64KB work RAM,
+// M68k-инструкции декодируются из сырых байт, обращения к VDP/Z80/контроллерам только логируются.
+// Оценка тактов приближённая и детерминированная (нужна для ограничения maxCycles).
+
+const WORK_RAM_START = 0xff0000;
+const WORK_RAM_SIZE = 0x10000;
+const ADDRESS_MASK = 0xffffff;
+
+export type M68kStopReason =
+  | "returned"
+  | "step-limit"
+  | "cycle-limit"
+  | "stop"
+  | "trap"
+  | "illegal"
+  | "line-a"
+  | "line-f"
+  | "unsupported-opcode"
+  | "division-by-zero"
+  | "address-error";
+
+export type EmulatorSize = 1 | 2 | 4;
+
+export type EmulatorRegisterName =
+  | "d0"
+  | "d1"
+  | "d2"
+  | "d3"
+  | "d4"
+  | "d5"
+  | "d6"
+  | "d7"
+  | "a0"
+  | "a1"
+  | "a2"
+  | "a3"
+  | "a4"
+  | "a5"
+  | "a6"
+  | "a7"
+  | "sr"
+  | "usp";
+
+export interface IoAccess {
+  address: number;
+  size: EmulatorSize;
+  count: number;
+}
+
+export interface MemoryWriteRecord {
+  step: number;
+  address: number;
+  size: EmulatorSize;
+  value: number;
+}
+
+export interface EmulatorTraceEntry {
+  step: number;
+  address: number;
+  opcode: number;
+  instruction: string;
+  cycles: number;
+}
+
+export interface EmulatorInitialMemoryWrite {
+  address: number;
+  value: number;
+  size?: EmulatorSize;
+}
+
+export interface EmulatorOptions {
+  /** Адрес старта (по умолчанию reset PC из вектора 0x4 ROM). */
+  entryPoint?: number;
+  /** Максимум исполняемых инструкций (по умолчанию 1000). */
+  maxSteps?: number;
+  /** Максимум приблизительных тактов (если задан, останавливает эмуляцию раньше maxSteps). */
+  maxCycles?: number;
+  /** Сколько последних инструкций хранить в trace (0 — не хранить; по умолчанию 32). */
+  traceLimit?: number;
+  /** Максимум записываемых в результат RAM-записей (по умолчанию 500). */
+  maxRecordedWrites?: number;
+  /** Начальные значения регистров (переопределяют векторы ROM). */
+  initialRegisters?: Partial<Record<EmulatorRegisterName, number>>;
+  /** Начальные записи в память (RAM/ROM/IO) до запуска. */
+  initialMemory?: EmulatorInitialMemoryWrite[];
+  /** Класть на стек адрес-сентинел 0, чтобы RTS завершал эмуляцию (по умолчанию true). */
+  sentinelReturn?: boolean;
+}
+
+export interface EmulatorRegistersSnapshot {
+  pc: number;
+  sr: number;
+  usp: number;
+  d: number[];
+  a: number[];
+  flags: { c: boolean; v: boolean; z: boolean; n: boolean; x: boolean };
+}
+
+export interface EmulatorResult {
+  entryPoint: number;
+  steps: number;
+  cycles: number;
+  halted: boolean;
+  stopReason: M68kStopReason;
+  stopAddress: number;
+  registers: EmulatorRegistersSnapshot;
+  ioReads: IoAccess[];
+  ioWrites: IoAccess[];
+  romWrites: number;
+  memoryWriteCount: number;
+  memoryWrites: MemoryWriteRecord[];
+  memoryWritesTruncated: boolean;
+  trace: EmulatorTraceEntry[];
+  warnings: string[];
+}
+
+const SR_C = 0x0001;
+const SR_V = 0x0002;
+const SR_Z = 0x0004;
+const SR_N = 0x0008;
+const SR_X = 0x0010;
+
+const CONDITION_NAMES = [
+  "t",
+  "f",
+  "hi",
+  "ls",
+  "cc",
+  "cs",
+  "ne",
+  "eq",
+  "vc",
+  "vs",
+  "pl",
+  "mi",
+  "ge",
+  "lt",
+  "gt",
+  "le",
+];
+
+const SHIFT_NAMES = ["as", "ls", "rox", "ro"];
+
+function sizeMask(size: EmulatorSize): number {
+  return size === 1 ? 0xff : size === 2 ? 0xffff : 0xffffffff;
+}
+
+function sizeSuffix(size: EmulatorSize): "b" | "w" | "l" {
+  return size === 1 ? "b" : size === 2 ? "w" : "l";
+}
+
+function signExtend(value: number, bits: number): number {
+  const shift = 32 - bits;
+  return (value << shift) >> shift;
+}
+
+function signExtend8(value: number): number {
+  return signExtend(value & 0xff, 8);
+}
+
+function signExtend16(value: number): number {
+  return signExtend(value & 0xffff, 16);
+}
+
+function writePartial(old: number, value: number, size: EmulatorSize): number {
+  if (size === 4) return value >>> 0;
+  const mask = sizeMask(size);
+  return ((old & ~mask) | (value & mask)) >>> 0;
+}
+
+function hex(value: number, width = 6): string {
+  return `0x${(value >>> 0).toString(16).toLowerCase().padStart(width, "0")}`;
+}
+
+/**
+ * Адресное пространство Genesis для эмулятора:
+ * ROM (read-only), work RAM 0xFF0000-0xFFFFFF (64KB), остальное — логируемые I/O-обращения (чтение = 0).
+ */
+export class GenesisMemory {
+  readonly rom: Buffer;
+  readonly ram = new Uint8Array(WORK_RAM_SIZE);
+  readonly ioReads = new Map<string, IoAccess>();
+  readonly ioWrites = new Map<string, IoAccess>();
+  romWrites = 0;
+
+  constructor(rom: Buffer) {
+    this.rom = rom;
+  }
+
+  private record(map: Map<string, IoAccess>, address: number, size: EmulatorSize): void {
+    const key = `${address}:${size}`;
+    const existing = map.get(key);
+    if (existing) existing.count++;
+    else map.set(key, { address, size, count: 1 });
+  }
+
+  read8(address: number): number {
+    const a = address & ADDRESS_MASK;
+    if (a < this.rom.length) return this.rom[a];
+    if (a >= WORK_RAM_START) return this.ram[a - WORK_RAM_START];
+    this.record(this.ioReads, a, 1);
+    return 0;
+  }
+
+  read16(address: number): number {
+    const a = address & ADDRESS_MASK;
+    if (a + 1 < this.rom.length) return this.rom.readUInt16BE(a);
+    if (a >= WORK_RAM_START && a + 1 <= ADDRESS_MASK) {
+      const offset = a - WORK_RAM_START;
+      return (this.ram[offset] << 8) | this.ram[offset + 1];
+    }
+    if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
+      // Чистое I/O-обращение (или выход за границу 24-битного адреса).
+      if (a + 1 <= ADDRESS_MASK) this.record(this.ioReads, a, 2);
+      return 0;
+    }
+    const hi = this.read8(a);
+    const lo = this.read8((a + 1) & ADDRESS_MASK);
+    return ((hi << 8) | lo) & 0xffff;
+  }
+
+  read32(address: number): number {
+    const a = address & ADDRESS_MASK;
+    if (a + 3 < this.rom.length) return this.rom.readUInt32BE(a);
+    if (a >= WORK_RAM_START && a + 3 <= ADDRESS_MASK) {
+      const offset = a - WORK_RAM_START;
+      return (
+        (((this.ram[offset] << 24) | (this.ram[offset + 1] << 16) | (this.ram[offset + 2] << 8) | this.ram[offset + 3]) >>>
+          0)
+      );
+    }
+    if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
+      if (a + 3 <= ADDRESS_MASK) this.record(this.ioReads, a, 4);
+      return 0;
+    }
+    const b0 = this.read8(a);
+    const b1 = this.read8((a + 1) & ADDRESS_MASK);
+    const b2 = this.read8((a + 2) & ADDRESS_MASK);
+    const b3 = this.read8((a + 3) & ADDRESS_MASK);
+    return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0;
+  }
+
+  write8(address: number, value: number): void {
+    const a = address & ADDRESS_MASK;
+    const v = value & 0xff;
+    if (a < this.rom.length) {
+      this.romWrites++;
+      return;
+    }
+    if (a >= WORK_RAM_START) {
+      this.ram[a - WORK_RAM_START] = v;
+      return;
+    }
+    this.record(this.ioWrites, a, 1);
+  }
+
+  write16(address: number, value: number): void {
+    const a = address & ADDRESS_MASK;
+    const v = value & 0xffff;
+    if (a + 1 < this.rom.length) {
+      this.romWrites++;
+      return;
+    }
+    if (a >= WORK_RAM_START && a + 1 <= ADDRESS_MASK) {
+      const offset = a - WORK_RAM_START;
+      this.ram[offset] = (v >>> 8) & 0xff;
+      this.ram[offset + 1] = v & 0xff;
+      return;
+    }
+    if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
+      if (a + 1 <= ADDRESS_MASK) this.record(this.ioWrites, a, 2);
+      return;
+    }
+    this.write8(a, (v >>> 8) & 0xff);
+    this.write8((a + 1) & ADDRESS_MASK, v & 0xff);
+  }
+
+  write32(address: number, value: number): void {
+    const a = address & ADDRESS_MASK;
+    const v = value >>> 0;
+    if (a + 3 < this.rom.length) {
+      this.romWrites++;
+      return;
+    }
+    if (a >= WORK_RAM_START && a + 3 <= ADDRESS_MASK) {
+      const offset = a - WORK_RAM_START;
+      this.ram[offset] = (v >>> 24) & 0xff;
+      this.ram[offset + 1] = (v >>> 16) & 0xff;
+      this.ram[offset + 2] = (v >>> 8) & 0xff;
+      this.ram[offset + 3] = v & 0xff;
+      return;
+    }
+    if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
+      if (a + 3 <= ADDRESS_MASK) this.record(this.ioWrites, a, 4);
+      return;
+    }
+    this.write8(a, (v >>> 24) & 0xff);
+    this.write8((a + 1) & ADDRESS_MASK, (v >>> 16) & 0xff);
+    this.write8((a + 2) & ADDRESS_MASK, (v >>> 8) & 0xff);
+    this.write8((a + 3) & ADDRESS_MASK, v & 0xff);
+  }
+}
+
+class UnsupportedInstruction extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedInstruction";
+  }
+}
+
+interface ResolvedEa {
+  kind: "dreg" | "areg" | "mem" | "imm";
+  reg: number;
+  address: number;
+  read(): number;
+  write(value: number): void;
+}
+
+interface ExecResult {
+  text: string;
+  cycles: number;
+  halt?: M68kStopReason;
+}
+
+export interface EmulatorStep {
+  address: number;
+  opcode: number;
+  instruction: string;
+  cycles: number;
+  halt?: M68kStopReason;
+}
+
+class M68kState {
+  readonly memory: GenesisMemory;
+  readonly d = new Uint32Array(8);
+  readonly a = new Uint32Array(8);
+  pc = 0;
+  sr = 0x2700;
+  usp = 0;
+  steps = 0;
+  cycles = 0;
+  memoryWriteCount = 0;
+  readonly memoryWrites: MemoryWriteRecord[] = [];
+  private writesTruncated = false;
+  private readonly maxRecordedWrites: number;
+  private readonly traceLimit: number;
+  readonly trace: EmulatorTraceEntry[] = [];
+
+  constructor(memory: GenesisMemory, options: { maxRecordedWrites: number; traceLimit: number }) {
+    this.memory = memory;
+    this.maxRecordedWrites = options.maxRecordedWrites;
+    this.traceLimit = options.traceLimit;
+  }
+
+  get writesAreTruncated(): boolean {
+    return this.writesTruncated;
+  }
+
+  // --- Флаги ---
+
+  private flag(mask: number): number {
+    return (this.sr & mask) !== 0 ? 1 : 0;
+  }
+
+  private setFlag(mask: number, on: boolean): void {
+    if (on) this.sr |= mask;
+    else this.sr &= ~mask;
+  }
+
+  private condition(cc: number): boolean {
+    const c = this.flag(SR_C);
+    const v = this.flag(SR_V);
+    const z = this.flag(SR_Z);
+    const n = this.flag(SR_N);
+    switch (cc & 0xf) {
+      case 0x0:
+        return true;
+      case 0x1:
+        return false;
+      case 0x2:
+        return c === 0 && z === 0;
+      case 0x3:
+        return c !== 0 || z !== 0;
+      case 0x4:
+        return c === 0;
+      case 0x5:
+        return c !== 0;
+      case 0x6:
+        return z === 0;
+      case 0x7:
+        return z !== 0;
+      case 0x8:
+        return v === 0;
+      case 0x9:
+        return v !== 0;
+      case 0xa:
+        return n === 0;
+      case 0xb:
+        return n !== 0;
+      case 0xc:
+        return n === v;
+      case 0xd:
+        return n !== v;
+      case 0xe:
+        return z === 0 && n === v;
+      default:
+        return z !== 0 || n !== v;
+    }
+  }
+
+  private setLogicFlags(value: number, size: EmulatorSize): number {
+    const masked = (value & sizeMask(size)) >>> 0;
+    const bits = size * 8;
+    this.setFlag(SR_N, ((masked >>> (bits - 1)) & 1) !== 0);
+    this.setFlag(SR_Z, masked === 0);
+    this.setFlag(SR_V, false);
+    this.setFlag(SR_C, false);
+    return masked;
+  }
+
+  private setAddFlags(
+    dest: number,
+    src: number,
+    size: EmulatorSize,
+    carryIn = 0,
+    preserveZ = false,
+  ): number {
+    const bits = size * 8;
+    const mask = sizeMask(size);
+    const a = (dest & mask) >>> 0;
+    const b = (src & mask) >>> 0;
+    const carry = carryIn & 1;
+    const full = a + b + carry;
+    const result = (full & mask) >>> 0;
+    this.setFlag(SR_N, ((result >>> (bits - 1)) & 1) !== 0);
+    this.setFlag(SR_Z, result === 0 ? (preserveZ ? this.flag(SR_Z) !== 0 : true) : false);
+    const carryOut = full > mask;
+    this.setFlag(SR_C, carryOut);
+    this.setFlag(SR_V, signExtend(a, bits) + signExtend(b, bits) + carry !== signExtend(result, bits));
+    this.setFlag(SR_X, carryOut);
+    return result;
+  }
+
+  private setSubFlags(
+    dest: number,
+    src: number,
+    size: EmulatorSize,
+    affectX = true,
+    borrowIn = 0,
+    preserveZ = false,
+  ): number {
+    const bits = size * 8;
+    const mask = sizeMask(size);
+    const a = (dest & mask) >>> 0;
+    const b = (src & mask) >>> 0;
+    const borrow = borrowIn & 1;
+    const full = a - b - borrow;
+    const result = (full & mask) >>> 0;
+    this.setFlag(SR_N, ((result >>> (bits - 1)) & 1) !== 0);
+    this.setFlag(SR_Z, result === 0 ? (preserveZ ? this.flag(SR_Z) !== 0 : true) : false);
+    const borrowOut = full < 0;
+    this.setFlag(SR_C, borrowOut);
+    this.setFlag(SR_V, signExtend(a, bits) - signExtend(b, bits) - borrow !== signExtend(result, bits));
+    if (affectX) this.setFlag(SR_X, borrowOut);
+    return result;
+  }
+
+  // --- Память ---
+
+  private readMem(address: number, size: EmulatorSize): number {
+    const a = address & ADDRESS_MASK;
+    if (size === 1) return this.memory.read8(a);
+    if (size === 2) return this.memory.read16(a);
+    return this.memory.read32(a);
+  }
+
+  writeMem(address: number, value: number, size: EmulatorSize): void {
+    const a = address & ADDRESS_MASK;
+    const masked = value & sizeMask(size);
+    if (a >= WORK_RAM_START) {
+      this.memoryWriteCount++;
+      if (this.memoryWrites.length < this.maxRecordedWrites) {
+        this.memoryWrites.push({ step: this.steps, address: a, size, value: masked });
+      } else {
+        this.writesTruncated = true;
+      }
+    }
+    if (size === 1) this.memory.write8(a, masked);
+    else if (size === 2) this.memory.write16(a, masked);
+    else this.memory.write32(a, masked);
+  }
+
+  private fetch16(): number {
+    const value = this.memory.read16(this.pc & ADDRESS_MASK);
+    this.pc = (this.pc + 2) >>> 0;
+    return value;
+  }
+
+  private fetch32(): number {
+    const value = this.memory.read32(this.pc & ADDRESS_MASK);
+    this.pc = (this.pc + 4) >>> 0;
+    return value;
+  }
+
+  private push32(value: number): void {
+    this.a[7] = (this.a[7] - 4) >>> 0;
+    this.writeMem(this.a[7], value, 4);
+  }
+
+  private pop16(): number {
+    const value = this.readMem(this.a[7], 2) & 0xffff;
+    this.a[7] = (this.a[7] + 2) >>> 0;
+    return value;
+  }
+
+  private pop32(): number {
+    const value = this.readMem(this.a[7], 4);
+    this.a[7] = (this.a[7] + 4) >>> 0;
+    return value >>> 0;
+  }
+
+  private unsupported(message: string): never {
+    throw new UnsupportedInstruction(message);
+  }
+
+  // --- Effective Address ---
+
+  private indexedAddress(base: number, ext: number): number {
+    if ((ext & 0x0100) !== 0) {
+      this.unsupported("68020 full extension word in indexed addressing is not supported");
+    }
+    const isAddress = (ext & 0x8000) !== 0;
+    const indexReg = (ext >> 12) & 7;
+    const isLong = (ext & 0x0800) !== 0;
+    const scale = (ext >> 9) & 3;
+    const disp = signExtend8(ext & 0xff);
+    const raw = isAddress ? this.a[indexReg] : this.d[indexReg];
+    const index = isLong ? raw | 0 : signExtend16(raw & 0xffff);
+    return (base + disp + index * (1 << scale)) >>> 0;
+  }
+
+  private resolveEa(mode: number, reg: number, size: EmulatorSize): ResolvedEa {
+    switch (mode) {
+      case 0: {
+        const index = reg;
+        return {
+          kind: "dreg",
+          reg: index,
+          address: 0,
+          read: () => (this.d[index] & sizeMask(size)) >>> 0,
+          write: (value: number) => {
+            this.d[index] = writePartial(this.d[index], value, size);
+          },
+        };
+      }
+      case 1: {
+        const index = reg;
+        return {
+          kind: "areg",
+          reg: index,
+          address: this.a[index] >>> 0,
+          read: () => this.a[index] >>> 0,
+          write: (value: number) => {
+            this.a[index] = (size === 2 ? signExtend16(value) : value) >>> 0;
+          },
+        };
+      }
+      case 2: {
+        const address = this.a[reg] >>> 0;
+        return this.memEa(address, size);
+      }
+      case 3: {
+        const address = this.a[reg] >>> 0;
+        const step = size === 1 && reg === 7 ? 2 : size;
+        this.a[reg] = (this.a[reg] + step) >>> 0;
+        return this.memEa(address, size);
+      }
+      case 4: {
+        const step = size === 1 && reg === 7 ? 2 : size;
+        this.a[reg] = (this.a[reg] - step) >>> 0;
+        return this.memEa(this.a[reg] >>> 0, size);
+      }
+      case 5: {
+        const disp = signExtend16(this.fetch16());
+        return this.memEa((this.a[reg] + disp) >>> 0, size);
+      }
+      case 6: {
+        const ext = this.fetch16();
+        return this.memEa(this.indexedAddress(this.a[reg] >>> 0, ext), size);
+      }
+      case 7: {
+        switch (reg) {
+          case 0: {
+            const address = signExtend16(this.fetch16()) >>> 0;
+            return this.memEa(address, size);
+          }
+          case 1: {
+            const address = this.fetch32() >>> 0;
+            return this.memEa(address, size);
+          }
+          case 2: {
+            const extAddr = this.pc;
+            const disp = signExtend16(this.fetch16());
+            return this.memEa((extAddr + disp) >>> 0, size);
+          }
+          case 3: {
+            const extAddr = this.pc;
+            const ext = this.fetch16();
+            return this.memEa(this.indexedAddress(extAddr, ext), size);
+          }
+          case 4: {
+            const value = size === 4 ? this.fetch32() : this.fetch16();
+            return {
+              kind: "imm",
+              reg: 0,
+              address: 0,
+              read: () => (value & sizeMask(size)) >>> 0,
+              write: () => {
+                this.unsupported("invalid destination effective address (immediate)");
+              },
+            };
+          }
+          default:
+            this.unsupported(`invalid effective address mode 7/reg ${reg}`);
+        }
+      }
+      default:
+        this.unsupported(`invalid effective address mode ${mode}`);
+    }
+  }
+
+  private memEa(address: number, size: EmulatorSize): ResolvedEa {
+    const a = address & ADDRESS_MASK;
+    return {
+      kind: "mem",
+      reg: 0,
+      address: a,
+      read: () => this.readMem(a, size),
+      write: (value: number) => this.writeMem(a, value, size),
+    };
+  }
+
+  private eaCycles(mode: number): number {
+    switch (mode) {
+      case 0:
+      case 1:
+        return 0;
+      case 2:
+      case 3:
+        return 4;
+      case 4:
+        return 6;
+      case 5:
+      case 7:
+        return 8;
+      case 6:
+        return 10;
+      default:
+        return 0;
+    }
+  }
+
+  // --- Шаг ---
+
+  step(): EmulatorStep {
+    const address = this.pc >>> 0;
+    if ((address & 1) !== 0) {
+      return { address, opcode: 0, instruction: "address error (odd PC)", cycles: 0, halt: "address-error" };
+    }
+    const mapped = address < this.memory.rom.length || address >= WORK_RAM_START;
+    if (!mapped) {
+      return {
+        address,
+        opcode: 0,
+        instruction: `address error (unmapped PC ${hex(address)})`,
+        cycles: 0,
+        halt: "address-error",
+      };
+    }
+    const opcode = this.fetch16();
+    try {
+      const result = this.execute(opcode);
+      return {
+        address,
+        opcode,
+        instruction: result.text,
+        cycles: result.cycles,
+        ...(result.halt ? { halt: result.halt } : {}),
+      };
+    } catch (error) {
+      if (error instanceof UnsupportedInstruction) {
+        return {
+          address,
+          opcode,
+          instruction: `unsupported: ${error.message} (opcode ${hex(opcode, 4)})`,
+          cycles: 0,
+          halt: "unsupported-opcode",
+        };
+      }
+      throw error;
+    }
+  }
+
+  recordTrace(entry: EmulatorTraceEntry): void {
+    if (this.traceLimit <= 0) return;
+    this.trace.push(entry);
+    if (this.trace.length > this.traceLimit) this.trace.shift();
+  }
+
+  private execute(op: number): ExecResult {
+    const top = (op >> 12) & 0xf;
+    switch (top) {
+      case 0x0:
+        return this.execGroup0(op);
+      case 0x1:
+      case 0x2:
+      case 0x3:
+        return this.execMove(op);
+      case 0x4:
+        return this.execGroup4(op);
+      case 0x5:
+        return this.execGroup5(op);
+      case 0x6:
+        return this.execBcc(op);
+      case 0x7:
+        return this.execMoveq(op);
+      case 0x8:
+        return this.execGroup8(op);
+      case 0x9:
+        return this.execAddSub(op, true);
+      case 0xa:
+        return { text: "line-a exception", cycles: 34, halt: "line-a" };
+      case 0xb:
+        return this.execGroupB(op);
+      case 0xc:
+        return this.execGroupC(op);
+      case 0xd:
+        return this.execAddSub(op, false);
+      case 0xe:
+        return this.execShift(op);
+      default:
+        return { text: "line-f exception", cycles: 34, halt: "line-f" };
+    }
+  }
+
+  // --- Группа 0: immediate / bit ops / MOVEP ---
+
+  private execGroup0(op: number): ExecResult {
+    const high = op & 0xff00;
+
+    // ORI/ANDI/EORI to CCR/SR
+    if (high === 0x0000 || high === 0x0200 || high === 0x0a00) {
+      const name = high === 0x0000 ? "ori" : high === 0x0200 ? "andi" : "eori";
+      if (op === 0x003c || op === 0x023c || op === 0x0a3c) {
+        const imm = this.fetch16() & 0xff;
+        const current = this.sr & 0xff;
+        const next =
+          high === 0x0000 ? current | imm : high === 0x0200 ? current & imm : current ^ imm;
+        this.sr = (this.sr & ~0x1f) | (next & 0x1f);
+        return { text: `${name} #${hex(imm, 2)}, ccr`, cycles: 20 };
+      }
+      if (op === 0x007c || op === 0x027c || op === 0x0a7c) {
+        const imm = this.fetch16();
+        const next =
+          high === 0x0000 ? this.sr | imm : high === 0x0200 ? this.sr & imm : this.sr ^ imm;
+        this.sr = next & 0xffff;
+        return { text: `${name} #${hex(imm, 4)}, sr`, cycles: 20 };
+      }
+    }
+
+    // BTST/BCHG/BCLR/BSET (static)
+    if (high === 0x0800) {
+      return this.execBitOp(op, false);
+    }
+    // BTST/BCHG/BCLR/BSET (dynamic) и MOVEP
+    if ((op & 0xf100) === 0x0100) {
+      return this.execBitOp(op, true);
+    }
+
+    const immNames: Record<number, string> = {
+      0x0000: "ori",
+      0x0200: "andi",
+      0x0400: "subi",
+      0x0600: "addi",
+      0x0a00: "eori",
+      0x0c00: "cmpi",
+    };
+    const name = Object.hasOwn(immNames, high) ? immNames[high] : undefined;
+    if (name) {
+      const sizeBits = (op >> 6) & 3;
+      if (sizeBits === 3) this.unsupported(`${name} with invalid size`);
+      const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+      const imm = size === 4 ? this.fetch32() : this.fetch16();
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, size);
+      const dst = ea.read();
+      let result: number;
+      if (name === "ori") result = this.setLogicFlags(dst | imm, size);
+      else if (name === "andi") result = this.setLogicFlags(dst & imm, size);
+      else if (name === "eori") result = this.setLogicFlags(dst ^ imm, size);
+      else if (name === "addi") result = this.setAddFlags(dst, imm, size);
+      else if (name === "subi") result = this.setSubFlags(dst, imm, size);
+      else result = this.setSubFlags(dst, imm, size, false);
+      if (name !== "cmpi") ea.write(result);
+      return {
+        text: `${name}.${sizeSuffix(size)} #${hex(imm & sizeMask(size), size * 2)}, ${this.eaText(mode, reg)}`,
+        cycles: 8 + this.eaCycles(mode),
+      };
+    }
+
+    return this.unsupported(`group 0 opcode ${hex(op, 4)}`);
+  }
+
+  private eaText(mode: number, reg: number): string {
+    if (mode === 0) return `d${reg}`;
+    if (mode === 1) return `a${reg}`;
+    if (mode === 2) return `(a${reg})`;
+    if (mode === 3) return `(a${reg})+`;
+    if (mode === 4) return `-(a${reg})`;
+    if (mode === 7 && reg === 1) return "(abs.l)";
+    if (mode === 7 && reg === 0) return "(abs.w)";
+    return `(ea ${mode}/${reg})`;
+  }
+
+  private execBitOp(op: number, dynamic: boolean): ExecResult {
+    const mode = (op >> 3) & 7;
+    const eaReg = op & 7;
+
+    if (dynamic && mode === 1) {
+      // MOVEP
+      const dn = (op >> 9) & 7;
+      const kind = (op >> 6) & 3;
+      const disp = signExtend16(this.fetch16());
+      const base = (this.a[eaReg] + disp) >>> 0;
+      if (kind === 0 || kind === 1) {
+        let value = 0;
+        const count = kind === 1 ? 4 : 2;
+        for (let i = 0; i < count; i++) {
+          value = ((value << 8) | this.memory.read8((base + i * 2) & ADDRESS_MASK)) >>> 0;
+        }
+        if (kind === 0) this.d[dn] = writePartial(this.d[dn], signExtend16(value & 0xffff), 2);
+        else this.d[dn] = value >>> 0;
+      } else {
+        const count = kind === 3 ? 4 : 2;
+        const value = this.d[dn] >>> 0;
+        for (let i = 0; i < count; i++) {
+          const shift = (count - 1 - i) * 8;
+          this.writeMem((base + i * 2) & ADDRESS_MASK, (value >>> shift) & 0xff, 1);
+        }
+      }
+      const suffix = kind === 1 || kind === 3 ? "l" : "w";
+      return { text: `movep.${suffix} d${dn}, (${hex(disp, 4)},a${eaReg})`, cycles: 16 };
+    }
+
+    const type = (op >> 6) & 3; // 0 btst, 1 bchg, 2 bclr, 3 bset
+    const bitNumber = dynamic ? this.d[(op >> 9) & 7] : this.fetch16();
+    const ea = this.resolveEa(mode, eaReg, 1);
+    const name = type === 0 ? "btst" : type === 1 ? "bchg" : type === 2 ? "bclr" : "bset";
+
+    if (ea.kind === "dreg") {
+      const index = ea.reg;
+      const bit = bitNumber & 31;
+      const value = this.d[index] >>> 0;
+      const oldBit = (value >>> bit) & 1;
+      this.setFlag(SR_Z, oldBit === 0);
+      const mask = (1 << bit) >>> 0;
+      if (type === 1) this.d[index] = (value ^ mask) >>> 0;
+      else if (type === 2) this.d[index] = (value & ~mask) >>> 0;
+      else if (type === 3) this.d[index] = (value | mask) >>> 0;
+      return { text: `${name} #${bit}, d${index}`, cycles: 6 };
+    }
+    if (ea.kind === "mem") {
+      const bit = bitNumber & 7;
+      const value = ea.read() & 0xff;
+      const oldBit = (value >>> bit) & 1;
+      this.setFlag(SR_Z, oldBit === 0);
+      if (type === 1) ea.write(value ^ (1 << bit));
+      else if (type === 2) ea.write(value & ~(1 << bit));
+      else if (type === 3) ea.write(value | (1 << bit));
+      return { text: `${name} #${bit}, ${this.eaText(mode, eaReg)}`, cycles: 8 + this.eaCycles(mode) };
+    }
+    return this.unsupported(`${name} with invalid destination ${mode}/${eaReg}`);
+  }
+
+  // --- MOVE / MOVEA ---
+
+  private execMove(op: number): ExecResult {
+    const sizeBits = (op >> 12) & 3;
+    const size: EmulatorSize = sizeBits === 1 ? 1 : sizeBits === 3 ? 2 : 4;
+    const destMode = (op >> 6) & 7;
+    const destReg = (op >> 9) & 7;
+    const srcMode = (op >> 3) & 7;
+    const srcReg = op & 7;
+    const suffix = sizeSuffix(size);
+
+    const src = this.resolveEa(srcMode, srcReg, size);
+    const value = src.read() & sizeMask(size);
+
+    if (destMode === 1) {
+      const v = size === 2 ? signExtend16(value) : value;
+      this.a[destReg] = v >>> 0;
+      return {
+        text: `movea.${suffix} ${this.eaText(srcMode, srcReg)}, a${destReg}`,
+        cycles: 4 + this.eaCycles(srcMode),
+      };
+    }
+
+    const dest = this.resolveEa(destMode, destReg, size);
+    if (dest.kind !== "dreg" && dest.kind !== "mem") {
+      this.unsupported(`MOVE with invalid destination mode ${destMode}/${destReg}`);
+    }
+    dest.write(value);
+    this.setLogicFlags(value, size);
+    return {
+      text: `move.${suffix} ${this.eaText(srcMode, srcReg)}, ${this.eaText(destMode, destReg)}`,
+      cycles: 4 + this.eaCycles(srcMode) + this.eaCycles(destMode),
+    };
+  }
+
+  private execMoveq(op: number): ExecResult {
+    const reg = (op >> 9) & 7;
+    const imm = signExtend8(op & 0xff) >>> 0;
+    this.d[reg] = imm;
+    this.setLogicFlags(imm, 4);
+    return { text: `moveq #${hex(op & 0xff, 2)}, d${reg}`, cycles: 4 };
+  }
+
+  // --- Группа 4: misc ---
+
+  private execGroup4(op: number): ExecResult {
+    // MOVE from SR / to CCR / to SR
+    if ((op & 0xffc0) === 0x40c0) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 2);
+      if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("MOVE from SR with invalid destination");
+      ea.write(this.sr & 0xffff);
+      return { text: `move.w sr, ${this.eaText(mode, reg)}`, cycles: 6 + this.eaCycles(mode) };
+    }
+    if ((op & 0xffc0) === 0x44c0) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 2);
+      const value = ea.read() & 0xffff;
+      this.sr = (this.sr & ~0x1f) | (value & 0x1f);
+      return { text: `move.w ${this.eaText(mode, reg)}, ccr`, cycles: 12 + this.eaCycles(mode) };
+    }
+    if ((op & 0xffc0) === 0x46c0) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 2);
+      this.sr = ea.read() & 0xffff;
+      return { text: `move.w ${this.eaText(mode, reg)}, sr`, cycles: 12 + this.eaCycles(mode) };
+    }
+
+    // LINK / UNLK
+    if ((op & 0xfff8) === 0x4e50) {
+      const an = op & 7;
+      const disp = signExtend16(this.fetch16());
+      this.a[7] = (this.a[7] - 4) >>> 0;
+      this.writeMem(this.a[7], this.a[an], 4);
+      this.a[an] = this.a[7];
+      this.a[7] = (this.a[7] + disp) >>> 0;
+      return { text: `link a${an}, #${disp}`, cycles: 16 };
+    }
+    if ((op & 0xfff8) === 0x4e58) {
+      const an = op & 7;
+      this.a[7] = this.a[an] >>> 0;
+      this.a[an] = this.pop32();
+      return { text: `unlk a${an}`, cycles: 12 };
+    }
+    if ((op & 0xfff8) === 0x4e60) {
+      const an = op & 7;
+      this.usp = this.a[an] >>> 0;
+      return { text: `move.l a${an}, usp`, cycles: 4 };
+    }
+    if ((op & 0xfff8) === 0x4e68) {
+      const an = op & 7;
+      this.a[an] = (this.usp & 0xffffffff) >>> 0;
+      return { text: `move.l usp, a${an}`, cycles: 4 };
+    }
+
+    // TRAP #n
+    if ((op & 0xfff0) === 0x4e40) {
+      return { text: `trap #${op & 0xf}`, cycles: 34, halt: "trap" };
+    }
+
+    switch (op) {
+      case 0x4e70:
+        return { text: "reset", cycles: 132 };
+      case 0x4e71:
+        return { text: "nop", cycles: 4 };
+      case 0x4e72: {
+        const imm = this.fetch16();
+        this.sr = imm & 0xffff;
+        return { text: `stop #${hex(imm, 4)}`, cycles: 4, halt: "stop" };
+      }
+      case 0x4e73: {
+        const newSr = this.pop16();
+        const newPc = this.pop32();
+        this.sr = newSr & 0xffff;
+        this.pc = newPc >>> 0;
+        return { text: "rte", cycles: 20 };
+      }
+      case 0x4e75: {
+        const ret = this.pop32();
+        this.pc = ret;
+        return { text: "rts", cycles: 16, ...(ret === 0 ? { halt: "returned" as const } : {}) };
+      }
+      case 0x4e76: {
+        if (this.flag(SR_V) !== 0) return { text: "trapv", cycles: 34, halt: "trap" };
+        return { text: "trapv", cycles: 4 };
+      }
+      case 0x4e77: {
+        const ccr = this.pop16();
+        this.sr = (this.sr & ~0x1f) | (ccr & 0x1f);
+        this.pc = this.pop32();
+        return { text: "rtr", cycles: 20 };
+      }
+      case 0x4afc:
+        return { text: "illegal", cycles: 34, halt: "illegal" };
+      default:
+        break;
+    }
+
+    // JSR / JMP
+    if ((op & 0xffc0) === 0x4e80 || (op & 0xffc0) === 0x4ec0) {
+      const isCall = (op & 0xffc0) === 0x4e80;
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      if (mode === 0 || mode === 1 || (mode === 7 && reg >= 4)) {
+        this.unsupported(`${isCall ? "JSR" : "JMP"} with invalid effective address`);
+      }
+      const target = this.resolveEa(mode, reg, 4);
+      if (isCall) {
+        this.push32(this.pc);
+        this.pc = target.address >>> 0;
+      } else {
+        this.pc = target.address >>> 0;
+      }
+      return {
+        text: `${isCall ? "jsr" : "jmp"} ${this.eaText(mode, reg)}`,
+        cycles: isCall ? 16 : 8,
+      };
+    }
+
+    // EXT.W / EXT.L (до MOVEM: их маски пересекаются при mode=0/Dn)
+    if ((op & 0xfff8) === 0x4880) {
+      const reg = op & 7;
+      const value = signExtend8(this.d[reg] & 0xff);
+      this.d[reg] = writePartial(this.d[reg], value, 2);
+      this.setLogicFlags(value, 2);
+      return { text: `ext.w d${reg}`, cycles: 4 };
+    }
+    if ((op & 0xfff8) === 0x48c0) {
+      const reg = op & 7;
+      const value = signExtend16(this.d[reg] & 0xffff);
+      this.d[reg] = value >>> 0;
+      this.setLogicFlags(value, 4);
+      return { text: `ext.l d${reg}`, cycles: 4 };
+    }
+
+    // MOVEM
+    if ((op & 0xff80) === 0x4880 || (op & 0xff80) === 0x4c80) {
+      return this.execMovem(op);
+    }
+
+    // SWAP Dn
+    if ((op & 0xfff8) === 0x4840) {
+      const reg = op & 7;
+      const value = this.d[reg] >>> 0;
+      const swapped = (((value & 0xffff) << 16) | (value >>> 16)) >>> 0;
+      this.d[reg] = swapped;
+      this.setLogicFlags(swapped, 4);
+      return { text: `swap d${reg}`, cycles: 4 };
+    }
+
+    // PEA
+    if ((op & 0xffc0) === 0x4840) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 4);
+      if (ea.kind !== "mem" && ea.kind !== "areg") this.unsupported("PEA with invalid effective address");
+      this.push32(ea.address);
+      return { text: `pea ${this.eaText(mode, reg)}`, cycles: 12 + this.eaCycles(mode) };
+    }
+
+    // LEA
+    if ((op & 0xf1c0) === 0x41c0) {
+      const an = (op >> 9) & 7;
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      if (mode === 0 || (mode === 7 && reg >= 4)) this.unsupported("LEA with invalid effective address");
+      const ea = this.resolveEa(mode, reg, 4);
+      this.a[an] = ea.address >>> 0;
+      return {
+        text: `lea ${this.eaText(mode, reg)}, a${an}`,
+        cycles: 4 + this.eaCycles(mode),
+      };
+    }
+
+    // TST
+    if ((op & 0xff00) === 0x4a00 && (op & 0x00c0) !== 0x00c0) {
+      const sizeBits = (op >> 6) & 3;
+      const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, size);
+      this.setLogicFlags(ea.read(), size);
+      return { text: `tst.${sizeSuffix(size)} ${this.eaText(mode, reg)}`, cycles: 4 + this.eaCycles(mode) };
+    }
+
+    // TAS
+    if ((op & 0xffc0) === 0x4ac0) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 1);
+      if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("TAS with invalid effective address");
+      const value = ea.read() & 0xff;
+      this.setLogicFlags(value, 1);
+      ea.write(value | 0x80);
+      return { text: `tas ${this.eaText(mode, reg)}`, cycles: 4 + this.eaCycles(mode) };
+    }
+
+    // NBCD
+    if ((op & 0xffc0) === 0x4800) {
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, 1);
+      if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("NBCD with invalid effective address");
+      const value = ea.read() & 0xff;
+      const result = this.bcdSubtract(0, value, this.flag(SR_X));
+      ea.write(result);
+      return { text: `nbcd ${this.eaText(mode, reg)}`, cycles: 6 + this.eaCycles(mode) };
+    }
+
+    // CLR / NEG / NEGX / NOT
+    const group4 = op & 0xff00;
+    if (group4 === 0x4000 || group4 === 0x4200 || group4 === 0x4400 || group4 === 0x4600) {
+      const sizeBits = (op >> 6) & 3;
+      if (sizeBits === 3) this.unsupported(`group 4 ${hex(group4, 4)} with invalid size`);
+      const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      const ea = this.resolveEa(mode, reg, size);
+      if (ea.kind !== "dreg" && ea.kind !== "mem") {
+        this.unsupported(`group 4 op with invalid destination ${mode}/${reg}`);
+      }
+      let name: string;
+      let result: number;
+      if (group4 === 0x4200) {
+        name = "clr";
+        this.setFlag(SR_N, false);
+        this.setFlag(SR_Z, true);
+        this.setFlag(SR_V, false);
+        this.setFlag(SR_C, false);
+        result = 0;
+      } else if (group4 === 0x4400) {
+        name = "neg";
+        result = this.setSubFlags(0, ea.read(), size);
+      } else if (group4 === 0x4000) {
+        name = "negx";
+        result = this.setSubFlags(0, ea.read(), size, true, this.flag(SR_X), true);
+      } else {
+        name = "not";
+        result = this.setLogicFlags(~ea.read(), size);
+      }
+      ea.write(result);
+      return {
+        text: `${name}.${sizeSuffix(size)} ${this.eaText(mode, reg)}`,
+        cycles: 6 + this.eaCycles(mode),
+      };
+    }
+
+    return this.unsupported(`group 4 opcode ${hex(op, 4)}`);
+  }
+
+  private execMovem(op: number): ExecResult {
+    const toMemory = (op & 0xff80) === 0x4880;
+    const longSize = (op & 0x0040) !== 0;
+    const size: EmulatorSize = longSize ? 4 : 2;
+    const mask = this.fetch16();
+    const mode = (op >> 3) & 7;
+    const reg = op & 7;
+
+    if (toMemory) {
+      if (mode === 0 || mode === 1 || mode === 3 || (mode === 7 && (reg === 2 || reg === 3 || reg >= 4))) {
+        this.unsupported("MOVEM to memory with invalid effective address");
+      }
+      if (mode === 4) {
+        const an = reg;
+        let count = 0;
+        for (let i = 0; i < 16; i++) {
+          if ((mask & (1 << i)) === 0) continue;
+          const targetReg = i < 8 ? 7 - i : 15 - i;
+          const value = i < 8 ? this.a[targetReg] : this.d[targetReg];
+          this.a[an] = (this.a[an] - size) >>> 0;
+          this.writeMem(this.a[an], value, size);
+          count++;
+        }
+        return { text: `movem.${longSize ? "l" : "w"} ..., -(a${an})`, cycles: 8 + count * 4 };
+      }
+      let address: number;
+      if (mode === 3) {
+        address = this.a[reg] >>> 0;
+      } else {
+        address = this.resolveEa(mode, reg, size).address >>> 0;
+      }
+      let count = 0;
+      for (let i = 0; i < 16; i++) {
+        if ((mask & (1 << i)) === 0) continue;
+        const value = i < 8 ? this.d[i] : this.a[i - 8];
+        this.writeMem(address, value, size);
+        address = (address + size) >>> 0;
+        count++;
+      }
+      if (mode === 3) this.a[reg] = address;
+      return { text: `movem.${longSize ? "l" : "w"} ..., ${this.eaText(mode, reg)}`, cycles: 8 + count * 4 };
+    }
+
+    if (mode === 0 || mode === 1 || mode === 4 || (mode === 7 && (reg === 4 || reg > 4))) {
+      this.unsupported("MOVEM to registers with invalid effective address");
+    }
+    let address: number;
+    if (mode === 3) {
+      address = this.a[reg] >>> 0;
+    } else {
+      address = this.resolveEa(mode, reg, size).address >>> 0;
+    }
+    let count = 0;
+    for (let i = 0; i < 16; i++) {
+      if ((mask & (1 << i)) === 0) continue;
+      const raw = this.readMem(address, size);
+      const value = size === 2 ? signExtend16(raw) >>> 0 : raw >>> 0;
+      if (i < 8) this.d[i] = value;
+      else this.a[i - 8] = value;
+      address = (address + size) >>> 0;
+      count++;
+    }
+    if (mode === 3) this.a[reg] = address;
+    return { text: `movem.${longSize ? "l" : "w"} ${this.eaText(mode, reg)}, ...`, cycles: 12 + count * 4 };
+  }
+
+  // --- Группа 5: ADDQ/SUBQ/DBcc/Scc ---
+
+  private execGroup5(op: number): ExecResult {
+    const mode = (op >> 3) & 7;
+    const reg = op & 7;
+    const sizeBits = (op >> 6) & 3;
+    const cc = (op >> 8) & 0xf;
+
+    if (sizeBits === 3) {
+      if (mode === 1) {
+        // DBcc
+        const extAddr = this.pc;
+        const disp = signExtend16(this.fetch16());
+        const name = `db${CONDITION_NAMES[cc]}`;
+        if (!this.condition(cc)) {
+          const low = ((this.d[reg] & 0xffff) - 1) & 0xffff;
+          this.d[reg] = ((this.d[reg] & 0xffff0000) | low) >>> 0;
+          if (low !== 0xffff) {
+            this.pc = (extAddr + disp) >>> 0;
+            return { text: `${name} d${reg}, ${hex(this.pc)}`, cycles: 12 };
+          }
+        }
+        return { text: `${name} d${reg}, ${hex((extAddr + disp) >>> 0)}`, cycles: 8 };
+      }
+      // Scc
+      if (mode === 1 || (mode === 7 && reg >= 4)) {
+        this.unsupported(`Scc with invalid effective address ${mode}/${reg}`);
+      }
+      const ea = this.resolveEa(mode, reg, 1);
+      ea.write(this.condition(cc) ? 0xff : 0x00);
+      return {
+        text: `s${CONDITION_NAMES[cc]} ${this.eaText(mode, reg)}`,
+        cycles: 6 + this.eaCycles(mode),
+      };
+    }
+
+    const isSub = (op & 0x0100) !== 0;
+    const rawData = (op >> 9) & 7;
+    const data = rawData === 0 ? 8 : rawData;
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+    const name = isSub ? "subq" : "addq";
+
+    if (mode === 1) {
+      this.a[reg] = (isSub ? this.a[reg] - data : this.a[reg] + data) >>> 0;
+      return { text: `${name}.l #${data}, a${reg}`, cycles: 8 };
+    }
+    const ea = this.resolveEa(mode, reg, size);
+    if (ea.kind !== "dreg" && ea.kind !== "mem") {
+      this.unsupported(`${name} with invalid destination ${mode}/${reg}`);
+    }
+    const dst = ea.read();
+    const result = isSub ? this.setSubFlags(dst, data, size) : this.setAddFlags(dst, data, size);
+    ea.write(result);
+    return {
+      text: `${name}.${sizeSuffix(size)} #${data}, ${this.eaText(mode, reg)}`,
+      cycles: 4 + this.eaCycles(mode),
+    };
+  }
+
+  // --- Bcc / BRA / BSR ---
+
+  private execBcc(op: number): ExecResult {
+    const cc = (op >> 8) & 0xf;
+    const disp8 = op & 0xff;
+    const nextAddr = this.pc;
+    let target: number;
+    let suffix: "s" | "w";
+    if (disp8 === 0) {
+      const disp = signExtend16(this.fetch16());
+      target = (nextAddr + disp) >>> 0;
+      suffix = "w";
+    } else {
+      target = (nextAddr + signExtend8(disp8)) >>> 0;
+      suffix = "s";
+    }
+
+    if (cc === 0) {
+      this.pc = target;
+      return { text: `bra.${suffix} ${hex(target)}`, cycles: 10 };
+    }
+    if (cc === 1) {
+      this.push32(this.pc);
+      this.pc = target;
+      return { text: `bsr.${suffix} ${hex(target)}`, cycles: 18 };
+    }
+    const taken = this.condition(cc);
+    if (taken) this.pc = target;
+    return {
+      text: `b${CONDITION_NAMES[cc]}.${suffix} ${hex(target)}${taken ? "" : " (not taken)"}`,
+      cycles: taken ? 10 : 8,
+    };
+  }
+
+  // --- Группа 8: OR / DIVU / DIVS ---
+
+  private execGroup8(op: number): ExecResult {
+    const reg = (op >> 9) & 7;
+    const opmode = (op >> 6) & 7;
+    const mode = (op >> 3) & 7;
+    const eaReg = op & 7;
+
+    // SBCD overlap с OR Dn,Dn (mode 0/1, размер byte)
+    if ((op & 0xf1f0) === 0x8100) {
+      return this.execAbcd(op, true);
+    }
+
+    if (opmode === 3 || opmode === 7) {
+      const isSigned = opmode === 7;
+      const ea = this.resolveEa(mode, eaReg, 2);
+      const divisorRaw = ea.read() & 0xffff;
+      const name = isSigned ? "divs" : "divu";
+      const dividend = this.d[reg] | 0;
+      const dividendUnsigned = this.d[reg] >>> 0;
+
+      if (isSigned) {
+        const divisor = signExtend16(divisorRaw);
+        if (divisor === 0) return { text: `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`, cycles: 4, halt: "division-by-zero" };
+        const quotient = Math.trunc(dividend / divisor);
+        if (quotient < -32768 || quotient > 32767) {
+          this.setFlag(SR_V, true);
+          this.setFlag(SR_C, false);
+        } else {
+          const remainder = dividend % divisor;
+          this.d[reg] = (((remainder & 0xffff) << 16) | (quotient & 0xffff)) >>> 0;
+          this.setFlag(SR_V, false);
+          this.setFlag(SR_C, false);
+          this.setFlag(SR_N, ((quotient & 0xffff) >>> 15) !== 0);
+          this.setFlag(SR_Z, (quotient & 0xffff) === 0);
+        }
+      } else {
+        const divisor = divisorRaw >>> 0;
+        if (divisor === 0) return { text: `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`, cycles: 4, halt: "division-by-zero" };
+        const quotient = Math.floor(dividendUnsigned / divisor);
+        if (quotient > 0xffff) {
+          this.setFlag(SR_V, true);
+          this.setFlag(SR_C, false);
+        } else {
+          const remainder = dividendUnsigned % divisor;
+          this.d[reg] = (((remainder & 0xffff) << 16) | (quotient & 0xffff)) >>> 0;
+          this.setFlag(SR_V, false);
+          this.setFlag(SR_C, false);
+          this.setFlag(SR_N, ((quotient & 0xffff) >>> 15) !== 0);
+          this.setFlag(SR_Z, (quotient & 0xffff) === 0);
+        }
+      }
+      return {
+        text: `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`,
+        cycles: (isSigned ? 154 : 140) + this.eaCycles(mode),
+      };
+    }
+
+    const direction = (opmode & 4) !== 0;
+    const sizeBits = opmode & 3;
+    if (sizeBits === 3) this.unsupported(`OR opmode ${opmode}`);
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+    if (!direction) {
+      const ea = this.resolveEa(mode, eaReg, size);
+      const result = this.setLogicFlags((this.d[reg] | ea.read()) >>> 0, size);
+      this.d[reg] = writePartial(this.d[reg], result, size);
+    } else {
+      if (mode === 0 || (mode === 7 && eaReg >= 4)) this.unsupported("OR with invalid destination");
+      const ea = this.resolveEa(mode, eaReg, size);
+      const result = this.setLogicFlags((ea.read() | this.d[reg]) >>> 0, size);
+      ea.write(result);
+    }
+    return {
+      text: `or.${sizeSuffix(size)} ${this.eaText(mode, eaReg)}, d${reg}`,
+      cycles: 4 + this.eaCycles(mode),
+    };
+  }
+
+  // --- Группа 9/D: SUB/ADD (SUBA/ADDA/SUBX/ADDX/SBCD) и ABCD в C ---
+
+  private execAddSub(op: number, isSub: boolean): ExecResult {
+    const reg = (op >> 9) & 7;
+    const opmode = (op >> 6) & 7;
+    const mode = (op >> 3) & 7;
+    const eaReg = op & 7;
+    const direction = (opmode & 4) !== 0;
+
+    // ADDA / SUBA (opmode 3/7; проверяется раньше ADDX/SUBX, т.к. opmode 7 имеет бит direction)
+    if (opmode === 3 || opmode === 7) {
+      const size: EmulatorSize = opmode === 3 ? 2 : 4;
+      const ea = this.resolveEa(mode, eaReg, size);
+      const raw = ea.read() & sizeMask(size);
+      const value = size === 2 ? signExtend16(raw) >>> 0 : raw >>> 0;
+      this.a[reg] = (isSub ? this.a[reg] - value : this.a[reg] + value) >>> 0;
+      return {
+        text: `${isSub ? "suba" : "adda"}.${size === 2 ? "w" : "l"} ${this.eaText(mode, eaReg)}, a${reg}`,
+        cycles: 8 + this.eaCycles(mode),
+      };
+    }
+
+    // SUBX / ADDX (register и predecrement memory формы)
+    if (direction && (mode === 0 || mode === 1)) {
+      return this.execAddxSubx(op, isSub);
+    }
+
+    const sizeBits = opmode & 3;
+    if (sizeBits === 3) this.unsupported(`${isSub ? "SUB" : "ADD"} opmode ${opmode}`);
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+    const name = isSub ? "sub" : "add";
+
+    if (!direction) {
+      const ea = this.resolveEa(mode, eaReg, size);
+      const src = ea.read();
+      const result = isSub
+        ? this.setSubFlags(this.d[reg], src, size)
+        : this.setAddFlags(this.d[reg], src, size);
+      this.d[reg] = writePartial(this.d[reg], result, size);
+      return {
+        text: `${name}.${sizeSuffix(size)} ${this.eaText(mode, eaReg)}, d${reg}`,
+        cycles: 4 + this.eaCycles(mode),
+      };
+    }
+    const ea = this.resolveEa(mode, eaReg, size);
+    const dst = ea.read();
+    const result = isSub
+      ? this.setSubFlags(dst, this.d[reg], size)
+      : this.setAddFlags(dst, this.d[reg], size);
+    ea.write(result);
+    return {
+      text: `${name}.${sizeSuffix(size)} d${reg}, ${this.eaText(mode, eaReg)}`,
+      cycles: 4 + this.eaCycles(mode),
+    };
+  }
+
+  private execAddxSubx(op: number, isSub: boolean): ExecResult {
+    const srcReg = (op >> 9) & 7;
+    const sizeBits = (op >> 6) & 3;
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+    const mode = (op >> 3) & 7;
+    const dstReg = op & 7;
+    const name = isSub ? "subx" : "addx";
+    const x = this.flag(SR_X);
+    const step = (reg: number): number => (size === 1 && reg === 7 ? 2 : size);
+
+    let src: number;
+    let dst: number;
+    if (mode === 0) {
+      src = this.d[srcReg] & sizeMask(size);
+      dst = this.d[dstReg] & sizeMask(size);
+    } else {
+      this.a[srcReg] = (this.a[srcReg] - step(srcReg)) >>> 0;
+      src = this.readMem(this.a[srcReg], size);
+      this.a[dstReg] = (this.a[dstReg] - step(dstReg)) >>> 0;
+      dst = this.readMem(this.a[dstReg], size);
+    }
+    const result = isSub
+      ? this.setSubFlags(dst, src, size, true, x, true)
+      : this.setAddFlags(dst, src, size, x, true);
+    if (mode === 0) this.d[dstReg] = writePartial(this.d[dstReg], result, size);
+    else this.writeMem(this.a[dstReg], result, size);
+    return {
+      text: `${name}.${sizeSuffix(size)} ${mode === 0 ? `d${srcReg}, d${dstReg}` : `-(a${srcReg}), -(a${dstReg})`}`,
+      cycles: 4 + (mode === 0 ? 0 : 8),
+    };
+  }
+
+  private bcdSubtract(dst: number, src: number, x: number): number {
+    let lo = (dst & 0xf) - (src & 0xf) - x;
+    let borrow = 0;
+    if (lo < 0) {
+      lo += 10;
+      borrow = 1;
+    }
+    let hi = ((dst >> 4) & 0xf) - ((src >> 4) & 0xf) - borrow;
+    let carryOut = 0;
+    if (hi < 0) {
+      hi += 10;
+      carryOut = 1;
+    }
+    const result = ((hi & 0xf) << 4) | (lo & 0xf);
+    this.setFlag(SR_C, carryOut !== 0);
+    this.setFlag(SR_X, carryOut !== 0);
+    this.setFlag(SR_N, (result & 0x80) !== 0);
+    this.setFlag(SR_Z, result === 0 ? this.flag(SR_Z) !== 0 : false);
+    this.setFlag(SR_V, false);
+    return result;
+  }
+
+  private execAbcd(op: number, isSub: boolean): ExecResult {
+    const srcReg = (op >> 9) & 7;
+    const mode = (op >> 3) & 7;
+    const dstReg = op & 7;
+    const x = this.flag(SR_X);
+    let src: number;
+    let dst: number;
+    if (mode === 0) {
+      src = this.d[srcReg] & 0xff;
+      dst = this.d[dstReg] & 0xff;
+    } else {
+      this.a[srcReg] = (this.a[srcReg] - 1) >>> 0;
+      src = this.readMem(this.a[srcReg], 1) & 0xff;
+      this.a[dstReg] = (this.a[dstReg] - 1) >>> 0;
+      dst = this.readMem(this.a[dstReg], 1) & 0xff;
+    }
+
+    let result: number;
+    if (isSub) {
+      result = this.bcdSubtract(dst, src, x);
+    } else {
+      let lo = (dst & 0xf) + (src & 0xf) + x;
+      const carryLo = lo > 9 ? 1 : 0;
+      lo %= 10;
+      let hi = ((dst >> 4) & 0xf) + ((src >> 4) & 0xf) + carryLo;
+      const carryOut = hi > 9 ? 1 : 0;
+      hi %= 10;
+      result = ((hi & 0xf) << 4) | (lo & 0xf);
+      this.setFlag(SR_C, carryOut !== 0);
+      this.setFlag(SR_X, carryOut !== 0);
+      this.setFlag(SR_N, (result & 0x80) !== 0);
+      this.setFlag(SR_Z, result === 0 ? this.flag(SR_Z) !== 0 : false);
+      this.setFlag(SR_V, false);
+    }
+
+    if (mode === 0) this.d[dstReg] = writePartial(this.d[dstReg], result, 1);
+    else this.writeMem(this.a[dstReg], result, 1);
+    const name = isSub ? "sbcd" : "abcd";
+    return {
+      text: `${name} ${mode === 0 ? `d${srcReg}, d${dstReg}` : `-(a${srcReg}), -(a${dstReg})`}`,
+      cycles: 6 + (mode === 0 ? 0 : 8),
+    };
+  }
+
+  // --- Группа B: CMP/CMPA/CMPM/EOR ---
+
+  private execGroupB(op: number): ExecResult {
+    const reg = (op >> 9) & 7;
+    const opmode = (op >> 6) & 7;
+    const mode = (op >> 3) & 7;
+    const eaReg = op & 7;
+
+    if (opmode === 3 || opmode === 7) {
+      const size: EmulatorSize = opmode === 3 ? 2 : 4;
+      const ea = this.resolveEa(mode, eaReg, size);
+      const raw = ea.read() & sizeMask(size);
+      const value = size === 2 ? signExtend16(raw) >>> 0 : raw >>> 0;
+      this.setSubFlags(this.a[reg], value, 4, false);
+      return {
+        text: `cmpa.${size === 2 ? "w" : "l"} ${this.eaText(mode, eaReg)}, a${reg}`,
+        cycles: 6 + this.eaCycles(mode),
+      };
+    }
+
+    const direction = (opmode & 4) !== 0;
+    const sizeBits = opmode & 3;
+    if (sizeBits === 3) this.unsupported(`CMP opmode ${opmode}`);
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+
+    if (!direction) {
+      const ea = this.resolveEa(mode, eaReg, size);
+      this.setSubFlags(this.d[reg], ea.read(), size, false);
+      return {
+        text: `cmp.${sizeSuffix(size)} ${this.eaText(mode, eaReg)}, d${reg}`,
+        cycles: 4 + this.eaCycles(mode),
+      };
+    }
+
+    if (mode === 1) {
+      // CMPM (Ax)+,(Ay)+: source — младшее поле reg, dest — старшее (bits 11-9)
+      const srcReg = eaReg;
+      const dstReg = reg;
+      const srcStep = size === 1 && srcReg === 7 ? 2 : size;
+      const dstStep = size === 1 && dstReg === 7 ? 2 : size;
+      const src = this.readMem(this.a[srcReg], size);
+      this.a[srcReg] = (this.a[srcReg] + srcStep) >>> 0;
+      const dst = this.readMem(this.a[dstReg], size);
+      this.a[dstReg] = (this.a[dstReg] + dstStep) >>> 0;
+      this.setSubFlags(dst, src, size, false);
+      return {
+        text: `cmpm.${sizeSuffix(size)} (a${srcReg})+, (a${dstReg})+`,
+        cycles: 12,
+      };
+    }
+
+    // EOR Dn,<ea>
+    if (mode === 0 || (mode === 7 && eaReg >= 4)) {
+      this.unsupported("EOR with invalid destination");
+    }
+    const ea = this.resolveEa(mode, eaReg, size);
+    const result = this.setLogicFlags((ea.read() ^ this.d[reg]) >>> 0, size);
+    ea.write(result);
+    return {
+      text: `eor.${sizeSuffix(size)} d${reg}, ${this.eaText(mode, eaReg)}`,
+      cycles: 4 + this.eaCycles(mode),
+    };
+  }
+
+  // --- Группа C: AND/MUL/EXG/ABCD ---
+
+  private execGroupC(op: number): ExecResult {
+    const reg = (op >> 9) & 7;
+    const opmode = (op >> 6) & 7;
+    const mode = (op >> 3) & 7;
+    const eaReg = op & 7;
+
+    // EXG
+    if ((op & 0xf1f8) === 0xc140) {
+      const other = op & 7;
+      const tmp = this.d[reg];
+      this.d[reg] = this.d[other];
+      this.d[other] = tmp;
+      return { text: `exg d${reg}, d${other}`, cycles: 6 };
+    }
+    if ((op & 0xf1f8) === 0xc148) {
+      const other = op & 7;
+      const tmp = this.a[reg];
+      this.a[reg] = this.a[other];
+      this.a[other] = tmp;
+      return { text: `exg a${reg}, a${other}`, cycles: 6 };
+    }
+    if ((op & 0xf1f8) === 0xc188) {
+      const other = op & 7;
+      const tmp = this.d[reg];
+      this.d[reg] = this.a[other];
+      this.a[other] = tmp;
+      return { text: `exg d${reg}, a${other}`, cycles: 6 };
+    }
+
+    // ABCD
+    if ((op & 0xf1f0) === 0xc100) {
+      return this.execAbcd(op, false);
+    }
+
+    // MULU / MULS
+    if (opmode === 3 || opmode === 7) {
+      const isSigned = opmode === 7;
+      const ea = this.resolveEa(mode, eaReg, 2);
+      const srcRaw = ea.read() & 0xffff;
+      let result: number;
+      if (isSigned) {
+        const a = signExtend16(this.d[reg] & 0xffff);
+        const b = signExtend16(srcRaw);
+        result = (a * b) >>> 0;
+      } else {
+        const a = this.d[reg] & 0xffff;
+        const b = srcRaw >>> 0;
+        result = (a * b) >>> 0;
+      }
+      this.d[reg] = result >>> 0;
+      this.setFlag(SR_N, (result >>> 31) !== 0);
+      this.setFlag(SR_Z, result === 0);
+      this.setFlag(SR_V, false);
+      this.setFlag(SR_C, false);
+      return {
+        text: `${isSigned ? "muls" : "mulu"}.w ${this.eaText(mode, eaReg)}, d${reg}`,
+        cycles: (isSigned ? 70 : 38) + this.eaCycles(mode),
+      };
+    }
+
+    const direction = (opmode & 4) !== 0;
+    const sizeBits = opmode & 3;
+    if (sizeBits === 3) this.unsupported(`AND opmode ${opmode}`);
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+
+    if (!direction) {
+      const ea = this.resolveEa(mode, eaReg, size);
+      const result = this.setLogicFlags((this.d[reg] & ea.read()) >>> 0, size);
+      this.d[reg] = writePartial(this.d[reg], result, size);
+    } else {
+      if (mode === 0 || (mode === 7 && eaReg >= 4)) this.unsupported("AND with invalid destination");
+      const ea = this.resolveEa(mode, eaReg, size);
+      const result = this.setLogicFlags((ea.read() & this.d[reg]) >>> 0, size);
+      ea.write(result);
+    }
+    return {
+      text: `and.${sizeSuffix(size)} ${this.eaText(mode, eaReg)}, d${reg}`,
+      cycles: 4 + this.eaCycles(mode),
+    };
+  }
+
+  // --- Группа E: сдвиги/вращения ---
+
+  private execShift(op: number): ExecResult {
+    const isMemory = (op & 0x00c0) === 0x00c0;
+    const directionLeft = (op & 0x0100) !== 0;
+
+    if (isMemory) {
+      const type = (op >> 9) & 3;
+      const mode = (op >> 3) & 7;
+      const reg = op & 7;
+      if (mode === 0 || mode === 1 || (mode === 7 && reg >= 4)) {
+        this.unsupported("memory shift with invalid effective address");
+      }
+      const ea = this.resolveEa(mode, reg, 1);
+      if (ea.kind !== "mem") this.unsupported("memory shift requires memory effective address");
+      const result = this.shiftValue(type, directionLeft, ea.read() & 0xff, 1, 1);
+      ea.write(result);
+      return {
+        text: `${SHIFT_NAMES[type]}${directionLeft ? "l" : "r"}.b ${this.eaText(mode, reg)}`,
+        cycles: 8 + this.eaCycles(mode),
+      };
+    }
+
+    const countField = (op >> 9) & 7;
+    const sizeBits = (op >> 6) & 3;
+    if (sizeBits === 3) this.unsupported("register shift with invalid size");
+    const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
+    const fromRegister = (op & 0x0020) !== 0;
+    const type = (op >> 3) & 3;
+    const reg = op & 7;
+    const count = fromRegister ? this.d[countField] & 63 : countField === 0 ? 8 : countField;
+    const result = this.shiftValue(type, directionLeft, this.d[reg] & sizeMask(size), size, count);
+    this.d[reg] = writePartial(this.d[reg], result, size);
+    return {
+      text: `${SHIFT_NAMES[type]}${directionLeft ? "l" : "r"}.${sizeSuffix(size)} #${count}, d${reg}`,
+      cycles: 6 + 2 * count,
+    };
+  }
+
+  private shiftValue(
+    type: number,
+    left: boolean,
+    value: number,
+    size: EmulatorSize,
+    count: number,
+  ): number {
+    const bits = size * 8;
+    const mask = sizeMask(size);
+    let v = value & mask;
+    let x = this.flag(SR_X);
+    let carry = 0;
+    const shifts = count & 63;
+    if (shifts === 0) {
+      this.setFlag(SR_V, false);
+      this.setFlag(SR_C, false);
+      return v >>> 0;
+    }
+    for (let i = 0; i < shifts; i++) {
+      if (type === 0) {
+        // AS
+        if (left) {
+          const out = (v >>> (bits - 1)) & 1;
+          v = (v << 1) & mask;
+          x = out;
+          carry = out;
+        } else {
+          const out = v & 1;
+          v = (signExtend(v, bits) >> 1) & mask;
+          x = out;
+          carry = out;
+        }
+      } else if (type === 1) {
+        // LS
+        if (left) {
+          const out = (v >>> (bits - 1)) & 1;
+          v = (v << 1) & mask;
+          x = out;
+          carry = out;
+        } else {
+          const out = v & 1;
+          v = (v >>> 1) & mask;
+          x = out;
+          carry = out;
+        }
+      } else if (type === 2) {
+        // ROX
+        if (left) {
+          const out = (v >>> (bits - 1)) & 1;
+          v = ((v << 1) | (x & 1)) & mask;
+          x = out;
+          carry = out;
+        } else {
+          const out = v & 1;
+          v = ((v >>> 1) | ((x & 1) << (bits - 1))) & mask;
+          x = out;
+          carry = out;
+        }
+      } else {
+        // RO
+        if (left) {
+          const out = (v >>> (bits - 1)) & 1;
+          v = ((v << 1) | out) & mask;
+          carry = out;
+        } else {
+          const out = v & 1;
+          v = ((v >>> 1) | (out << (bits - 1))) & mask;
+          carry = out;
+        }
+      }
+    }
+    this.setFlag(SR_C, carry !== 0);
+    this.setFlag(SR_V, false);
+    if (type !== 3) this.setFlag(SR_X, x !== 0);
+    this.setFlag(SR_N, ((v >>> (bits - 1)) & 1) !== 0);
+    this.setFlag(SR_Z, v === 0);
+    return v >>> 0;
+  }
+}
+
+function ioAccessList(map: Map<string, IoAccess>): IoAccess[] {
+  return [...map.values()].sort((a, b) => a.address - b.address || a.size - b.size);
+}
+
+function readVector32(rom: Buffer, offset: number): number | null {
+  if (rom.length < offset + 4) return null;
+  return rom.readUInt32BE(offset) >>> 0;
+}
+
+/**
+ * Запускает M68k-эмулятор на ROM с указанным адресом старта и лимитами.
+ * Детерминирован: одинаковые входные данные дают одинаковый результат.
+ */
+export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): EmulatorResult {
+  const maxSteps = options.maxSteps ?? 1000;
+  const traceLimit = options.traceLimit ?? 32;
+  const maxRecordedWrites = options.maxRecordedWrites ?? 500;
+  if (!Number.isInteger(maxSteps) || maxSteps < 1) {
+    throw new Error("maxSteps must be a positive integer");
+  }
+  if (options.maxCycles !== undefined && (!Number.isInteger(options.maxCycles) || options.maxCycles < 1)) {
+    throw new Error("maxCycles must be a positive integer");
+  }
+
+  const memory = new GenesisMemory(rom);
+  const state = new M68kState(memory, { maxRecordedWrites, traceLimit });
+  const warnings: string[] = [];
+
+  const vectorSsp = readVector32(rom, 0);
+  const vectorPc = readVector32(rom, 4);
+  const entryPoint = (options.entryPoint !== undefined ? options.entryPoint : (vectorPc ?? 0)) >>> 0;
+  const initialSsp =
+    vectorSsp !== null && vectorSsp >= WORK_RAM_START && vectorSsp <= 0xffffff ? vectorSsp : 0x00fffffc;
+  state.pc = entryPoint;
+  state.a[7] = initialSsp >>> 0;
+  state.sr = 0x2700;
+
+  const regs = options.initialRegisters;
+  if (regs) {
+    for (let i = 0; i < 8; i++) {
+      const d = regs[`d${i}` as EmulatorRegisterName];
+      if (d !== undefined) state.d[i] = d >>> 0;
+      const a = regs[`a${i}` as EmulatorRegisterName];
+      if (a !== undefined) state.a[i] = a >>> 0;
+    }
+    if (regs.sr !== undefined) state.sr = regs.sr & 0xffff;
+    if (regs.usp !== undefined) state.usp = regs.usp >>> 0;
+  }
+
+  for (const write of options.initialMemory ?? []) {
+    const size: EmulatorSize = write.size === 1 || write.size === 2 ? write.size : 4;
+    const address = write.address & ADDRESS_MASK;
+    if (size === 1) memory.write8(address, write.value);
+    else if (size === 2) memory.write16(address, write.value);
+    else memory.write32(address, write.value);
+  }
+
+  const sentinelReturn = options.sentinelReturn !== false;
+  if (sentinelReturn) {
+    // Сентинел 0 на стеке: RTS на него трактуется как возврат из функции.
+    state.a[7] = (state.a[7] - 4) >>> 0;
+    state.writeMem(state.a[7], 0, 4);
+  }
+
+  let stopReason: M68kStopReason = "step-limit";
+  let stopAddress = state.pc >>> 0;
+
+  while (true) {
+    if (state.steps >= maxSteps) {
+      stopReason = "step-limit";
+      stopAddress = state.pc >>> 0;
+      break;
+    }
+    if (options.maxCycles !== undefined && state.cycles >= options.maxCycles) {
+      stopReason = "cycle-limit";
+      stopAddress = state.pc >>> 0;
+      break;
+    }
+    const stepResult = state.step();
+    state.steps++;
+    state.cycles += stepResult.cycles;
+    state.recordTrace({
+      step: state.steps,
+      address: stepResult.address,
+      opcode: stepResult.opcode,
+      instruction: stepResult.instruction,
+      cycles: stepResult.cycles,
+    });
+    if (stepResult.halt) {
+      stopReason = stepResult.halt;
+      stopAddress = stepResult.address;
+      break;
+    }
+    if (options.maxCycles !== undefined && state.cycles >= options.maxCycles) {
+      stopReason = "cycle-limit";
+      stopAddress = state.pc >>> 0;
+      break;
+    }
+  }
+
+  const halted = stopReason !== "step-limit" && stopReason !== "cycle-limit";
+  if (memory.romWrites > 0) {
+    warnings.push(`Ignored ${memory.romWrites} write(s) to ROM (ROM is read-only in the emulator)`);
+  }
+  if (state.writesAreTruncated) {
+    warnings.push(`memoryWrites truncated to ${maxRecordedWrites} record(s)`);
+  }
+  warnings.push("Cycle counts are approximate (deterministic estimate, not hardware-accurate)");
+
+  return {
+    entryPoint,
+    steps: state.steps,
+    cycles: state.cycles,
+    halted,
+    stopReason,
+    stopAddress: stopAddress >>> 0,
+    registers: {
+      pc: state.pc >>> 0,
+      sr: state.sr & 0xffff,
+      usp: state.usp >>> 0,
+      d: Array.from(state.d, (v) => v >>> 0),
+      a: Array.from(state.a, (v) => v >>> 0),
+      flags: {
+        c: state.sr & SR_C ? true : false,
+        v: state.sr & SR_V ? true : false,
+        z: state.sr & SR_Z ? true : false,
+        n: state.sr & SR_N ? true : false,
+        x: state.sr & SR_X ? true : false,
+      },
+    },
+    ioReads: ioAccessList(memory.ioReads),
+    ioWrites: ioAccessList(memory.ioWrites),
+    romWrites: memory.romWrites,
+    memoryWriteCount: state.memoryWriteCount,
+    memoryWrites: state.memoryWrites,
+    memoryWritesTruncated: state.writesAreTruncated,
+    trace: state.trace,
+    warnings,
+  };
+}

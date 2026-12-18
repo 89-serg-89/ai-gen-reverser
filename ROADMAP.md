@@ -107,7 +107,7 @@
 
 - ~~Structured outputs (json_schema) для надёжности ответов LLM~~ (реализовано: `src/core/structured-output.ts`, `ChatOptions.responseFormat` в `LLMProvider`, fallback без `response_format` для несовместимых провайдеров)
 - ~~RAG на `knowledge/` — агент сам подтягивает документацию по VDP/звуку~~ (реализовано, 6.2: `src/core/knowledge.ts` — детерминированный BM25-подобный поиск по секциям Markdown, `KnowledgeSearchTool` (`search_knowledge`) в LLM-агентах, автоподстановка контекста в discovery-промпты, CLI `search-knowledge`)
-- `EmulatorStateTool` для валидации гипотез агента (запуск M68k эмулятора на N тактов)
+- ~~`EmulatorStateTool` для валидации гипотез агента (запуск M68k эмулятора на N тактов)~~ (реализовано, 6.3: `src/core/m68k-emulator.ts` — детерминированный эмулятор подмножества 68000 (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace/приближённые такты); `EmulatorStateTool` (`emulate_m68k`) + CLI `emulate <rom> [address] [maxSteps] [output-path]`; интеграция в LLM-discovery `LogicAnalyzerAgent`; документация `knowledge/emulator.md`)
 - Веб-интерфейс для просмотра извлечённых ассетов
 - Поддержка дополнительных форматов сжатия (Nemesis, Enigma, Kosinski)
 

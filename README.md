@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -99,7 +99,8 @@
 - Детерминированный перевод M68k → TypeScript (`src/core/m68k.ts`, `LogicConverterTool`): валидный TS-модуль с `M68kMemory`, регистрами, флагами и state machine по адресам инструкций (ветви/вызовы/циклы сохраняются); неподдерживаемые инструкции помечаются `// TODO(unsupported)` с предупреждениями — реализовано, 5.1
 - `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`): ключевые функции из `logic.functions`, LLM-поиска или детерминированного скана сигнатур ROM, осмысленные имена `camelCase` и комментарии `Description`/`Note: Detected signature` — реализовано, 5.2
 - Единый пайплайн `full-reverse`: инспекция + графика + звук (драйвер и треки) + логика → `extracted/<game>/manifest.json` и детерминированный `report.md`; ошибки секций отражаются в отчёте, не прерывая остальные — реализовано, 5.3
-- Автоматическое переименование `JSR`-целей и межфункциональный граф вызовов, `EmulatorStateTool` — planned, Этап 6
+- Встроенный детерминированный M68k-эмулятор (`src/core/m68k-emulator.ts`, `EmulatorStateTool` / `emulate_m68k`, CLI `emulate`): запуск подмножества 68000 на N инструкций/тактов с адреса (или reset PC), финальные регистры/флаги, trace, записи RAM и логирование I/O-обращений к VDP/контроллерам — реализовано, 6.3 (подробности и ограничения — `knowledge/emulator.md`)
+- Автоматическое переименование `JSR`-целей и межфункциональный граф вызовов — planned, Этап 6
 
 ### 📦 Инфраструктура
 
@@ -140,6 +141,7 @@
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
 | `LogicConverterTool`      | реализован (5.1) | Детерминированный перевод функции M68k (r2) в TypeScript-модуль  |
 | `KnowledgeSearchTool`     | реализован (6.2) | Поиск релевантных разделов в базе знаний `knowledge/` (RAG)       |
+| `EmulatorStateTool`       | реализован (6.3) | Запуск M68k-эмулятора на N инструкций для валидации гипотез       |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -160,6 +162,7 @@
 - **Валидация:** `zod` (схемы данных)
 - **Structured outputs (Этап 6):** `json_schema` (`response_format`) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
 - **RAG по `knowledge/` (Этап 6.2):** локальный детерминированный BM25-подобный поиск по секциям Markdown (`src/core/knowledge.ts`), инструмент `search_knowledge` и автоподстановка контекста в discovery-промпты LLM-агентов
+- **M68k-эмулятор (Этап 6.3):** детерминированное подмножество 68000 в `src/core/m68k-emulator.ts` (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace, приближённые такты); инструмент `emulate_m68k` для LLM-ветки `LogicAnalyzerAgent` и CLI `emulate`
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
 
@@ -221,6 +224,9 @@ docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - T
 
 # Поиск по базе знаний knowledge/ (Этап 6.2; RAG, без LLM и ROM)
 docker-compose run --rm ai-reverser search-knowledge GEMS music bank
+
+# Запуск M68k-эмулятора на N инструкций (Этап 6.3; без LLM; по умолчанию reset PC, 1000 шагов)
+docker-compose run --rm ai-reverser emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200
 ```
 
 ### 4. Результаты
@@ -254,6 +260,7 @@ workspace/extracted/dune/
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
 - `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
 - `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера, формат музыкальных банков/треков Dune для MIDI и SoundHunterAgent (реализовано, Этапы 4.1–4.3)
+- `emulator.md` — M68k-эмулятор для валидации гипотез: запуск, адресное пространство, результат, поддерживаемые инструкции, ограничения и типовые сценарии (реализовано, Этап 6.3)
 
 ### 🎮 Примеры использования
 
@@ -323,6 +330,18 @@ node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for
 ```
 
 Формат вызова: `analyze-function <rom-path> <address> [instructionCount] [output-path]`. Адрес задаётся hex-строкой (`0x4000`) или числом; `instructionCount` — от 1 до 1000 (по умолчанию 100); `output-path` — только внутри `workspace/extracted/`. Команда запускает `RomInspectorAgent` (определяет `<game>`), дизассемблирует функцию через `radare2` (`DisassemblerTool`) и детерминированно переводит её в валидный TS-модуль (`src/core/m68k.ts`, `LogicConverterTool`). Результат: `workspace/extracted/<game>/logic/sub_<addr>.ts` (для примера — `workspace/extracted/dune/logic/sub_4000.ts`). Неподдерживаемые инструкции не роняют конвертацию: в коде остаётся `// TODO(unsupported): ...`, а CLI печатает список предупреждений. Соглашения и ограничения — в `knowledge/m68k-to-ts.md`.
+
+#### Реализовано (Этап 6.3): `emulate`
+
+```bash
+# Выполнить до 200 инструкций с адреса 0x4000 через встроенный M68k-эмулятор
+node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200
+
+# С сохранением JSON-состояния (внутри workspace/extracted/)
+node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200 extracted/dune/logic/emulator_state.json
+```
+
+Формат вызова: `emulate <rom-path> [address] [maxSteps] [output-path]`. Без `address` старт берётся из reset PC (вектор `0x4`), `maxSteps` по умолчанию 1000 (до 100000). Эмулятор выполняет подмножество инструкций Motorola 68000 из сырых байт ROM, отдаёт финальные регистры/флаги, `stopReason` (`returned`, `step-limit`, `cycle-limit`, `unsupported-opcode` и др.), последние инструкции (`trace`), записи в RAM и агрегированные I/O-обращения к VDP/контроллерам (`ioReads`/`ioWrites`). I/O-чтения возвращают 0, VDP/Z80/прерывания не моделируются; такты приближённые. Инструмент `emulate_m68k` доступен LLM-ветке `LogicAnalyzerAgent` (без `outputPath`). Детали и ограничения — в `knowledge/emulator.md`.
 
 #### Работа с другой игрой
 

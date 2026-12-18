@@ -20,6 +20,7 @@
   - `analyze-function <rom> <address> [instructionCount] [outputPath]` — Этап 5.1: `RomInspectorAgent` → `LogicConverterTool` (r2 `DisassemblerTool` + детерминированный M68k→TS в `src/core/m68k.ts`) → `extracted/<game>/logic/sub_<addr>.ts`; `instructionCount` 1..1000 (по умолчанию 100)
   - `analyze-logic <rom> [function-name]` — Этап 5.2: `TeamLeadAgent` итеративно запускает `LogicAnalyzerAgent` для ключевых функций из `logic.functions` конфига, LLM-поиска или детерминированного скана сигнатур ROM → `extracted/<game>/logic/<snake_name>.ts`
   - `full-reverse <rom>` — Этап 5.3: `FullReverseAgent` — инспекция + графика (`AssetHunterAgent`) + звук (детектор драйвера + `SoundHunterAgent`) + логика (`TeamLeadAgent`) → `extracted/<game>/manifest.json` и `report.md`; при ошибке любой секции пайплайн продолжает остальные, пишет отчёт с ошибками и завершается кодом 1
+  - `emulate <rom> [address] [maxSteps] [output-path]` — Этап 6.3: `EmulatorStateTool` (`emulate_m68k`) — запуск встроенного M68k-эмулятора на N инструкций (по умолчанию reset PC, 1000 шагов) для проверки гипотез; печатает stop reason, регистры/флаги, I/O-обращения, trace; `outputPath` только внутри `workspace/extracted/`
 - После изменения кода нужен `docker-compose build`: `docker-compose run` не пересобирает существующий образ
 
 ## Конвенции (нарушать нельзя)
@@ -31,6 +32,7 @@
 - ROM-файлы не коммитим (workspace/roms/ в .gitignore); тесты — на фикстуре tests/helpers/fixture-rom.ts
 - Извлечённые данные не коммитим (workspace/extracted/ в .gitignore) — это производные лицензированного ROM
 - Числа/адреса в отчётах — детерминированный рендер из RomInfo, не через LLM
+- По выполнению задачи, комитить запрещено
 
 ## Процесс
 
@@ -40,13 +42,13 @@
 
 ## Карта кода
 
-- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown заголовка) / `full-report` (типы манифеста и детерминированный рендер единого `report.md` Этапа 5.3) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI) / `m68k` (парсер вывода r2 и детерминированный конвертер M68k → TypeScript) / `logic` (детерминированные сигнатуры функций Genesis и скан портов ROM)
+- `src/core` — цикл агента / LLM-провайдер / шина / shared-context / `report-renderer` (детерминированный Markdown заголовка) / `full-report` (типы манифеста и детерминированный рендер единого `report.md` Этапа 5.3) / `gfx` (графика Genesis) / `sound` (детекция Z80-звуковых драйверов) / `midi` (парсер GEMS-подобных музыкальных банков Dune + генератор SMF MIDI) / `m68k` (парсер вывода r2 и детерминированный конвертер M68k → TypeScript) / `m68k-emulator` (Этап 6.3: детерминированный эмулятор подмножества M68k: ROM + 64KB RAM + логирование I/O, декодирование сырых опкодов, регистры/флаги/trace/такты) / `logic` (детерминированные сигнатуры функций Genesis и скан портов ROM)
 - `src/core/gfx.ts` — переиспользуемые примитивы графики:
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
-- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
+- `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `emulator-state-tool` (`EmulatorStateTool`, `emulate_m68k`), `knowledge-search-tool` (`KnowledgeSearchTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`), `logic-analyzer-agent` (`LogicAnalyzerAgent`), `team-lead-agent` (`TeamLeadAgent`), `full-reverse-agent` (`FullReverseAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
@@ -60,6 +62,16 @@
 - `KnowledgeSearchTool` (`name: "search_knowledge"`): `{ query, maxResults?, maxChars? }` → `{ query, terms, totalChunks, matches: [{ path, title, heading, score }], text, truncated, note? }`; подключён к инструментам LLM-веток `LogicAnalyzerAgent`, `AssetHunterAgent`, `SoundHunterAgent`. Их discovery-промпты автоматически дополняются релевантным контекстом (`buildKnowledgePromptSection`, до 2500 символов) по теме задачи (VDP/графика, GEMS/звук, 68k-логика).
 - CLI `search-knowledge <query...>` — поиск по `knowledge/` без ROM и LLM (печатает path/heading/score и отформатированный текст).
 - Тесты: `tests/llm-provider.test.ts`, `tests/agent.test.ts`, `tests/knowledge.test.ts` (+ CLI smoke в `tests/cli-inspect.test.ts`).
+
+## Этап 6.3: EmulatorStateTool (M68k-эмулятор для валидации гипотез)
+
+- `src/core/m68k-emulator.ts` — детерминированный эмулятор подмножества Motorola 68000, декодирует сырые опкоды из ROM: адресное пространство `GenesisMemory` (ROM read-only + 64KB work RAM `0xFF0000–0xFFFFFF`, остальные адреса — логируемые I/O: чтение возвращает 0, запись игнорируется), регистры `d0–d7/a0–a7/usp/pc/sr`, флаги `C/V/Z/N/X`. Экспорт: `runM68kEmulator(rom, options)`, `GenesisMemory`, типы `EmulatorOptions`/`EmulatorResult`/`M68kStopReason`/`EmulatorTraceEntry`.
+- Поддерживается практическое подмножество 68000: MOVE/MOVEA/MOVEQ/MOVEM/MOVEP, LEA/PEA/LINK/UNLK/MOVE USP/EXG/SWAP/EXT, ADD/SUB/ADDA/SUBA/ADDI/SUBI/ADDQ/SUBQ/ADDX/SUBX, CMP/CMPA/CMPI/CMPM/NEG/NEGX/CLR/NOT/TST/TAS, MULU/MULS/DIVU/DIVS, AND/OR/EOR + immediate-формы и CCR/SR, BTST/BCHG/BCLR/BSET, сдвиги/вращения (AS/LS/ROX/RO всех размеров, регистр и память), ABCD/SBCD/NBCD, BRA/BSR/Bcc/DBcc/Scc/JMP/JSR/RTS/RTE/RTR/NOP/STOP/RESET/TRAP/TRAPV/ILLEGAL, все EA-режимы 68000. Неподдерживаемое/нелегальное → останов с `stopReason` (`unsupported-opcode`, `line-a`, `line-f`, `illegal`, `trap`, `stop`, `division-by-zero`, `address-error`, `step-limit`, `cycle-limit`, `returned`).
+- Семантика запуска: `PC`/`SSP` из векторов ROM (можно переопределить `address`/`registers`), на стек кладётся сентинел `0`, поэтому `RTS` верхнего уровня даёт `returned`; `initialMemory` пишет RAM/память до старта; `trace` хранит последние N инструкций, `memoryWrites` — записи в RAM (с лимитом), `ioReads`/`ioWrites` агрегированы. Такты — приближённая детерминированная оценка (для `maxCycles`), не аппаратная точность. Нет VDP/Z80/прерываний/68020+/FPU — см. `knowledge/emulator.md`.
+- `EmulatorStateTool` (`name: "emulate_m68k"`): `{ romPath, address?, maxSteps? (1..100000, default 1000), maxCycles? (1..10000000), traceLimit? (0..200, default 20), maxRecordedWrites? (0..1000, default 100), registers?, initialMemory?, outputPath? }` → форматированный JSON состояния (hex-регистры/адреса) `{ entryPoint, steps, cycles, halted, stopReason, stopAddress, registers, ioReads, ioWrites, romWrites, memoryWriteCount, memoryWrites, memoryWritesTruncated, trace, warnings, savedPath }`; `outputPath` только внутри `workspace/extracted/` (path-guard + symlink realpath).
+- CLI `emulate <rom> [address] [maxSteps] [output-path]`: печатает `Emulator halted/stopped: <reason> at <addr>`, `Steps/Cycles`, `PC/SR/SP`, `D0-D7`, `A0-A7`, `Flags`, I/O-обращения, `Trace`, warnings и путь сохранённого JSON.
+- `LogicAnalyzerAgent` в LLM-discovery получает обёртку `emulate_m68k` (с запретом `outputPath`, как у `translate_m68k_function`) и подсказку в системном промпте использовать эмулятор для проверки гипотез; `knowledge/emulator.md` попадает в RAG-контекст.
+- Тесты: `tests/m68k-emulator.test.ts` (ядро: инструкции/флаги/ветви/стек/I/O/лимиты), `tests/emulator-state-tool.test.ts` (инструмент), CLI smoke в `tests/cli-inspect.test.ts`.
 
 ## Графика (Этап 3): на что опираться
 

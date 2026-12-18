@@ -1,0 +1,163 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { EmulatorStateTool } from "../src/tools/emulator-state-tool.js";
+import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
+
+let ws: ReturnType<typeof makeTmpWorkspace>;
+let prev: string | undefined;
+
+beforeEach(() => {
+  ws = makeTmpWorkspace();
+  prev = process.env.WORKSPACE_PATH;
+  process.env.WORKSPACE_PATH = ws.root;
+});
+
+afterEach(() => {
+  ws.cleanup();
+  prev === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prev);
+});
+
+function writeRom(words: number[], extra: Record<number, Buffer> = {}): string {
+  const rom = Buffer.alloc(0x1000);
+  rom.writeUInt32BE(0x00fffffc, 0);
+  rom.writeUInt32BE(0x200, 4);
+  words.forEach((word, i) => rom.writeUInt16BE(word & 0xffff, 0x200 + i * 2));
+  for (const [address, data] of Object.entries(extra)) data.copy(rom, Number(address));
+  const romPath = path.join(ws.root, "roms", "emulate.gen");
+  fs.writeFileSync(romPath, rom);
+  return romPath;
+}
+
+describe("EmulatorStateTool", () => {
+  it("эмулирует фикстуру ROM (nop; moveq #0,d0; rts) и возвращает финальное состояние", async () => {
+    const tool = new EmulatorStateTool();
+    expect(tool.name).toBe("emulate_m68k");
+    const result = await tool.execute({ romPath: ws.romPath });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      entryPoint: string;
+      stopReason: string;
+      halted: boolean;
+      steps: number;
+      cycles: number;
+      stopAddress: string;
+      registers: { pc: string; sp: string; d: string[]; a: string[]; flags: Record<string, boolean> };
+      trace: Array<{ instruction: string }>;
+      warnings: string[];
+      savedPath: string | null;
+    };
+    expect(data.entryPoint).toBe("0x000200");
+    expect(data.stopReason).toBe("returned");
+    expect(data.halted).toBe(true);
+    expect(data.steps).toBe(3);
+    expect(data.cycles).toBe(24);
+    expect(data.stopAddress).toBe("0x000204");
+    expect(data.registers.pc).toBe("0x000000");
+    expect(data.registers.sp).toBe("0xFFFFFC");
+    expect(data.registers.d[0]).toBe("0x00000000");
+    expect(data.registers.flags.z).toBe(true);
+    expect(data.trace.map((t) => t.instruction)).toEqual(["nop", "moveq #0x00, d0", "rts"]);
+    expect(data.warnings.some((w) => w.includes("approximate"))).toBe(true);
+    expect(data.savedPath).toBeNull();
+  });
+
+  it("поддерживает address, registers, initialMemory, maxSteps и сохраняет JSON в extracted", async () => {
+    // 0x200: move.l 0x00FF0010,d0; add.l d3,d0; move.l d0,0x00FF0020; rts
+    const romPath = writeRom([
+      0x2039, 0x00ff, 0x0010,
+      0xd083, // add.l d3,d0
+      0x23c0, 0x00ff, 0x0020,
+      0x4e75,
+    ]);
+    const tool = new EmulatorStateTool();
+    const result = await tool.execute({
+      romPath,
+      address: "0x200",
+      registers: { d3: "0x10" },
+      initialMemory: [{ address: "0x00FF0010", value: "0x12345678", size: 4 }],
+      outputPath: "extracted/test-game/logic/emulator_state.json",
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      stopReason: string;
+      registers: { d: string[] };
+      memoryWrites: Array<{ address: string; size: number; value: string }>;
+      savedPath: string;
+    };
+    expect(data.stopReason).toBe("returned");
+    expect(data.registers.d[0]).toBe("0x12345688");
+    expect(data.registers.d[3]).toBe("0x00000010");
+    expect(data.memoryWrites.some((w) => w.address === "0xFF0020" && w.value === "0x12345688" && w.size === 4)).toBe(
+      true,
+    );
+    expect(data.savedPath).toBe(path.join(ws.root, "extracted", "test-game", "logic", "emulator_state.json"));
+    const saved = JSON.parse(fs.readFileSync(data.savedPath, "utf-8")) as { stopReason: string; registers: { d: string[] } };
+    expect(saved.stopReason).toBe("returned");
+    expect(saved.registers.d[0]).toBe("0x12345688");
+  });
+
+  it("логирует I/O-обращения и останавливается по maxSteps/maxCycles", async () => {
+    // move.w #0x8004,0x00C00004; move.b 0x00A10003,d0; bra.s -2
+    const romPath = writeRom([
+      0x33fc, 0x8004, 0x00c0, 0x0004,
+      0x1039, 0x00a1, 0x0003,
+      0x60fe,
+    ]);
+    const tool = new EmulatorStateTool();
+    const result = await tool.execute({ romPath, maxSteps: 5, traceLimit: 3 });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      stopReason: string;
+      halted: boolean;
+      steps: number;
+      ioReads: Array<{ address: string; size: number; count: number }>;
+      ioWrites: Array<{ address: string; size: number; count: number }>;
+      trace: Array<{ instruction: string }>;
+    };
+    expect(data.stopReason).toBe("step-limit");
+    expect(data.halted).toBe(false);
+    expect(data.steps).toBe(5);
+    expect(data.ioWrites).toEqual([{ address: "0xC00004", size: 2, count: 1 }]);
+    expect(data.ioReads).toEqual([{ address: "0xA10003", size: 1, count: 1 }]);
+    expect(data.trace).toHaveLength(3);
+    expect(data.trace[2].instruction).toContain("bra.s");
+
+    const byCycles = await tool.execute({ romPath, maxSteps: 100, maxCycles: 10 });
+    expect(byCycles.success).toBe(true);
+    expect((byCycles.data as { stopReason: string }).stopReason).toBe("cycle-limit");
+  });
+
+  it("валидирует аргументы и запрещает outputPath вне extracted", async () => {
+    const tool = new EmulatorStateTool();
+    const missing = await tool.execute({});
+    expect(missing.success).toBe(false);
+    expect(missing.error).toMatch(/romPath is required/);
+
+    const badAddress = await tool.execute({ romPath: ws.romPath, address: "zzz" });
+    expect(badAddress.success).toBe(false);
+
+    const badSteps = await tool.execute({ romPath: ws.romPath, maxSteps: 0 });
+    expect(badSteps.success).toBe(false);
+    expect(badSteps.error).toMatch(/maxSteps/);
+
+    const badRegister = await tool.execute({ romPath: ws.romPath, registers: { x9: 1 } });
+    expect(badRegister.success).toBe(false);
+    expect(badRegister.error).toMatch(/Unknown register/);
+
+    const badMemory = await tool.execute({ romPath: ws.romPath, initialMemory: [{ address: 0, value: 1, size: 3 }] });
+    expect(badMemory.success).toBe(false);
+    expect(badMemory.error).toMatch(/size must be 1, 2 or 4/);
+
+    const badOutput = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/../outside.json",
+    });
+    expect(badOutput.success).toBe(false);
+    expect(badOutput.error).toMatch(/outputPath/);
+
+    const missingRom = await tool.execute({ romPath: path.join(ws.root, "roms", "missing.gen") });
+    expect(missingRom.success).toBe(false);
+    expect(missingRom.error).toMatch(/not found/);
+  });
+});

@@ -22,6 +22,7 @@ import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-insp
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
 import { LogicConverterTool, type DisassemblerLike } from "../tools/logic-converter-tool.js";
+import { EmulatorStateTool } from "../tools/emulator-state-tool.js";
 import { KnowledgeSearchTool } from "../tools/knowledge-search-tool.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import {
@@ -173,8 +174,9 @@ export const LOGIC_ANALYZER_SYSTEM_PROMPT = `Ты — LogicAnalyzerAgent в си
 - Бой/урон: mulu/muls/divu/divs, вычитание защиты из атаки, clamp, запись hp. Имена: calculateCombat, calculateDamage.
 - Диспетчеризация: jmp (a0) / jmp d16(a0, d0.w*4) по jump-таблице. Имя: dispatchState.
 
-Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes), искать справку в базе знаний (search_knowledge) и проверять кандидата через translate_m68k_function (БЕЗ outputPath!).
+Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes), искать справку в базе знаний (search_knowledge), проверять кандидата через translate_m68k_function (БЕЗ outputPath!) и запускать встроенный M68k-эмулятор (emulate_m68k, БЕЗ outputPath!) для проверки гипотез о поведении функции (регистры, флаги, обращения к VDP/контроллерам).
 Обязательно проверь каждую возвращаемую функцию через translate_m68k_function без outputPath: адрес должен дизассемблироваться и переводиться без ошибок.
+При сомнениях в семантике (какие регистры/память меняет функция, какие порты читает) запусти emulate_m68k с небольшим maxSteps и проверь регистры/ioReads/ioWrites/trace; эмулятор поддерживает подмножество M68k и не моделирует VDP/Z80 (I/O-чтения возвращают 0).
 
 В финальном ответе верни ТОЛЬКО JSON-объект:
 {
@@ -266,7 +268,25 @@ export class LogicAnalyzerAgent {
       },
     };
 
-    this.tools = [disassembleTool, this.extractor, discoveryConverter, this.knowledgeTool, this.workspace];
+    // Discovery-режим: эмулятор только для проверки гипотез, файлы не пишутся (outputPath запрещён).
+    const emulator = new EmulatorStateTool();
+    const discoveryEmulator: Tool = {
+      name: emulator.name,
+      description: emulator.description,
+      parameters: emulator.parameters,
+      execute: (args) => {
+        if (args.outputPath !== undefined) {
+          return Promise.resolve({
+            toolCallId: "",
+            success: false,
+            error: "outputPath is not allowed during LLM discovery; files are written only after validation",
+          });
+        }
+        return emulator.execute(args);
+      },
+    };
+
+    this.tools = [disassembleTool, this.extractor, discoveryConverter, this.knowledgeTool, discoveryEmulator, this.workspace];
   }
 
   /** Совместимость с интерфейсом Agent: task = путь к ROM. */

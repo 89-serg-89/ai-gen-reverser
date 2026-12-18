@@ -57,6 +57,27 @@ describe("CLI smoke: inspect", () => {
     expect(unknown.stderr).toMatch(/Unknown command/);
   });
 
+  it("emulate запускает M68k-эмулятор на фикстуре ROM (Этап 6.3)", () => {
+    const run = spawnSync(process.execPath, [distEntry, "emulate", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Emulator halted: returned at 0x000204");
+    expect(run.stdout).toContain("Steps: 3");
+    expect(run.stdout).toContain("D0-D7: 0x00000000");
+    expect(run.stdout).toContain("Flags: C=0 V=0 Z=1 N=0 X=0");
+
+    const missing = spawnSync(process.execPath, [distEntry, "emulate"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/ROM path is required/);
+  });
+
   it("search-knowledge ищет по базе знаний без ROM и требует запрос", () => {
     const found = spawnSync(process.execPath, [distEntry, "search-knowledge", "GEMS", "music", "bank"], {
       cwd: repoRoot,

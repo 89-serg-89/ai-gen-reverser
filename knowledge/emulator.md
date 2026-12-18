@@ -1,0 +1,107 @@
+# M68k-эмулятор для валидации гипотез (Этап 6.3)
+
+Встроенный детерминированный эмулятор подмножества Motorola 68000 (`src/core/m68k-emulator.ts`,
+инструмент `EmulatorStateTool` / `emulate_m68k`, CLI `emulate`). Он нужен не для запуска игры, а для
+быстрой проверки гипотез агента о конкретной функции: как меняется состояние процессора, какие адреса
+читает и пишет код, какие порты видеочипа и контроллера он трогает, куда ведут ветви.
+
+## Запуск
+
+CLI:
+
+```bash
+node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
+# пример: выполнить 200 инструкций с 0x4000 и сохранить состояние в JSON
+node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200 extracted/dune/logic/emulator_state.json
+```
+
+Инструмент `emulate_m68k` (LLM-агент `LogicAnalyzerAgent`, CLI):
+
+- `romPath` — ROM внутри `workspace/` (обязателен);
+- `address` — адрес старта (`0x...` или число); по умолчанию reset PC из вектора `0x4` ROM;
+- `maxSteps` — максимум инструкций, `1..100000` (по умолчанию `1000`);
+- `maxCycles` — максимум приблизительных тактов, `1..10000000` (опционально);
+- `traceLimit` — сколько последних инструкций вернуть в `trace`, `0..200` (по умолчанию `20`);
+- `maxRecordedWrites` — лимит записей RAM в результате, `0..1000` (по умолчанию `100`);
+- `registers` — начальные `d0..d7`, `a0..a7`, `sr`, `usp` (числа или hex-строки), переопределяют векторы ROM;
+- `initialMemory` — начальные записи `[{ address, value, size? }]` (`size`: `1|2|4`, по умолчанию `4`);
+- `outputPath` — сохранить полный JSON-результат только внутри `workspace/extracted/`.
+
+В LLM-discovery (`LogicAnalyzerAgent`) `outputPath` запрещён — эмулятор используется только для проверки.
+
+## Адресное пространство и семантика
+
+- `0x000000..romSize-1` — ROM (read-only; записи игнорируются и считаются в `romWrites`);
+- `0xFF0000..0xFFFFFF` — work RAM 64 KB (инициализируется нулями, туда же кладётся стек);
+- остальные адреса (видеочип `0xC00000+`, Z80 `0xA00000+`, контроллеры `0xA10000+`) — логируемое I/O:
+  чтение возвращает `0` и попадает в `ioReads`, запись игнорируется и попадает в `ioWrites`
+  (агрегированно: `address`, `size`, `count`);
+- начальные `PC`/`SSP` берутся из векторов ROM (`0x4`/`0x0`); если `SSP` не указывает в RAM,
+  используется `0x00FFFFFC`;
+- перед запуском на стек кладётся сентинел-адрес `0` (`SP -= 4; write32(SP, 0)`), поэтому `RTS`
+  на верхнем уровне завершает эмуляцию со статусом `returned` (отключается опцией ядра `sentinelReturn: false`);
+- `SR` стартует как `0x2700`; флаги `C/V/Z/N/X` — младшие биты SR.
+
+## Результат
+
+- `stopReason`: `returned` (RTS на сентинел), `stop` (STOP), `trap` (TRAP/TRAPV), `illegal`,
+  `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error` (нечётный/несмапленный PC),
+  `step-limit`, `cycle-limit`. `halted = true` для всех причин, кроме двух лимитов;
+- `steps`, `cycles` (приблизительная детерминированная оценка, не аппаратная точность);
+- `registers`: `pc`, `sr`, `sp`, `usp`, `d[0..7]`, `a[0..7]`, `flags`;
+- `ioReads`, `ioWrites`, `romWrites`;
+- `memoryWriteCount`, `memoryWrites` (последние записи в RAM с `step`, адресом, размером, значением),
+  `memoryWritesTruncated`;
+- `trace` — последние `traceLimit` инструкций (`step`, `address`, `opcode`, `instruction`, `cycles`);
+- `warnings`.
+
+## Поддерживаемые инструкции (подмножество 68000)
+
+- Пересылки: `MOVE`, `MOVEA`, `MOVEQ`, `MOVEM` (`.W`/`.L`, включая `-(An)`), `MOVEP`, `LEA`, `PEA`,
+  `LINK`, `UNLK`, `MOVE USP`, `EXG`, `SWAP`, `EXT`.
+- Арифметика: `ADD`, `ADDA`, `ADDI`, `ADDQ`, `ADDX`, `SUB`, `SUBA`, `SUBI`, `SUBQ`, `SUBX`,
+  `CMP`, `CMPA`, `CMPI`, `CMPM`, `NEG`, `NEGX`, `CLR`, `NOT`, `TST`, `TAS`, `MULU`, `MULS`,
+  `DIVU`, `DIVS` (деление на 0 — останов `division-by-zero`), `ABCD`, `SBCD`, `NBCD`.
+- Логика: `AND`, `ANDI`, `OR`, `ORI`, `EOR`, `EORI`, `ANDI/ORI/EORI to CCR/SR`,
+  `BTST`, `BCHG`, `BCLR`, `BSET` (динамические и статические).
+- Сдвиги/вращения: `ASL/ASR/LSL/LSR/ROXL/ROXR/ROL/ROR` (регистр и память).
+- Ветви/управление: `BRA`, `BSR`, `Bcc` (`.S`/`.W`), `DBcc`, `Scc`, `JMP`, `JSR`, `RTS`, `RTE`,
+  `RTR`, `NOP`, `STOP`, `RESET`, `TRAP`, `TRAPV`, `ILLEGAL`.
+- Все режимы эффективных адресов 68000: `Dn`, `An`, `(An)`, `(An)+`, `-(An)`, `(d16,An)`,
+  `(d8,An,Xn)`, `(xxx).W`, `(xxx).L`, `(d16,PC)`, `(d8,PC,Xn)`, `#imm`.
+
+## Ограничения
+
+- Нет видеочипа/Z80/YM2612/контроллеров: I/O-чтения всегда `0`, запись в I/O только логируется. Гипотезы,
+  зависящие от реального ответа статуса видеочипа или портов контроллера, эмулятор не подтвердит (видно лишь факт
+  обращения и адрес/размер).
+- Нет исключений/прерываний и привилегированного режима: `TRAP`, `ILLEGAL`, `LINE-A/F` завершают
+  эмуляцию, а не прыгают в обработчик.
+- Нет инструкций 68020+ (полный формат extension word, scaled index и т.п.), FPU/MMU, `CHK`, `MOVE CCR`-исключений.
+- Такты приблизительные (нужны только для `maxCycles`), не для точных таймингов VBlank/циклов.
+- Нет начального копирования ROM→RAM, инициализации переменных и Z80-драйвера: если функция зависит
+  от предварительно заполненной RAM, задайте значения через `initialMemory`/`registers`.
+- Производительность рассчитана на тысячи инструкций; для длинных циклов ставьте разумный `maxSteps`
+  и анализируйте trace/регистры.
+
+## Типовые сценарии проверки гипотез
+
+1. **Что возвращает функция**: запустить с `address` функции и небольшим `maxSteps` (например, 200);
+   посмотреть `registers.d0`, `flags`, `stopReason: returned`.
+2. **Какие порты читает/пишет функция**: запустить с `maxSteps` до `returned`/`step-limit`; проверить
+   `ioReads`/`ioWrites` (например, `0x00C00004` статус/данные видеочипа, `0x00A10003` контроллер 1).
+3. **Какие переменные в RAM меняются**: сравнить `memoryWrites` (адрес, размер, значение) и
+   `memoryWriteCount`; при необходимости ограничить `maxRecordedWrites`.
+4. **Проверка ветви/цикла**: задать начальные значения (`registers: { d0: "0x5" }`), выполнить N шагов,
+   посмотреть `trace` и итоговое состояние; для циклов с `DBcc` — `maxSteps` чуть больше числа итераций ×
+   длины тела цикла.
+5. **Ветка с внешними данными**: заранее положить нужные байты в RAM через `initialMemory`
+   (например, структуру юнита по `0x00FF1000`) и посмотреть, как функция меняет её поля.
+
+## Связанные модули
+
+- `src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, типы результата);
+- `src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией и
+  записью JSON в `workspace/extracted/`;
+- `src/core/m68k.ts` — детерминированный перевод M68k→TS (Этап 5.1);
+- `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md` — соглашения по логике и шаблонам.

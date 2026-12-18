@@ -10,6 +10,7 @@ import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { LogicConverterTool } from "./tools/logic-converter-tool.js";
+import { EmulatorStateTool } from "./tools/emulator-state-tool.js";
 import { TeamLeadAgent } from "./agents/team-lead-agent.js";
 import { FullReverseAgent } from "./agents/full-reverse-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
@@ -35,6 +36,7 @@ const KNOWN_COMMANDS = new Set([
   "extract-palette",
   "analyze-function",
   "search-knowledge",
+  "emulate",
 ]);
 
 function printUsage(): void {
@@ -60,6 +62,8 @@ Usage:
     (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
   node dist/index.js search-knowledge <query...>
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
+  node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
+    (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -387,6 +391,72 @@ async function main(): Promise<void> {
       } catch (error) {
         console.error(`Logic analysis failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
+      }
+      break;
+    }
+    case "emulate": {
+      messageBus.log("Main", "info", "Running M68k emulator...");
+      const toolArgs: Record<string, unknown> = { romPath };
+      if (process.argv[4] !== undefined) toolArgs.address = process.argv[4];
+      if (process.argv[5] !== undefined) toolArgs.maxSteps = process.argv[5];
+      if (process.argv[6] !== undefined) toolArgs.outputPath = process.argv[6];
+
+      const result = await new EmulatorStateTool().execute(toolArgs);
+      if (!result.success) {
+        console.error(`Emulation failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        entryPoint: string;
+        steps: number;
+        cycles: number;
+        halted: boolean;
+        stopReason: string;
+        stopAddress: string;
+        registers: {
+          pc: string;
+          sr: string;
+          sp: string;
+          d: string[];
+          a: string[];
+          flags: { c: boolean; v: boolean; z: boolean; n: boolean; x: boolean };
+        };
+        ioReads: Array<{ address: string; size: number; count: number }>;
+        ioWrites: Array<{ address: string; size: number; count: number }>;
+        trace: Array<{ step: number; address: string; opcode: string; instruction: string; cycles: number }>;
+        warnings: string[];
+        savedPath?: string | null;
+      };
+      console.log(
+        `Emulator ${data.halted ? "halted" : "stopped"}: ${data.stopReason} at ${data.stopAddress} (entry ${data.entryPoint})`,
+      );
+      console.log(`Steps: ${data.steps}, cycles: ${data.cycles} (approximate)`);
+      console.log(`PC: ${data.registers.pc}, SR: ${data.registers.sr}, SP: ${data.registers.sp}`);
+      console.log(`D0-D7: ${data.registers.d.join(" ")}`);
+      console.log(`A0-A7: ${data.registers.a.join(" ")}`);
+      const f = data.registers.flags;
+      console.log(
+        `Flags: C=${f.c ? 1 : 0} V=${f.v ? 1 : 0} Z=${f.z ? 1 : 0} N=${f.n ? 1 : 0} X=${f.x ? 1 : 0}`,
+      );
+      if (data.ioReads.length > 0) {
+        console.log(
+          `I/O reads: ${data.ioReads.map((r) => `${r.address}[${r.size}]x${r.count}`).join(", ")}`,
+        );
+      }
+      if (data.ioWrites.length > 0) {
+        console.log(
+          `I/O writes: ${data.ioWrites.map((r) => `${r.address}[${r.size}]x${r.count}`).join(", ")}`,
+        );
+      }
+      if (data.trace.length > 0) {
+        console.log(`Trace (last ${data.trace.length}):`);
+        for (const entry of data.trace) {
+          console.log(`  ${entry.step}. ${entry.address} ${entry.opcode}  ${entry.instruction} (${entry.cycles})`);
+        }
+      }
+      for (const warning of data.warnings) console.log(`Warning: ${warning}`);
+      if (data.savedPath) {
+        console.log(`Emulator state saved: workspace/${formatWorkspacePath(data.savedPath)}`);
       }
       break;
     }
