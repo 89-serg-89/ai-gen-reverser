@@ -13,6 +13,9 @@ import {
   TITLE_SCREEN_STRUCTURED_OUTPUT,
 } from "../src/core/structured-output.js";
 import { Message, Tool } from "../src/types/index.js";
+import { validateLogicFunctionsConfig } from "../src/agents/logic-analyzer-agent.js";
+import { validateMusicTracksConfig } from "../src/agents/sound-hunter-agent.js";
+import { validateSceneConfig } from "../src/agents/asset-hunter-agent.js";
 
 describe("toOpenAIMessages", () => {
   it("сериализует assistant toolCalls в tool_calls с JSON-строкой аргументов", () => {
@@ -124,6 +127,13 @@ describe("structured output helpers", () => {
     expect(isStructuredOutputUnsupportedError({ status: 400, message: "bad model name" })).toBe(false);
     expect(isStructuredOutputUnsupportedError({ status: 500, message: "response_format unsupported" })).toBe(false);
     expect(isStructuredOutputUnsupportedError("response_format")).toBe(false);
+    // нестандартные формулировки провайдеров / пробелы/дефисы в названии параметра
+    expect(isStructuredOutputUnsupportedError({ status: 400, message: "response format is not available" })).toBe(true);
+    expect(isStructuredOutputUnsupportedError({ status: 422, message: "json schema is not supported" })).toBe(true);
+    expect(
+      isStructuredOutputUnsupportedError({ status: 400, message: "Invalid parameter: tools are not supported with this feature" }),
+    ).toBe(true);
+    expect(isStructuredOutputUnsupportedError({ status: 400, message: "tools must be an array" })).toBe(false);
   });
 
   it("имена схем уникальны и соответствуют формату OpenAI", () => {
@@ -134,6 +144,48 @@ describe("structured output helpers", () => {
     ];
     expect(new Set(names).size).toBe(names.length);
     for (const name of names) expect(name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+  });
+
+  it("JSON Schema согласован с zod-схемами: непустые объекты, лимиты ключей, взаимоисключающие поля", () => {
+    const logicProps = (LOGIC_FUNCTIONS_STRUCTURED_OUTPUT.schema.properties as any).functions;
+    expect(logicProps.minProperties).toBe(1);
+    expect(logicProps.propertyNames.maxLength).toBe(64);
+    expect(logicProps.propertyNames.minLength).toBe(1);
+    const logicNamePattern = new RegExp(logicProps.propertyNames.pattern);
+    expect(logicNamePattern.test("readJoystickInput")).toBe(true);
+    expect(logicNamePattern.test("sub_4000")).toBe(false);
+    expect(logicNamePattern.test("1bad")).toBe(false);
+    expect(logicNamePattern.test("x".repeat(64))).toBe(true);
+    expect(logicProps.propertyNames.maxLength).toBe(64);
+
+    const musicProps = (MUSIC_TRACKS_STRUCTURED_OUTPUT.schema.properties as any).tracks;
+    expect(musicProps.minProperties).toBe(1);
+    expect(musicProps.propertyNames).toMatchObject({ minLength: 1, maxLength: 64 });
+
+    const titleProps = TITLE_SCREEN_STRUCTURED_OUTPUT.schema.properties as any;
+    expect(titleProps.paletteSegments.items.not).toEqual({ required: ["paletteCount", "colorCount"] });
+
+    // Ответы, валидные по JSON Schema, принимаются zod-валидаторами.
+    expect(
+      validateLogicFunctionsConfig({ functions: { readJoystickInput: { address: "0x400", instructionCount: 10 } } }),
+    ).toHaveProperty("readJoystickInput");
+    expect(validateMusicTracksConfig({ tracks: { mainTheme: { bankAddress: "0x0CF970", songId: 0 } } })).toHaveProperty(
+      "mainTheme",
+    );
+    expect(
+      validateSceneConfig({
+        tiles: { address: "0x100" },
+        planes: [{ address: "0x200", width: 1 }],
+        paletteSegments: [{ address: "0x300" }],
+      }),
+    ).toHaveProperty("tiles");
+    expect(() =>
+      validateSceneConfig({
+        tiles: { address: "0x100" },
+        planes: [{ address: "0x200", width: 1 }],
+        paletteSegments: [{ address: "0x300", paletteCount: 1, colorCount: 16 }],
+      }),
+    ).toThrow(/paletteCount or colorCount/);
   });
 });
 

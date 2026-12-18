@@ -734,6 +734,12 @@ describe("LogicAnalyzerAgent: валидация и утилиты", () => {
           read_joystick_input: { address: "0x400" },
         },
       },
+      {
+        functions: {
+          readJoystickInput: { address: "0x400" },
+          readJoystickInputV2: { address: 1024 },
+        },
+      },
     ];
     for (const value of invalidCases) {
       expect(() => validateLogicFunctionsConfig(value)).toThrow(/Invalid LogicFunctionsConfig/i);

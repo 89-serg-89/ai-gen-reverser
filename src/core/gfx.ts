@@ -524,7 +524,7 @@ export function decodeNemesis(
     }
     const count = ((b & 0x70) >> 4) + 1;
     const length = b & 0x0f;
-    if (length > 8) {
+    if (length === 0 || length > 8) {
       throw new Error(`Invalid Nemesis code length ${length} in header`);
     }
     const code = readHeaderByte();
@@ -545,14 +545,15 @@ export function decodeNemesis(
   let bitsWritten = 0;
   let nibbleIndex = 0;
   const writeRun = (count: number, nibble: number) => {
+    if (nibbleIndex + count > byteCount * 2) {
+      throw new Error("Invalid Nemesis stream: decoded data is longer than declared tile count");
+    }
     bitsWritten += count * 4;
     for (let i = 0; i < count; i++) {
-      if (nibbleIndex < byteCount * 2) {
-        const byteIndex = nibbleIndex >> 1;
-        const value = nibble & 0x0f;
-        if ((nibbleIndex & 1) === 0) out[byteIndex] = value << 4;
-        else out[byteIndex] |= value;
-      }
+      const byteIndex = nibbleIndex >> 1;
+      const value = nibble & 0x0f;
+      if ((nibbleIndex & 1) === 0) out[byteIndex] = value << 4;
+      else out[byteIndex] |= value;
       nibbleIndex++;
     }
   };

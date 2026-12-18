@@ -16,6 +16,7 @@ import { KnowledgeSearchTool } from "../src/tools/knowledge-search-tool.js";
 import { LogicAnalyzerAgent } from "../src/agents/logic-analyzer-agent.js";
 import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
 import { SoundHunterAgent } from "../src/agents/sound-hunter-agent.js";
+import { removeDirQuietly } from "./helpers/fixture-rom.js";
 
 let tmpRoot: string;
 
@@ -30,7 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  removeDirQuietly(tmpRoot);
 });
 
 describe("knowledge: токенизация и нормализация", () => {
@@ -209,8 +210,52 @@ describe("knowledge: агенты подключают RAG", () => {
   it("formatKnowledgeMatches укладывается в лимит и помечает усечение", () => {
     const matches = searchKnowledge("GEMS Z80 sound driver music bank").matches;
     expect(matches.length).toBeGreaterThan(0);
-    const formatted = formatKnowledgeMatches(matches, 250);
-    expect(formatted.text.length).toBeLessThanOrEqual(250);
-    expect(formatted.truncated).toBe(true);
+    const for250 = formatKnowledgeMatches(matches, 250);
+    expect(for250.text.length).toBeLessThanOrEqual(250);
+    expect(for250.truncated).toBe(true);
+    for (const limit of [1, 10, 50, 199]) {
+      const small = formatKnowledgeMatches(matches, limit);
+      expect(small.text.length).toBeLessThanOrEqual(limit);
+      expect(small.truncated).toBe(true);
+    }
+  });
+
+  it("инвалидирует индекс при изменении файла и кеширует разные rootDir независимо", () => {
+    const rootA = path.join(tmpRoot, "a");
+    const rootB = path.join(tmpRoot, "b");
+    fs.mkdirSync(rootA, { recursive: true });
+    fs.mkdirSync(rootB, { recursive: true });
+    fs.writeFileSync(path.join(rootA, "a.md"), "# Alpha\n\n## One\n\nalpha unique keyword content here.");
+    fs.writeFileSync(path.join(rootB, "b.md"), "# Beta\n\n## Two\n\nbeta unique keyword content here.");
+
+    expect(searchKnowledge("alpha unique keyword", { rootDir: rootA }).matches[0]?.path).toBe("knowledge/a.md");
+    expect(searchKnowledge("beta unique keyword", { rootDir: rootB }).matches[0]?.path).toBe("knowledge/b.md");
+    // Повторный вызов с другим rootDir не должен возвращать индекс первого.
+    expect(searchKnowledge("beta unique keyword", { rootDir: rootB }).matches[0]?.path).toBe("knowledge/b.md");
+    expect(searchKnowledge("alpha unique keyword", { rootDir: rootA }).matches[0]?.path).toBe("knowledge/a.md");
+
+    // Изменение файла должно инвалидировать кеш (новый термин без перезапуска).
+    fs.writeFileSync(path.join(rootA, "a.md"), "# Alpha\n\n## One\n\ngamma replacement keyword content here.");
+    expect(searchKnowledge("gamma replacement", { rootDir: rootA }).matches).toHaveLength(1);
+    expect(searchKnowledge("unique", { rootDir: rootA }).matches).toHaveLength(0);
+  });
+
+  it("инструмент возвращает честный лимит maxChars < 200 и пустой результат для отсутствующего корня", async () => {
+    writeDoc(
+      "compression.md",
+      "# Compression\n\n## LZSS\n\nLZSS stores back-references as offset and length pairs for graphics and plane streams.",
+    );
+    const tool = new KnowledgeSearchTool({ rootDir: tmpRoot });
+    const result = await tool.execute({ query: "LZSS graphics back-references", maxChars: 50 });
+    expect(result.success).toBe(true);
+    const data = result.data as { text: string; truncated: boolean };
+    expect(data.text.length).toBeLessThanOrEqual(50);
+    expect(data.truncated).toBe(true);
+
+    const missing = new KnowledgeSearchTool({ rootDir: path.join(tmpRoot, "does-not-exist") });
+    const empty = await missing.execute({ query: "VDP palette", maxChars: 50 });
+    expect(empty.success).toBe(true);
+    expect((empty.data as { matches: unknown[]; text: string }).matches).toEqual([]);
+    expect((empty.data as { text: string }).text).toBe("");
   });
 });

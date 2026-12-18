@@ -28,7 +28,7 @@ export class KnowledgeSearchTool implements Tool {
       },
       maxChars: {
         type: "number",
-        description: "Максимум символов в отформатированном тексте (по умолчанию 3000).",
+        description: "Максимум символов в отформатированном тексте (1..100000, по умолчанию 3000).",
       },
     },
     required: ["query"],

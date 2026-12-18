@@ -36,12 +36,26 @@ function checksum(rom: Buffer): number {
   return sum & 0xffff;
 }
 
+/** Удаляет временный каталог best-effort: на Windows дочерние процессы могут временно держать файлы. */
+export function removeDirQuietly(dir: string): void {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EBUSY" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EACCES") return;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
 export function makeTmpWorkspace() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agr-test-"));
   fs.mkdirSync(path.join(root, "roms"), { recursive: true });
   const romPath = path.join(root, "roms", "test.gen");
   fs.writeFileSync(romPath, buildFixtureRom());
-  return { root, romPath, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, romPath, cleanup: () => removeDirQuietly(root) };
 }
 
 export function hasRadare2(): boolean {

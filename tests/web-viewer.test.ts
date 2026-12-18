@@ -249,6 +249,89 @@ describe("web viewer", () => {
     }
   });
 
+  it("устойчиво рендерит битый/частичный manifest и экранирует поля/небезопасные пути", async () => {
+    writeExtracted(
+      "broken/manifest.json",
+      JSON.stringify({ schemaVersion: 1, game: "broken", sound: { tracks: "oops" }, logic: { functions: [{ name: "x" }] } }),
+    );
+    const broken = await getText("/game/broken/");
+    expect(broken.status).toBe(200);
+    expect(broken.text).toContain("manifest.json не найден или повреждён");
+
+    writeExtracted(
+      "hostile/manifest.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        game: "hostile",
+        ok: true,
+        header: { name: "<img src=x onerror=alert(1)>" },
+        graphics: { status: "ok", titleScreenPath: "../escape.png" },
+        sound: {
+          status: "ok",
+          tracks: [
+            {
+              key: "t",
+              title: "<script>alert(1)</script>",
+              midiPath: "../../outside.mid",
+              noteCount: 3,
+              durationSeconds: 1,
+            },
+          ],
+        },
+        logic: {
+          status: "ok",
+          functions: [
+            {
+              key: "f",
+              name: "<b>fn</b>",
+              address: "0x1",
+              endAddress: "0x2",
+              filePath: "/abs/path.ts",
+            },
+          ],
+        },
+      }),
+    );
+    const hostile = await getText("/game/hostile/");
+    expect(hostile.status).toBe(200);
+    expect(hostile.text).not.toContain("<script>alert(1)</script>");
+    expect(hostile.text).not.toContain("<img src=x");
+    expect(hostile.text).not.toContain("<b>fn</b>");
+    expect(hostile.text).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(hostile.text).toContain(">../escape.png</span>");
+    expect(hostile.text).not.toContain("/view/hostile/../escape.png");
+  });
+
+  it("отдаёт security-заголовки, HEAD для view/game и стримит большой raw", async () => {
+    const home = await rawRequest("/", "HEAD");
+    expect(home.status).toBe(200);
+    expect(home.headers["x-content-type-options"]).toBe("nosniff");
+    expect(home.headers["x-frame-options"]).toBe("DENY");
+    expect(home.headers["content-security-policy"]).toContain("script-src 'none'");
+    expect(home.body.length).toBe(0);
+
+    const viewHead = await rawRequest("/view/dune/graphics/title_screen.png", "HEAD");
+    expect(viewHead.status).toBe(200);
+    expect(viewHead.headers["content-security-policy"]).toContain("default-src 'self'");
+    const gameHead = await rawRequest("/game/dune/", "HEAD");
+    expect(gameHead.status).toBe(200);
+    const missingHead = await rawRequest("/view/dune/missing.png", "HEAD");
+    expect(missingHead.status).toBe(404);
+
+    const big = Buffer.alloc(2 * 1024 * 1024 + 16, 0x41);
+    writeExtracted("dune/big.log", big);
+    const bigView = await getText("/view/dune/big.log");
+    expect(bigView.status).toBe(200);
+    expect(bigView.text).toContain("слишком большой для предпросмотра");
+    const bigRaw = await rawRequest("/raw/dune/big.log");
+    expect(bigRaw.status).toBe(200);
+    expect(bigRaw.headers["content-length"]).toBe(String(big.length));
+    expect(bigRaw.body.length).toBe(big.length);
+    const bigHead = await rawRequest("/raw/dune/big.log", "HEAD");
+    expect(bigHead.status).toBe(200);
+    expect(bigHead.body.length).toBe(0);
+  });
+
   it("валидирует опции запуска сервера", async () => {
     await expect(startWebServer({ extractedRoot: path.join(ws.root, "extracted"), port: -1 })).rejects.toThrow(
       /Invalid port/,

@@ -206,6 +206,52 @@ describe("core/call-graph: построение графа между функц
     const empty = buildCallGraph([]);
     expect(empty).toEqual({ nodes: [], edges: [], unresolvedTargets: [], cycles: [] });
   });
+
+  it("не превращает внутрифункциональный jmp в самовызов/цикл и отклоняет одинаковые старты", () => {
+    const graph = buildCallGraph([
+      {
+        key: "loopWithLocalJump",
+        address: 0x300,
+        endAddress: 0x320,
+        calls: [
+          { instructionAddress: 0x308, targetAddress: 0x310, mnemonic: "jmp", kind: "tail" },
+          { instructionAddress: 0x30c, targetAddress: 0x300, mnemonic: "jmp", kind: "tail" },
+          { instructionAddress: 0x318, targetAddress: 0x400, mnemonic: "jsr", kind: "call" },
+        ],
+      },
+      { key: "callee", address: 0x400, endAddress: 0x410, calls: [] },
+    ]);
+    expect(graph.edges.map((edge) => [edge.from, edge.to, edge.mnemonic, edge.kind])).toEqual([
+      ["loopWithLocalJump", "callee", "jsr", "call"],
+    ]);
+    expect(graph.cycles).toEqual([]);
+    expect(graph.unresolvedTargets).toEqual([]);
+    expect(graph.nodes.find((node) => node.key === "loopWithLocalJump")?.calls).toEqual(["callee"]);
+
+    expect(() =>
+      buildCallGraph([
+        { key: "a", address: 0x200, endAddress: 0x210, calls: [] },
+        { key: "b", address: 0x200, endAddress: 0x220, calls: [] },
+      ]),
+    ).toThrow(/Duplicate call graph function start address/);
+  });
+
+  it("при перекрытии окон выбирает функцию с минимальным покрывающим диапазоном", () => {
+    const graph = buildCallGraph([
+      {
+        key: "big",
+        address: 0x300,
+        endAddress: 0x500,
+        calls: [
+          { instructionAddress: 0x304, targetAddress: 0x420, mnemonic: "jsr", kind: "call" },
+          { instructionAddress: 0x308, targetAddress: 0x3a0, mnemonic: "jsr", kind: "call" },
+        ],
+      },
+      { key: "small", address: 0x400, endAddress: 0x440, calls: [] },
+    ]);
+    expect(graph.edges.find((edge) => edge.instructionAddress === "0x000304")?.to).toBe("small");
+    expect(graph.edges.find((edge) => edge.instructionAddress === "0x000308")?.to).toBe("big");
+  });
 });
 
 describe("m68k converter: именованные JSR/BSR/JMP-цели", () => {

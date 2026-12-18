@@ -250,4 +250,82 @@ describe("M68k emulator core", () => {
     expect(addx.registers.flags.c).toBe(true);
     expect(addx.registers.flags.z).toBe(true);
   });
+
+  it("sets V on ASL overflow, clears V on logical/arithmetic right shifts, updates N/Z on count=0", () => {
+    // move.l #0x40000000,d0; asl.l #1,d0; rts
+    const asl = run([0x203c, 0x4000, 0x0000, 0xe380, 0x4e75]);
+    expect(asl.registers.d[0]).toBe(0x80000000);
+    expect(asl.registers.flags.n).toBe(true);
+    expect(asl.registers.flags.v).toBe(true);
+    expect(asl.registers.flags.c).toBe(false);
+
+    // 0xC0000000 ASL 1 => 0x80000000: знак не менялся, V=0
+    const aslNoOverflow = run([0x203c, 0xc000, 0x0000, 0xe380, 0x4e75]);
+    expect(aslNoOverflow.registers.d[0]).toBe(0x80000000);
+    expect(aslNoOverflow.registers.flags.v).toBe(false);
+
+    // move.w #0x8001,d1; lsr.w #1,d1; rts => 0x4000, C=1, V=0, N=0
+    const lsr = run([0x323c, 0x8001, 0xe249, 0x4e75]);
+    expect(lsr.registers.d[1] & 0xffff).toBe(0x4000);
+    expect(lsr.registers.flags.v).toBe(false);
+    expect(lsr.registers.flags.c).toBe(true);
+    expect(lsr.registers.flags.n).toBe(false);
+
+    // move.w #0x8001,d1; move.w #0,ccr; moveq #0,d0; lsr.w d0,d1; rts
+    // count=0: N/Z по операнду (N=1, Z=0), C=V=0, X сохранён (0).
+    const countZero = run([0x323c, 0x8001, 0x44fc, 0x0000, 0x7000, 0xe069, 0x4e75]);
+    expect(countZero.registers.d[1] & 0xffff).toBe(0x8001);
+    expect(countZero.registers.flags.n).toBe(true);
+    expect(countZero.registers.flags.z).toBe(false);
+    expect(countZero.registers.flags.v).toBe(false);
+    expect(countZero.registers.flags.c).toBe(false);
+    expect(countZero.registers.flags.x).toBe(false);
+
+    // X сохраняется при count=0: ccr=0x10, значение 0x8001 -> X=1
+    const preserveX = run([0x323c, 0x8001, 0x44fc, 0x0010, 0x7000, 0xe069, 0x4e75]);
+    expect(preserveX.registers.flags.x).toBe(true);
+    expect(preserveX.registers.flags.n).toBe(true);
+
+    // memory shift ASL.B #1 на 0x40 => 0x80 (проверяем значение после чтения)
+    const memoryAsl = run(
+      [0x13fc, 0x0040, 0x00ff, 0x0010, 0xe1f9, 0x00ff, 0x0010, 0x1039, 0x00ff, 0x0010, 0x4e75],
+    );
+    expect(memoryAsl.stopReason).toBe("returned");
+    expect(memoryAsl.registers.d[0] & 0xff).toBe(0x80);
+    // Отдельный прогон без последующего MOVE (он сбрасывает флаги): V=1, N=1 после ASL.
+    const memoryAslFlags = run([0x13fc, 0x0040, 0x00ff, 0x0010, 0xe1f9, 0x00ff, 0x0010, 0x4e75]);
+    expect(memoryAslFlags.stopReason).toBe("returned");
+    expect(memoryAslFlags.registers.flags.n).toBe(true);
+    expect(memoryAslFlags.registers.flags.v).toBe(true);
+  });
+
+  it("keeps initialMemory and sentinel silent; reports odd data accesses and invalid encodings", () => {
+    const silent = run([0x4e71, 0x4e75], {
+      initialMemory: [
+        { address: 0x00ff0010, value: 0x12345678, size: 4 },
+        { address: 0x00a10003, value: 0x12, size: 1 },
+        { address: 0x00000300, value: 0xabcd, size: 2 },
+      ],
+    });
+    expect(silent.stopReason).toBe("returned");
+    expect(silent.ioWrites).toEqual([]);
+    expect(silent.romWrites).toBe(0);
+    expect(silent.memoryWriteCount).toBe(0);
+    expect(silent.memoryWrites).toEqual([]);
+    expect(silent.warnings.some((warning) => /ROM/i.test(warning))).toBe(false);
+
+    // move.w 0x00FF0001,d0 (нечётный адрес) -> address-error
+    const oddRead = run([0x3039, 0x00ff, 0x0001, 0x4e75]);
+    expect(oddRead.stopReason).toBe("address-error");
+    // move.w #1,0x00FF0001 -> address-error
+    const oddWrite = run([0x33fc, 0x0001, 0x00ff, 0x0001, 0x4e75]);
+    expect(oddWrite.stopReason).toBe("address-error");
+
+    // MOVEA.B, JSR (An)+, JSR -(An), JMP (An)+, Scc (d16,PC) — невалидные кодировки
+    expect(run([0x1040]).stopReason).toBe("unsupported-opcode");
+    expect(run([0x4e98]).stopReason).toBe("unsupported-opcode");
+    expect(run([0x4ea0]).stopReason).toBe("unsupported-opcode");
+    expect(run([0x4ed8]).stopReason).toBe("unsupported-opcode");
+    expect(run([0x50fa, 0x0002]).stopReason).toBe("unsupported-opcode");
+  });
 });

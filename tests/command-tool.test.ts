@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
 import { CommandTool } from "../src/tools/command-tool.js";
+import { removeDirQuietly } from "./helpers/fixture-rom.js";
 
 let appRoot: string;
 let prevApp: string | undefined;
@@ -19,7 +20,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(appRoot, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  removeDirQuietly(appRoot);
   prevApp === undefined ? delete process.env.APP_ROOT : (process.env.APP_ROOT = prevApp);
   prevWs === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prevWs);
 });

@@ -109,7 +109,7 @@
 - Белый список команд для безопасности
 - Масштабируемость на любые GEN игры через конфиги
 - RAG-база знаний по архитектуре Genesis (реализовано, Этап 6.2): детерминированный лексический поиск `src/core/knowledge.ts`, инструмент `search_knowledge` в LLM-агентах, автоподстановка релевантных разделов `knowledge/` в промпты, CLI `search-knowledge`
-- Веб-интерфейс просмотра извлечённых ассетов (реализовано, Этап 6): локальный HTTP-сервер `node:http` (`src/web/server.ts` + `src/web/pages.ts`), CLI `web [port] [host]` — список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр свотчами, JSON, Markdown, TS-логики и MIDI; раздача только внутри `extracted/` с защитой от traversal/symlink и экранированием HTML, без клиентского JS
+- Веб-интерфейс просмотра извлечённых ассетов (реализовано, Этап 6): локальный HTTP-сервер `node:http` (`src/web/server.ts` + `src/web/pages.ts`), CLI `web [port] [host]` — список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр свотчами, JSON, Markdown, TS-логики и бинарных файлов, страница MIDI со скачиванием/raw; раздача только внутри `extracted/` с защитой от traversal/symlink и экранированием HTML, без клиентского JS
 
 ---
 
@@ -161,7 +161,7 @@
 - **Графика (Этапы 3, 6):** `pngjs` (рендер PNG); детерминированные декодеры Dune LZSS, Kosinski, Nemesis, Enigma в `src/core/gfx.ts`
 - **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
-- **Structured outputs (Этап 6):** `json_schema` (`response_format`) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
+- **Structured outputs (Этап 6):** `json_schema` (`response_format`, `strict: false` — optional-поля схем; обязательна последующая zod-валидация) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
 - **RAG по `knowledge/` (Этап 6.2):** локальный детерминированный BM25-подобный поиск по секциям Markdown (`src/core/knowledge.ts`), инструмент `search_knowledge` и автоподстановка контекста в discovery-промпты LLM-агентов
 - **M68k-эмулятор (Этап 6.3):** детерминированное подмножество 68000 в `src/core/m68k-emulator.ts` (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace, приближённые такты); инструмент `emulate_m68k` для LLM-ветки `LogicAnalyzerAgent` и CLI `emulate`
 - **Изоляция:** Docker + docker-compose
@@ -357,7 +357,7 @@ node dist/index.js web
 node dist/index.js web 8080 0.0.0.0
 ```
 
-Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста, MIDI и бинарных файлов; `/raw/<game>/<path>` — сырой файл. Клиентского JS нет, весь пользовательский текст экранируется; path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста и бинарных файлов, а для MIDI — страницу со скачиванием и ссылкой raw; `/raw/<game>/<path>` — сырой файл потоком. Клиентского JS нет, весь пользовательский текст экранируется; `manifest.json` валидируется по структуре (битый/частичный не роняет страницу), path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
 
 #### Работа с другой игрой
 

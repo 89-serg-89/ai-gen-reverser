@@ -117,7 +117,26 @@ export const logicFunctionsConfigSchema = z
       });
     }
     const fileNames = new Map<string, string>();
+    const addressOwners = new Map<number, string>();
     for (const key of keys) {
+      let normalizedAddress: number | null = null;
+      try {
+        normalizedAddress = parseAddress(value.functions[key].address, "address");
+      } catch {
+        normalizedAddress = null;
+      }
+      if (normalizedAddress !== null) {
+        const previousOwner = addressOwners.get(normalizedAddress);
+        if (previousOwner) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["functions", key, "address"],
+            message: `duplicate function address: '${previousOwner}' and '${key}' both start at ${value.functions[key].address}`,
+          });
+        } else {
+          addressOwners.set(normalizedAddress, key);
+        }
+      }
       if (!isValidTsIdentifier(key)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -393,15 +412,24 @@ export class LogicAnalyzerAgent {
     }
 
     const usedFiles = new Map<string, string>();
+    const usedAddresses = new Map<number, string>();
     const prepared: PreparedFunction[] = [];
 
-    // Сначала проверяем имена, коллизии файлов и outputPath, ничего не записывая.
+    // Сначала проверяем имена, коллизии файлов/адресов и outputPath, ничего не записывая.
     for (const [key, entry] of Object.entries(entries)) {
       if (!isMeaningfulLogicName(key)) {
         throw new Error(
           `Invalid logic function name '${key}': must be a meaningful TypeScript identifier (e.g. readJoystickInput)`,
         );
       }
+      const normalizedAddress = parseAddress(entry.address, "address");
+      const previousAddressOwner = usedAddresses.get(normalizedAddress);
+      if (previousAddressOwner) {
+        throw new Error(
+          `Logic functions '${previousAddressOwner}' and '${key}' have the same address ${entry.address}`,
+        );
+      }
+      usedAddresses.set(normalizedAddress, key);
       const fileName = logicFunctionFileName(key);
       const previousKey = usedFiles.get(fileName);
       if (previousKey) {

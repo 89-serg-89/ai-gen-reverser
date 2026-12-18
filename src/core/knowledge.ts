@@ -241,7 +241,7 @@ interface KnowledgeIndex {
   documentFrequency: Map<string, number>;
 }
 
-let cachedIndex: { key: string; index: KnowledgeIndex } | null = null;
+const cachedIndexes = new Map<string, { key: string; index: KnowledgeIndex }>();
 
 function buildKnowledgeIndex(rootDir: string): KnowledgeIndex {
   const files = listMarkdownFiles(rootDir);
@@ -301,9 +301,10 @@ function indexCacheKey(rootDir: string): string {
 
 function loadKnowledgeIndex(rootDir: string): KnowledgeIndex {
   const key = indexCacheKey(rootDir);
-  if (cachedIndex && cachedIndex.key === key) return cachedIndex.index;
+  const cached = cachedIndexes.get(rootDir);
+  if (cached && cached.key === key) return cached.index;
   const index = buildKnowledgeIndex(rootDir);
-  cachedIndex = { key, index };
+  cachedIndexes.set(rootDir, { key, index });
   return index;
 }
 
@@ -386,7 +387,7 @@ export function formatKnowledgeMatches(
   matches: KnowledgeMatch[],
   maxChars: number = DEFAULT_MAX_CHARS,
 ): { text: string; truncated: boolean } {
-  const limit = clampInt(maxChars, DEFAULT_MAX_CHARS, 200, 100_000);
+  const limit = clampInt(maxChars, DEFAULT_MAX_CHARS, 1, 100_000);
   const parts: string[] = [];
   let used = 0;
   let truncated = false;
@@ -395,23 +396,22 @@ export function formatKnowledgeMatches(
     const header = `### ${match.path} — ${match.heading}`;
     const block = `${header}\n${match.content}`;
     const separator = parts.length > 0 ? "\n\n" : "";
-    if (used + separator.length + block.length <= limit) {
+    const available = limit - used - separator.length;
+    if (block.length <= available) {
       parts.push(block);
       used += separator.length + block.length;
       continue;
     }
-    // Резервируем символ под перевод строки после заголовка и под «…» в конце фрагмента.
-    const remaining = limit - used - separator.length - header.length - 2;
-    if (remaining > 60) {
-      parts.push(`${header}\n${match.content.slice(0, remaining).trimEnd()}…`);
-      truncated = true;
-    } else {
-      truncated = true;
+    truncated = true;
+    if (available > 0) {
+      const fragment = available > 1 ? `${block.slice(0, available - 1)}…` : "…";
+      parts.push(fragment);
     }
     break;
   }
 
-  return { text: parts.join("\n\n"), truncated };
+  const text = parts.join("\n\n");
+  return { text: text.length <= limit ? text : text.slice(0, limit), truncated };
 }
 
 /** Поиск + готовый контекст для вставки в промпт. */

@@ -300,12 +300,35 @@ export class GenesisMemory {
     this.write8((a + 2) & ADDRESS_MASK, (v >>> 8) & 0xff);
     this.write8((a + 3) & ADDRESS_MASK, v & 0xff);
   }
+
+  /**
+   * Тихая запись для инициализации памяти/сентинела: пишет только в work RAM,
+   * игнорируя ROM/I/O и не увеличивая счётчики обращений гостя.
+   */
+  writeInitial(address: number, value: number, size: EmulatorSize): void {
+    const a = address & ADDRESS_MASK;
+    const v = value & sizeMask(size);
+    for (let i = 0; i < size; i++) {
+      const byte = (v >>> ((size - 1 - i) * 8)) & 0xff;
+      const target = (a + i) & ADDRESS_MASK;
+      if (target >= WORK_RAM_START) {
+        this.ram[target - WORK_RAM_START] = byte;
+      }
+    }
+  }
 }
 
 class UnsupportedInstruction extends Error {
   constructor(message: string) {
     super(message);
     this.name = "UnsupportedInstruction";
+  }
+}
+
+class AddressError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AddressError";
   }
 }
 
@@ -468,8 +491,15 @@ class M68kState {
 
   // --- Память ---
 
+  private checkAlignment(address: number, size: EmulatorSize): void {
+    if (size > 1 && (address & 1) !== 0) {
+      throw new AddressError(`odd address ${hex(address)} for ${size}-byte access`);
+    }
+  }
+
   private readMem(address: number, size: EmulatorSize): number {
     const a = address & ADDRESS_MASK;
+    this.checkAlignment(a, size);
     if (size === 1) return this.memory.read8(a);
     if (size === 2) return this.memory.read16(a);
     return this.memory.read32(a);
@@ -477,6 +507,7 @@ class M68kState {
 
   writeMem(address: number, value: number, size: EmulatorSize): void {
     const a = address & ADDRESS_MASK;
+    this.checkAlignment(a, size);
     const masked = value & sizeMask(size);
     if (a >= WORK_RAM_START) {
       this.memoryWriteCount++;
@@ -698,6 +729,15 @@ class M68kState {
           halt: "unsupported-opcode",
         };
       }
+      if (error instanceof AddressError) {
+        return {
+          address,
+          opcode,
+          instruction: `address error (${error.message})`,
+          cycles: 0,
+          halt: "address-error",
+        };
+      }
       throw error;
     }
   }
@@ -899,6 +939,7 @@ class M68kState {
     const value = src.read() & sizeMask(size);
 
     if (destMode === 1) {
+      if (size === 1) this.unsupported("MOVEA.B is not a valid 68000 instruction");
       const v = size === 2 ? signExtend16(value) : value;
       this.a[destReg] = v >>> 0;
       return {
@@ -1030,7 +1071,7 @@ class M68kState {
       const isCall = (op & 0xffc0) === 0x4e80;
       const mode = (op >> 3) & 7;
       const reg = op & 7;
-      if (mode === 0 || mode === 1 || (mode === 7 && reg >= 4)) {
+      if (mode === 0 || mode === 1 || mode === 3 || mode === 4 || (mode === 7 && reg >= 4)) {
         this.unsupported(`${isCall ? "JSR" : "JMP"} with invalid effective address`);
       }
       const target = this.resolveEa(mode, reg, 4);
@@ -1081,8 +1122,11 @@ class M68kState {
     if ((op & 0xffc0) === 0x4840) {
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (mode === 0 || mode === 1 || mode === 3 || mode === 4 || (mode === 7 && reg >= 4)) {
+        this.unsupported("PEA with invalid effective address");
+      }
       const ea = this.resolveEa(mode, reg, 4);
-      if (ea.kind !== "mem" && ea.kind !== "areg") this.unsupported("PEA with invalid effective address");
+      if (ea.kind !== "mem") this.unsupported("PEA with invalid effective address");
       this.push32(ea.address);
       return { text: `pea ${this.eaText(mode, reg)}`, cycles: 12 + this.eaCycles(mode) };
     }
@@ -1092,7 +1136,9 @@ class M68kState {
       const an = (op >> 9) & 7;
       const mode = (op >> 3) & 7;
       const reg = op & 7;
-      if (mode === 0 || (mode === 7 && reg >= 4)) this.unsupported("LEA with invalid effective address");
+      if (mode === 0 || mode === 1 || mode === 3 || mode === 4 || (mode === 7 && reg >= 4)) {
+        this.unsupported("LEA with invalid effective address");
+      }
       const ea = this.resolveEa(mode, reg, 4);
       this.a[an] = ea.address >>> 0;
       return {
@@ -1267,8 +1313,8 @@ class M68kState {
         }
         return { text: `${name} d${reg}, ${hex((extAddr + disp) >>> 0)}`, cycles: 8 };
       }
-      // Scc
-      if (mode === 1 || (mode === 7 && reg >= 4)) {
+      // Scc (data alterable EA; An, PC-relative и #imm недопустимы)
+      if (mode === 1 || (mode === 7 && reg >= 2)) {
         this.unsupported(`Scc with invalid effective address ${mode}/${reg}`);
       }
       const ea = this.resolveEa(mode, reg, 1);
@@ -1476,6 +1522,7 @@ class M68kState {
     const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
     const mode = (op >> 3) & 7;
     const dstReg = op & 7;
+    if (mode !== 0 && mode !== 1) this.unsupported(`${isSub ? "SUBX" : "ADDX"} with invalid mode ${mode}`);
     const name = isSub ? "subx" : "addx";
     const x = this.flag(SR_X);
     const step = (reg: number): number => (size === 1 && reg === 7 ? 2 : size);
@@ -1528,6 +1575,7 @@ class M68kState {
     const srcReg = (op >> 9) & 7;
     const mode = (op >> 3) & 7;
     const dstReg = op & 7;
+    if (mode !== 0 && mode !== 1) this.unsupported(`${isSub ? "SBCD" : "ABCD"} with invalid mode ${mode}`);
     const x = this.flag(SR_X);
     let src: number;
     let dst: number;
@@ -1766,20 +1814,27 @@ class M68kState {
     let v = value & mask;
     let x = this.flag(SR_X);
     let carry = 0;
+    let overflow = false;
     const shifts = count & 63;
     if (shifts === 0) {
+      // 68000: при count=0 C/V сбрасываются, X не меняется, N/Z отражают операнд.
       this.setFlag(SR_V, false);
       this.setFlag(SR_C, false);
+      this.setFlag(SR_N, ((v >>> (bits - 1)) & 1) !== 0);
+      this.setFlag(SR_Z, v === 0);
       return v >>> 0;
     }
     for (let i = 0; i < shifts; i++) {
       if (type === 0) {
         // AS
         if (left) {
-          const out = (v >>> (bits - 1)) & 1;
+          const oldSign = (v >>> (bits - 1)) & 1;
+          const out = oldSign;
           v = (v << 1) & mask;
           x = out;
           carry = out;
+          const newSign = (v >>> (bits - 1)) & 1;
+          if (oldSign !== newSign) overflow = true;
         } else {
           const out = v & 1;
           v = (signExtend(v, bits) >> 1) & mask;
@@ -1826,7 +1881,7 @@ class M68kState {
       }
     }
     this.setFlag(SR_C, carry !== 0);
-    this.setFlag(SR_V, false);
+    this.setFlag(SR_V, type === 0 && left && overflow);
     if (type !== 3) this.setFlag(SR_X, x !== 0);
     this.setFlag(SR_N, ((v >>> (bits - 1)) & 1) !== 0);
     this.setFlag(SR_Z, v === 0);
@@ -1886,16 +1941,16 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
   for (const write of options.initialMemory ?? []) {
     const size: EmulatorSize = write.size === 1 || write.size === 2 ? write.size : 4;
     const address = write.address & ADDRESS_MASK;
-    if (size === 1) memory.write8(address, write.value);
-    else if (size === 2) memory.write16(address, write.value);
-    else memory.write32(address, write.value);
+    // Тихая инициализация: не попадает в ioWrites/romWrites/memoryWrites и warnings.
+    memory.writeInitial(address, write.value, size);
   }
 
   const sentinelReturn = options.sentinelReturn !== false;
   if (sentinelReturn) {
     // Сентинел 0 на стеке: RTS на него трактуется как возврат из функции.
+    // Пишем тихо, чтобы служебная запись не загрязняла memoryWrites.
     state.a[7] = (state.a[7] - 4) >>> 0;
-    state.writeMem(state.a[7], 0, 4);
+    memory.writeInitial(state.a[7], 0, 4);
   }
 
   let stopReason: M68kStopReason = "step-limit";

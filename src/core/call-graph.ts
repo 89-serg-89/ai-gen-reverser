@@ -85,7 +85,10 @@ export function extractM68kCallSites(instructions: M68kInstruction[]): M68kCallS
 /**
  * Строит детерминированный граф вызовов между известными функциями.
  * Цель вызова разрешается в функцию, если совпадает с её стартом или попадает
- * в диапазон [address, endAddress). Нераспознанные цели попадают в unresolvedTargets.
+ * в диапазон [address, endAddress) (при перекрытии окон — минимальный диапазон).
+ * Внутрифункциональные `jmp` (цель в диапазоне той же функции) не считаются
+ * хвостовым вызовом и не создают рёбер/ложных самовызовов. Нераспознанные цели
+ * попадают в unresolvedTargets.
  */
 export function buildCallGraph(functions: CallGraphFunctionInput[]): CallGraph {
   const sorted = [...functions].sort((a, b) => a.address - b.address || a.key.localeCompare(b.key));
@@ -101,17 +104,35 @@ export function buildCallGraph(functions: CallGraphFunctionInput[]): CallGraph {
   const exactStart = new Map<number, CallGraphFunctionInput>();
   for (const fn of sorted) {
     const start = fn.address >>> 0;
-    if (!exactStart.has(start)) exactStart.set(start, fn);
+    const previous = exactStart.get(start);
+    if (previous) {
+      throw new Error(
+        `Duplicate call graph function start address ${hexAddress(start)} for '${previous.key}' and '${fn.key}'`,
+      );
+    }
+    exactStart.set(start, fn);
   }
 
   const resolveTarget = (targetAddress: number): CallGraphFunctionInput | null => {
     const target = targetAddress >>> 0;
     const exact = exactStart.get(target);
     if (exact) return exact;
+    // Перекрывающиеся окна: выбираем функцию с минимальным покрывающим диапазоном,
+    // при равной длине — первую в детерминированном порядке sorted.
+    let best: CallGraphFunctionInput | null = null;
+    let bestSpan = Number.POSITIVE_INFINITY;
     for (const fn of sorted) {
-      if (target >= (fn.address >>> 0) && target < (fn.endAddress >>> 0)) return fn;
+      const start = fn.address >>> 0;
+      const end = fn.endAddress >>> 0;
+      if (target >= start && target < end) {
+        const span = end - start;
+        if (span < bestSpan) {
+          best = fn;
+          bestSpan = span;
+        }
+      }
     }
-    return null;
+    return best;
   };
 
   const callsByNode = new Map<string, string[]>();
@@ -127,6 +148,9 @@ export function buildCallGraph(functions: CallGraphFunctionInput[]): CallGraph {
   for (const fn of sorted) {
     for (const site of fn.calls) {
       const target = resolveTarget(site.targetAddress);
+      // jmp на локальный ярлык внутри этой же функции — внутрифункциональный переход,
+      // а не межфункциональное tail-ребро (не должен давать self-edge/ложный цикл).
+      if (site.kind === "tail" && target === fn) continue;
       if (!target) unresolved.add(site.targetAddress >>> 0);
       const edge: CallGraphEdge = {
         from: fn.key,

@@ -29,6 +29,115 @@ function bitsWriter() {
   };
 }
 
+type KosinskiToken =
+  | { kind: "literal"; byte: number }
+  | { kind: "match"; distance: number; length: number }
+  | { kind: "short"; distance: number; length: number }
+  | { kind: "boundary" }
+  | { kind: "end" };
+
+/**
+ * Простой тестовый энкодер Kosinski, моделирующий eager-reload дескриптора:
+ * 16-й бит дескриптора сразу резервирует следующий 16-битный дескриптор в потоке
+ * (до байтов данных текущего токена). Нужен для round-trip проверок декодера.
+ */
+function encodeKosinski(tokens: KosinskiToken[]): Buffer {
+  const out: number[] = [];
+  let descriptorPos = -1;
+  let bitsUsed = 16;
+
+  const startDescriptor = () => {
+    descriptorPos = out.length;
+    out.push(0, 0);
+    bitsUsed = 0;
+  };
+  const pushBit = (bit: number) => {
+    if (bitsUsed === 16) startDescriptor();
+    if (bit) out[descriptorPos + (bitsUsed >> 3)] |= 1 << (bitsUsed & 7);
+    bitsUsed++;
+    if (bitsUsed === 16) startDescriptor();
+  };
+
+  startDescriptor();
+  for (const token of tokens) {
+    if (token.kind === "literal") {
+      pushBit(1);
+      out.push(token.byte & 0xff);
+    } else if (token.kind === "short") {
+      pushBit(0);
+      pushBit(0);
+      const len = token.length;
+      pushBit(len >= 4 ? 1 : 0);
+      pushBit((len - 2) & 1);
+      out.push((256 - token.distance) & 0xff);
+    } else if (token.kind === "match") {
+      pushBit(0);
+      pushBit(1);
+      const raw = 0x2000 - token.distance;
+      const low = raw & 0xff;
+      let high = (raw >>> 5) & 0xf8;
+      if (token.length >= 3 && token.length <= 9) {
+        high |= token.length - 2;
+        out.push(low, high);
+      } else {
+        out.push(low, high, token.length - 1);
+      }
+    } else if (token.kind === "boundary") {
+      pushBit(0);
+      pushBit(1);
+      out.push(0x00, 0x00, 0x01);
+    } else {
+      pushBit(0);
+      pushBit(1);
+      out.push(0x00, 0xf0, 0x00);
+    }
+  }
+  return Buffer.from(out);
+}
+
+/** Тестовый энкодер Nemesis: только inline-RLE коды (пустая таблица кодов). */
+function encodeNemesisInline(rawBytes: Buffer, xorMode = false): Buffer {
+  if (rawBytes.length % 32 !== 0) throw new Error("tile buffer must be multiple of 32 bytes");
+  const tileCount = rawBytes.length / 32;
+  const desired = xorMode
+    ? Buffer.from(
+        rawBytes.map((byte, index) => (index >= 4 ? byte ^ rawBytes[index - 4] : byte)),
+      )
+    : rawBytes;
+  const writer = bitsWriter();
+  const nibbles: number[] = [];
+  for (const byte of desired) nibbles.push(byte >> 4, byte & 0x0f);
+  let i = 0;
+  while (i < nibbles.length) {
+    let run = 1;
+    while (i + run < nibbles.length && run < 8 && nibbles[i + run] === nibbles[i]) run++;
+    writer.value(0x3f, 6);
+    writer.value(run - 1, 3);
+    writer.value(nibbles[i], 4);
+    i += run;
+  }
+  const header = Buffer.alloc(2);
+  header.writeUInt16BE((xorMode ? 0x8000 : 0) | tileCount, 0);
+  return Buffer.concat([header, Buffer.from([0xff]), writer.bytes()]);
+}
+
+/** Тестовый энкодер Enigma: mode 3 (по слову) с packetLength=16 и mask=0. */
+function encodeEnigmaWords(words: number[]): Buffer {
+  const writer = bitsWriter();
+  // mode 3 с count=0xF — терминатор, поэтому в группе максимум 15 слов.
+  for (let pos = 0; pos < words.length; pos += 15) {
+    const group = words.slice(pos, pos + 15);
+    writer.bit(1);
+    writer.value(3, 2);
+    writer.value(group.length - 1, 4);
+    for (const word of group) writer.value(word & 0xffff, 16);
+  }
+  writer.bit(1);
+  writer.value(3, 2);
+  writer.value(0x0f, 4);
+  return Buffer.concat([enigmaHeader(16, 0, 0, 0), writer.bytes()]);
+}
+
 /** Enigma-заголовок (big-endian): packetLength, bitfieldMask, incrementingValue, commonValue. */
 function enigmaHeader(
   packetLength: number,
@@ -93,6 +202,76 @@ describe("gfx: Kosinski", () => {
     const terminatorData = Buffer.from([0x00, 0xf0, 0x00]);
     const stream = Buffer.concat([descriptors, literals, nextDescriptor, terminatorData]);
     expect(decodeKosinski(stream, 0).toString("ascii")).toBe("A".repeat(15));
+  });
+
+  it("16-й бит дескриптора — литерал: новый дескриптор читается до байта литерала (eager reload)", () => {
+    // 15 литералов 'A' (биты 0..14), бит15=1 — литерал 'B'. Eager reload читает desc2
+    // сразу после 16-го бита, до данных 'B'; затем desc2 начинает терминатор (bits 0,1).
+    const stream = Buffer.concat([
+      Buffer.from([0xff, 0xff]),
+      Buffer.alloc(15, 0x41),
+      Buffer.from([0x02, 0x00]),
+      Buffer.from([0x42]),
+      Buffer.from([0x00, 0xf0, 0x00]),
+    ]);
+    expect(decodeKosinski(stream, 0).toString("ascii")).toBe(`${"A".repeat(15)}B`);
+  });
+
+  it("16-й бит дескриптора — второй бит полного совпадения: новый дескриптор до данных совпадения", () => {
+    // 14 литералов 'A' (биты 0..13), биты 14,15 = 0,1 — полное совпадение distance=1 len=3.
+    // Eager reload читает desc2 до данных совпадения (low/high), затем desc2 — термин.
+    const stream = Buffer.concat([
+      Buffer.from([0xff, 0xbf]),
+      Buffer.alloc(14, 0x41),
+      Buffer.from([0x02, 0x00]),
+      Buffer.from([0xff, 0xf9]),
+      Buffer.from([0x00, 0xf0, 0x00]),
+    ]);
+    expect(decodeKosinski(stream, 0).toString("ascii")).toBe("A".repeat(17));
+  });
+
+  it("round-trip: литералы длиннее 16 бит, совпадения и граница 0xA000 через тестовый энкодер", () => {
+    const tokens: KosinskiToken[] = [];
+    const expected = Buffer.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz", "ascii");
+    for (const byte of expected) tokens.push({ kind: "literal", byte });
+    // совпадения: полное (len 3..9), extended (len >= 10), короткое (2..5) и граница
+    tokens.push({ kind: "match", distance: 10, length: 5 });
+    tokens.push({ kind: "match", distance: 20, length: 12 });
+    tokens.push({ kind: "short", distance: 1, length: 4 });
+    const encoded = encodeKosinski(tokens);
+    // decodeKosinski ожидает термин внутри tokens; добавим отдельный поток с термином.
+    const withEnd = encodeKosinski([...tokens, { kind: "end" }]);
+    expect(encoded.length).toBeGreaterThan(0);
+    const layout = decodeKosinski(withEnd, 0);
+    let sim: number[] = [...expected];
+    for (let i = 0; i < 5; i++) sim.push(sim[sim.length - 10]);
+    for (let i = 0; i < 12; i++) sim.push(sim[sim.length - 20]);
+    for (let i = 0; i < 4; i++) sim.push(sim[sim.length - 1]);
+    expect(layout).toEqual(Buffer.from(sim));
+
+    // boundary не выводит байт, затем литерал 'Z' и конец.
+    const boundaryStream = encodeKosinski([
+      { kind: "literal", byte: 0x41 },
+      { kind: "boundary" },
+      { kind: "literal", byte: 0x5a },
+      { kind: "end" },
+    ]);
+    expect(decodeKosinski(boundaryStream, 0).toString("ascii")).toBe("AZ");
+
+    // Разные фиксированные последовательности байт (в т.ч. > 16 литералов подряд).
+    for (let length = 1; length <= 40; length++) {
+      const data = Buffer.alloc(length);
+      let value = 0x1234 + length;
+      for (let i = 0; i < length; i++) {
+        value = (value * 1103515245 + 12345) & 0x7fffffff;
+        data[i] = value & 0xff;
+      }
+      const tokens: KosinskiToken[] = [];
+      for (let i = 0; i < data.length; i++) tokens.push({ kind: "literal", byte: data[i] });
+      tokens.push({ kind: "end" });
+      const stream = encodeKosinski(tokens);
+      expect(decodeKosinski(stream, 0)).toEqual(data);
+    }
   });
 
   it("обрабатывает смещение в ROM, лимит вывода и ошибки повреждённого потока", () => {
@@ -172,6 +351,20 @@ describe("gfx: Enigma", () => {
     const expected = Buffer.alloc(expectedWords.length * 2);
     expectedWords.forEach((word, i) => expected.writeUInt16BE(word, i * 2));
     expect(decodeEnigma(stream, 0)).toEqual(expected);
+  });
+
+  it("round-trip: произвольные слова (включая >16 слов и несколько групп mode 3)", () => {
+    const words: number[] = [];
+    let value = 0x0001;
+    for (let i = 0; i < 37; i++) {
+      value = (value * 7 + 0x1357) & 0xffff;
+      words.push(value);
+    }
+    const encoded = encodeEnigmaWords(words);
+    const decoded = decodeEnigma(encoded, 0);
+    const expected = Buffer.alloc(words.length * 2);
+    words.forEach((word, index) => expected.writeUInt16BE(word, index * 2));
+    expect(decoded).toEqual(expected);
   });
 
   it("читает поток с ненулевого смещения и отклоняет битые заголовки/потоки", () => {
@@ -260,7 +453,20 @@ describe("gfx: Nemesis", () => {
     expect(decodeNemesis(stream, 0)).toEqual(Buffer.alloc(32, 0x22));
   });
 
-  it("читает поток с ненулевого смещения и отклоняет повреждённые заголовки/потоки", () => {
+  it("round-trip: произвольные 4bpp тайлы в обычном и XOR-режиме через inline-RLE энкодер", () => {
+    for (const xorMode of [false, true]) {
+      const data = Buffer.alloc(32 * 5);
+      let value = 0x2468;
+      for (let i = 0; i < data.length; i++) {
+        value = (value * 1103515245 + 12345) & 0x7fffffff;
+        data[i] = value & 0xff;
+      }
+      decodeNemesis(encodeNemesisInline(data, xorMode), 0);
+      expect(decodeNemesis(encodeNemesisInline(data, xorMode), 0)).toEqual(data);
+    }
+  });
+
+  it("отклоняет длину кода 0, выход за tileCount и читает поток с ненулевого смещения", () => {
     const valid = Buffer.from([0x00, 0x01, 0x81, 0x71, 0x00, 0xff, 0x00]);
     const rom = Buffer.concat([Buffer.alloc(6, 0xcc), valid]);
     expect(decodeNemesis(rom, 6)).toEqual(Buffer.alloc(32, 0x11));
@@ -287,5 +493,16 @@ describe("gfx: Nemesis", () => {
     ).toThrow(/exceeds limit/i);
     // tileCount = 0 -> пустой вывод
     expect(decodeNemesis(Buffer.from([0x00, 0x00, 0xff]), 0)).toEqual(Buffer.alloc(0));
+    // длина кода 0 недопустима (эталонный формат: 1..8)
+    expect(() => decodeNemesis(Buffer.from([0x00, 0x01, 0x81, 0x70, 0x00, 0xff]), 0)).toThrow(/code length/i);
+    // Серия длиннее заявленного tileCount — ошибка повреждённого потока:
+    // tileCount=1 (64 ниббла), код длины 1 (0) = серия 7 нибблов; 10 серий дают переполнение.
+    const overflowStream = Buffer.from([
+      0x00, 0x01,
+      0x81, 0x61, 0x00,
+      0xff,
+      0x00, 0x00,
+    ]);
+    expect(() => decodeNemesis(overflowStream, 0)).toThrow(/longer than declared/i);
   });
 });

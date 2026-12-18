@@ -10,6 +10,8 @@ export interface GameSummary {
   fileCount: number;
   hasManifest: boolean;
   hasReport: boolean;
+  /** Список файлов обрезан лимитом обхода (показаны не все файлы). */
+  filesTruncated?: boolean;
 }
 
 export type FilePreview =
@@ -21,14 +23,30 @@ export type FilePreview =
   | { kind: "midi" }
   | { kind: "binary"; message: string };
 
-/** Экранирует HTML-спецсимволы для безопасной вставки в разметку. */
-export function escapeHtml(value: string): string {
-  return value
+/** Экранирует HTML-спецсимволы для безопасной вставки в разметку (принимает любые значения). */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/** Проверяет, что путь из manifest/файла — безопасный относительный путь внутри каталога игры. */
+export function isSafeRelativePath(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
+  const parts = value.split("/");
+  return parts.every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+function manifestLink(game: string, relPath: unknown, label?: unknown): string {
+  if (relPath === undefined || relPath === null || relPath === "") return "";
+  if (!isSafeRelativePath(relPath)) {
+    return `<span class="mono" title="${escapeHtml(relPath)}">${escapeHtml(label ?? relPath)}</span>`;
+  }
+  return `<a href="${viewUrl(game, relPath)}">${escapeHtml(label ?? relPath)}</a>`;
 }
 
 function encodeRelPath(relPath: string): string {
@@ -243,7 +261,7 @@ export function renderHomePage(games: GameSummary[]): string {
           .map(
             (game) => `<a class="card" style="text-decoration:none;color:inherit" href="${gameUrl(game.name)}">
 <h2>${escapeHtml(game.name)}</h2>
-<p class="muted">Файлов: ${game.fileCount}</p>
+<p class="muted">Файлов: ${escapeHtml(game.fileCount)}${game.filesTruncated ? " (список обрезан)" : ""}</p>
 ${game.hasManifest ? '<span class="badge ok">manifest.json</span> ' : ""}${game.hasReport ? '<span class="badge">report.md</span>' : ""}
 </a>`,
           )
@@ -260,25 +278,21 @@ function manifestSection(manifest: FullReverseManifest, game: string): string {
   const title = manifest.header?.name || manifest.header?.domesticName || manifest.header?.overseasName || game;
   const graphicsLinks: string[] = [];
   if (manifest.graphics?.titleScreenPath) {
-    graphicsLinks.push(
-      `<a href="${viewUrl(game, manifest.graphics.titleScreenPath)}">${escapeHtml(manifest.graphics.titleScreenPath)}</a>`,
-    );
+    graphicsLinks.push(manifestLink(game, manifest.graphics.titleScreenPath));
   }
   if (manifest.graphics?.palettePath) {
-    graphicsLinks.push(
-      `<a href="${viewUrl(game, manifest.graphics.palettePath)}">${escapeHtml(manifest.graphics.palettePath)}</a>`,
-    );
+    graphicsLinks.push(manifestLink(game, manifest.graphics.palettePath));
   }
-  const trackItems = (manifest.sound?.tracks ?? [])
-    .map(
-      (track) =>
-        `<li><a href="${viewUrl(game, track.midiPath)}">${escapeHtml(track.title || track.key)}</a> <span class="muted">(${track.noteCount} нот, ${track.durationSeconds}s)</span></li>`,
-    )
+  const trackItems = (Array.isArray(manifest.sound?.tracks) ? manifest.sound.tracks : [])
+    .map((track) => {
+      const label = manifestLink(game, track.midiPath, track.title || track.key);
+      return `<li>${label} <span class="muted">(${escapeHtml(track.noteCount)} нот, ${escapeHtml(track.durationSeconds)}s)</span></li>`;
+    })
     .join("");
-  const functionItems = (manifest.logic?.functions ?? [])
+  const functionItems = (Array.isArray(manifest.logic?.functions) ? manifest.logic.functions : [])
     .map(
       (fn) =>
-        `<li><a href="${viewUrl(game, fn.filePath)}">${escapeHtml(fn.name)}</a> <span class="muted">${escapeHtml(fn.address)}..${escapeHtml(fn.endAddress)}</span></li>`,
+        `<li>${manifestLink(game, fn.filePath, fn.name)} <span class="muted">${escapeHtml(fn.address)}..${escapeHtml(fn.endAddress)}</span></li>`,
     )
     .join("");
   const driver = manifest.sound?.driver
@@ -297,7 +311,7 @@ function manifestSection(manifest: FullReverseManifest, game: string): string {
   }${manifest.graphics?.error ? `<p class="muted">${escapeHtml(manifest.graphics.error)}</p>` : ""}</div>
 <div class="card"><h3>Звук ${statusBadge(manifest.sound?.status ?? "unknown")}</h3>${driver}${
     trackItems ? `<ul>${trackItems}</ul>` : '<p class="muted">Нет треков</p>'
-  }${manifest.sound?.driver?.savedPath ? `<p><a href="${viewUrl(game, manifest.sound.driver.savedPath)}">driver.json</a></p>` : ""}${
+  }${manifest.sound?.driver?.savedPath ? `<p>${manifestLink(game, manifest.sound.driver.savedPath, "driver.json")}</p>` : ""}${
     manifest.sound?.driverError ? `<p class="muted">${escapeHtml(manifest.sound.driverError)}</p>` : ""
   }${manifest.sound?.musicError ? `<p class="muted">${escapeHtml(manifest.sound.musicError)}</p>` : ""}</div>
 <div class="card"><h3>Логика ${statusBadge(manifest.logic?.status ?? "unknown")}</h3>${
@@ -311,8 +325,9 @@ export function renderGamePage(params: {
   manifest: FullReverseManifest | null;
   files: FileEntryInfo[];
   reportMarkdown?: string;
+  filesTruncated?: boolean;
 }): string {
-  const { game, manifest, files, reportMarkdown } = params;
+  const { game, manifest, files, reportMarkdown, filesTruncated } = params;
   const images = files.filter((file) => file.relPath.toLowerCase().endsWith(".png"));
   const fileRows = files
     .map(
@@ -321,7 +336,7 @@ export function renderGamePage(params: {
     .join("");
 
   const content = `<h1>${escapeHtml(game)}</h1>
-${manifest ? manifestSection(manifest, game) : '<p class="muted">manifest.json не найден — показан список извлечённых файлов.</p>'}
+${manifest ? manifestSection(manifest, game) : '<p class="muted">manifest.json не найден или повреждён — показан список извлечённых файлов.</p>'}
 ${
     images.length > 0
       ? `<h2>Изображения</h2><div class="grid">${images
@@ -331,7 +346,8 @@ ${
           .join("")}</div>`
       : ""
   }
-<h2>Файлы (${files.length})</h2>
+<h2>Файлы (${files.length}${filesTruncated ? "+" : ""})</h2>
+${filesTruncated ? '<p class="muted">Список файлов обрезан лимитом обхода — показаны не все файлы.</p>' : ""}
 ${
     files.length > 0
       ? `<ul class="files">${fileRows}</ul>`

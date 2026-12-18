@@ -31,6 +31,13 @@ export const LOGIC_FUNCTIONS_STRUCTURED_OUTPUT: StructuredOutput = {
     properties: {
       functions: {
         type: "object",
+        minProperties: 1,
+        propertyNames: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^(?!sub_[0-9a-fA-F]+$)[A-Za-z_$][A-Za-z0-9_$]*$",
+        },
         description: "Ключи — осмысленные имена функций camelCase (валидный TS-идентификатор, не sub_<addr>).",
         additionalProperties: {
           type: "object",
@@ -58,6 +65,8 @@ export const MUSIC_TRACKS_STRUCTURED_OUTPUT: StructuredOutput = {
     properties: {
       tracks: {
         type: "object",
+        minProperties: 1,
+        propertyNames: { type: "string", minLength: 1, maxLength: 64 },
         description: "Ключи — camelCase-имена треков (mainTheme, missionTheme и т.п.).",
         additionalProperties: {
           type: "object",
@@ -129,6 +138,7 @@ export const TITLE_SCREEN_STRUCTURED_OUTPUT: StructuredOutput = {
             colorCount: { type: "integer", minimum: 1, maximum: 256 },
           },
           required: ["address"],
+          not: { required: ["paletteCount", "colorCount"] },
           additionalProperties: false,
         },
       },

@@ -50,7 +50,17 @@ export function isStructuredOutputUnsupportedError(error: unknown): boolean {
     typeof candidate.error?.message === "string" ? candidate.error.message : "",
   ];
   const text = messageParts.join(" ");
-  return /response_format|json_schema|structured output|json mode/i.test(text);
+  if (/response[\s_-]*format|json[\s_-]*schema|structured[\s_-]*output|json[\s_-]*mode/i.test(text)) {
+    return true;
+  }
+  // Некоторые OpenAI-совместимые провайдеры отвечают общим «invalid parameter»/«not supported»
+  // про комбинацию tools + response_format, не называя саму схему.
+  if (status === 400 || status === 422) {
+    if (/\btools?\b/i.test(text) && /(?:invalid|unsupported|not supported|does not support|unknown)/i.test(text)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Преобразует внутренние сообщения в формат OpenAI Chat Completions API. */

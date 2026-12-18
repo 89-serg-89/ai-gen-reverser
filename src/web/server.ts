@@ -1,6 +1,8 @@
 import * as http from "http";
+import { createReadStream } from "fs";
 import * as fs from "fs/promises";
 import * as path from "path";
+import { z } from "zod";
 import { getWorkspaceRoot, isInside } from "../tools/path-guard.js";
 import type { FullReverseManifest } from "../core/full-report.js";
 import {
@@ -144,32 +146,51 @@ async function resolveSafe(
   return { ok: false, status: 404, message: "Not found" };
 }
 
-async function walkFiles(rootDir: string, baseDir: string = rootDir, acc: FileEntryInfo[] = []): Promise<FileEntryInfo[]> {
-  if (acc.length > 20000) return acc;
-  let entries;
-  try {
-    entries = await fs.readdir(rootDir, { withFileTypes: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return acc;
-    throw error;
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    const full = path.join(rootDir, entry.name);
-    if (entry.isDirectory()) {
-      await walkFiles(full, baseDir, acc);
-    } else if (entry.isFile()) {
-      try {
-        const stat = await fs.stat(full);
-        const relPath = path.relative(baseDir, full).split(path.sep).join("/");
-        acc.push({ relPath, size: stat.size });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+const MAX_WALK_FILES = 20000;
+
+interface WalkFilesResult {
+  files: FileEntryInfo[];
+  truncated: boolean;
+}
+
+async function walkFiles(rootDir: string, baseDir: string = rootDir): Promise<WalkFilesResult> {
+  const files: FileEntryInfo[] = [];
+  let truncated = false;
+
+  const walk = async (directory: string): Promise<void> => {
+    if (truncated) return;
+    let entries;
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (truncated) return;
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        if (files.length >= MAX_WALK_FILES) {
+          truncated = true;
+          return;
+        }
+        try {
+          const stat = await fs.stat(full);
+          const relPath = path.relative(baseDir, full).split(path.sep).join("/");
+          files.push({ relPath, size: stat.size });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
       }
     }
-  }
-  return acc;
+  };
+
+  await walk(rootDir);
+  return { files, truncated };
 }
 
 async function listGames(extractedRoot: string): Promise<GameSummary[]> {
@@ -186,13 +207,14 @@ async function listGames(extractedRoot: string): Promise<GameSummary[]> {
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     if (entry.name.startsWith(".")) continue;
     const dir = path.join(extractedRoot, entry.name);
-    const files = await walkFiles(dir);
-    const names = new Set(files.map((file) => file.relPath));
+    const walked = await walkFiles(dir);
+    const names = new Set(walked.files.map((file) => file.relPath));
     games.push({
       name: entry.name,
-      fileCount: files.length,
+      fileCount: walked.files.length,
       hasManifest: names.has("manifest.json"),
       hasReport: names.has("report.md"),
+      ...(walked.truncated ? { filesTruncated: true } : {}),
     });
   }
   games.sort((a, b) => a.name.localeCompare(b.name));
@@ -214,14 +236,91 @@ async function readOptionalText(
   }
 }
 
+const manifestSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    game: z.string(),
+    romPath: z.string().optional(),
+    ok: z.boolean().optional(),
+    header: z
+      .object({
+        name: z.string().optional(),
+        domesticName: z.string().optional(),
+        overseasName: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    graphics: z
+      .object({
+        status: z.string().optional(),
+        error: z.string().optional(),
+        titleScreenPath: z.string().optional(),
+        palettePath: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    sound: z
+      .object({
+        status: z.string().optional(),
+        driverError: z.string().optional(),
+        musicError: z.string().optional(),
+        driver: z
+          .object({
+            driver: z.string(),
+            confidence: z.string(),
+            savedPath: z.string().optional(),
+          })
+          .passthrough()
+          .optional(),
+        tracks: z
+          .array(
+            z
+              .object({
+                key: z.string(),
+                title: z.string().optional(),
+                midiPath: z.string(),
+                noteCount: z.number(),
+                durationSeconds: z.number(),
+              })
+              .passthrough(),
+          )
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+    logic: z
+      .object({
+        status: z.string().optional(),
+        error: z.string().optional(),
+        functions: z
+          .array(
+            z
+              .object({
+                key: z.string().optional(),
+                name: z.string(),
+                address: z.string(),
+                endAddress: z.string(),
+                filePath: z.string(),
+              })
+              .passthrough(),
+          )
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+    assets: z.array(z.unknown()).optional(),
+    warnings: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
 function parseManifest(text: string | null): FullReverseManifest | null {
   if (!text) return null;
   try {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const candidate = parsed as Partial<FullReverseManifest>;
-    if (candidate.schemaVersion !== 1 || typeof candidate.game !== "string") return null;
-    return candidate as FullReverseManifest;
+    const result = manifestSchema.safeParse(parsed);
+    if (!result.success) return null;
+    return result.data as unknown as FullReverseManifest;
   } catch {
     return null;
   }
@@ -330,12 +429,14 @@ async function handleGame(
     readOptionalText(extractedRoot, [game, "report.md"], MAX_REPORT_BYTES),
   ]);
   const manifest = parseManifest(manifestText);
-  const files = await walkFiles(resolved.realPath);
+  const walked = await walkFiles(resolved.realPath);
+  const files = walked.files;
   files.sort((a, b) => a.relPath.localeCompare(b.relPath));
   const html = renderGamePage({
     game,
     manifest,
     files,
+    ...(walked.truncated ? { filesTruncated: true } : {}),
     ...(reportMarkdown ? { reportMarkdown } : {}),
   });
   sendHtml(req, res, 200, html);
@@ -384,8 +485,27 @@ async function handleRaw(
   if (!RAW_CONTENT_TYPES[ext]) {
     headers["Content-Disposition"] = `attachment; filename="${safeDownloadName(relPath)}"`;
   }
-  const body = await fs.readFile(resolved.realPath);
-  sendResponse(req, res, 200, headers, body);
+  res.writeHead(200, {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Length": String(resolved.size),
+    ...headers,
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  // Стримим файл, не читая его целиком в память (raw может быть большим).
+  const stream = createReadStream(resolved.realPath);
+  stream.on("error", (error) => {
+    if (!res.headersSent) {
+      sendErrorPage(req, res, 500, error instanceof Error ? error.message : String(error));
+    } else {
+      res.destroy(error);
+    }
+  });
+  stream.pipe(res);
 }
 
 async function handleRequest(
