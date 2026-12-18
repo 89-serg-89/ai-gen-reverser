@@ -169,6 +169,36 @@ describe("LogicConverterTool: детерминированная конверт�
     expect(data.typescript).toContain("// Note: Analysis warning:");
   });
 
+  it("возвращает прямые вызовы (calls) и аннотирует именованные цели из callTargets", async () => {
+    const disassembly = [
+      "0x00000200      4eb900000400  jsr 0x00000400.l",
+      "0x00000206      4ef900000420  jmp 0x00000420.l",
+      "0x0000020c      4e90          jsr (a0)",
+      "0x0000020e      4e75          rts",
+    ].join("\n");
+    const tool = new LogicConverterTool(fakeDisassembler(disassembly));
+    const result = await tool.execute({
+      romPath: ws.romPath,
+      address: "0x200",
+      name: "mainLoop",
+      callTargets: [
+        { address: "0x400", name: "readJoystickInput" },
+        { address: 0x420, name: "waitForVBlank" },
+      ],
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      typescript: string;
+      calls: unknown[];
+    };
+    expect(data.calls).toEqual([
+      { instructionAddress: 0x200, targetAddress: 0x400, mnemonic: "jsr", kind: "call" },
+      { instructionAddress: 0x206, targetAddress: 0x420, mnemonic: "jmp", kind: "tail" },
+    ]);
+    expect(data.typescript).toContain("// jsr -> readJoystickInput (0x000400)");
+    expect(data.typescript).toContain("// jmp -> waitForVBlank (0x000420)");
+  });
+
   it("пробрасывает ошибку дизассемблера и пустой вывод", async () => {
     const failing = new LogicConverterTool(fakeDisassembler(R2_DISASSEMBLY, { success: false, error: "r2 failed" }));
     const failed = await failing.execute({ romPath: ws.romPath, address: 0x200 });
@@ -196,6 +226,9 @@ describe("LogicConverterTool: детерминированная конверт�
     [{ address: 0x200, name: "1bad" }, /name must be a valid/],
     [{ address: 0x200, description: "" }, /description/],
     [{ address: 0x200, description: "x".repeat(2001) }, /description/],
+    [{ address: 0x200, callTargets: "bad" }, /callTargets/],
+    [{ address: 0x200, callTargets: [{ address: "zzz", name: "okName" }] }, /callTargets/],
+    [{ address: 0x200, callTargets: [{ address: "0x400", name: "1bad" }] }, /callTargets/],
     [{ address: 0x200, outputPath: "roms/evil.ts" }, /extracted/],
     [{ address: 0x200, outputPath: "extracted/../roms/evil.ts" }, /extracted/],
     [{ address: 0x20000 }, /out of bounds/],

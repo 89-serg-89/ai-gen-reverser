@@ -162,6 +162,61 @@ describe("LogicAnalyzerAgent: детерминированный пайплай�
     expect(disassembler.calls[0]).toMatchObject({ startAddress: 0x200, instructionCount: 3 });
   });
 
+  it("строит граф вызовов, разрешает JSR-цели в имена и аннотирует их в TS", async () => {
+    writeLogicConfig({
+      mainLoop: { address: "0x300", instructionCount: 3 },
+      readJoystickInput: { address: "0x400", instructionCount: 3 },
+    });
+    const mainLoopDisasm = [
+      r2Line(0x300, "4eb900000400", "jsr 0x00000400.l"),
+      r2Line(0x306, "4eb900000900", "jsr 0x00000900.l"),
+      r2Line(0x30c, "4e75", "rts"),
+    ].join("\n");
+    const disassembler = fakeDisassembler({
+      0x300: mainLoopDisasm,
+      0x400: controllerDisasm(0x400),
+    });
+    const result = await new LogicAnalyzerAgent({ disassembler }).analyze(ws.romPath);
+
+    expect(result.callGraph).toBeDefined();
+    expect(result.callGraph?.nodes.map((node) => node.key)).toEqual(["mainLoop", "readJoystickInput"]);
+    expect(result.callGraph?.edges).toEqual([
+      {
+        from: "mainLoop",
+        fromAddress: "0x000300",
+        instructionAddress: "0x000300",
+        to: "readJoystickInput",
+        toAddress: "0x000400",
+        mnemonic: "jsr",
+        kind: "call",
+      },
+      {
+        from: "mainLoop",
+        fromAddress: "0x000300",
+        instructionAddress: "0x000306",
+        to: null,
+        toAddress: "0x000900",
+        mnemonic: "jsr",
+        kind: "call",
+      },
+    ]);
+    expect(result.callGraph?.unresolvedTargets).toEqual(["0x000900"]);
+    expect(result.callGraph?.cycles).toEqual([]);
+
+    const mainLoopFile = path.join(ws.root, "extracted/test-game/logic/main_loop.ts");
+    const mainLoopSource = fs.readFileSync(mainLoopFile, "utf-8");
+    expect(mainLoopSource).toContain("// jsr -> readJoystickInput (0x000400)");
+    expect((mainLoopSource.match(/\/\/ jsr ->/g) ?? []).length).toBe(1);
+    expect(mainLoopSource).toContain("sp = (sp - 4) >>> 0;");
+    expect(mainLoopSource).toContain("pc = _target;");
+
+    const readSource = fs.readFileSync(
+      path.join(ws.root, "extracted/test-game/logic/read_joystick_input.ts"),
+      "utf-8",
+    );
+    expect(readSource).not.toContain("// jsr ->");
+  });
+
   it("извлекает только запрошенную функцию по functionKey и отклоняет неизвестный ключ", async () => {
     writeLogicConfig({
       readJoystickInput: { address: "0x200", instructionCount: 3 },

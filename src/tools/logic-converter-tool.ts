@@ -6,10 +6,12 @@ import { parseAddress } from "../core/gfx.js";
 import {
   DEFAULT_LOGIC_INSTRUCTION_COUNT,
   MAX_LOGIC_INSTRUCTION_COUNT,
+  M68kCallTarget,
   convertM68kToTypeScript,
   isValidTsIdentifier,
 } from "../core/m68k.js";
 import { analyzeM68kDisassembly, logicAnalysisComments } from "../core/logic.js";
+import { extractM68kCallSites, type M68kCallSite } from "../core/call-graph.js";
 import { DisassemblerTool } from "./disassembler-tool.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
 
@@ -46,6 +48,19 @@ export class LogicConverterTool implements Tool {
       description: {
         type: "string",
         description: "Пояснение назначения функции (комментарий в шапке .ts)",
+      },
+      callTargets: {
+        type: "array",
+        description:
+          "Необязательная карта известных целей прямых JSR/BSR/JMP ({ address, name }) для именованных комментариев вызовов в TS",
+        items: {
+          type: "object",
+          properties: {
+            address: { type: ["string", "number"], description: "Адрес цели (hex-строка 0x... или число)" },
+            name: { type: "string", description: "Имя TS-функции (валидный идентификатор)" },
+          },
+          required: ["address", "name"],
+        },
       },
       outputPath: {
         type: "string",
@@ -109,6 +124,33 @@ export class LogicConverterTool implements Tool {
       description = args.description.trim();
     }
 
+    let callTargets: M68kCallTarget[] | undefined;
+    if (args.callTargets !== undefined) {
+      if (!Array.isArray(args.callTargets)) {
+        return fail("callTargets must be an array of { address, name }");
+      }
+      const normalized: M68kCallTarget[] = [];
+      for (const rawTarget of args.callTargets) {
+        if (!rawTarget || typeof rawTarget !== "object" || Array.isArray(rawTarget)) {
+          return fail("callTargets must be an array of { address, name }");
+        }
+        const target = rawTarget as Record<string, unknown>;
+        let targetAddress: number;
+        try {
+          targetAddress = parseAddress(target.address, "callTargets.address");
+        } catch (error) {
+          return fail(
+            `Invalid callTargets.address: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (typeof target.name !== "string" || !isValidTsIdentifier(target.name.trim())) {
+          return fail("callTargets.name must be a valid TypeScript identifier");
+        }
+        normalized.push({ address: targetAddress, name: target.name.trim() });
+      }
+      callTargets = normalized;
+    }
+
     let absOut: string | null = null;
     if (outputPath !== undefined) {
       if (typeof outputPath !== "string" || outputPath.length === 0) return fail("outputPath must be a string");
@@ -156,7 +198,9 @@ export class LogicConverterTool implements Tool {
         source: path.basename(absRom),
         description,
         comments: analysisComments,
+        callTargets,
       });
+      const calls: M68kCallSite[] = extractM68kCallSites(converted.instructions);
 
       let savedPath: string | null = null;
       if (absOut) {
@@ -180,6 +224,7 @@ export class LogicConverterTool implements Tool {
           analysisWarnings: analysis.warnings,
           signatures: analysis.signatures.map((signature) => signature.kind),
           suggestedName: analysis.suggestedName,
+          calls,
         },
       };
     } catch (error) {

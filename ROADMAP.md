@@ -97,9 +97,12 @@
 - CLI `full-reverse <rom>`: печатает пути/метаданные секций, `Report:`/`Manifest:`, при успехе `Full reverse (ok): ...` и код 0; при ошибках секций отчёт всё равно записан, CLI печатает ошибки и завершается кодом 1
 - Тесты: `tests/full-report.test.ts`, `tests/full-reverse-agent.test.ts`, `tests/cli-full-reverse.test.ts`; документация — `AGENTS.md`, `README.md`
 
-**Остаётся на 6:**
+**Межфункциональный граф вызовов (реализовано, 6.6):**
 
-- Межфункциональный граф вызовов и переименование `JSR`-целей — ограничение (не реализовано); эмулятор для валидации гипотез (`EmulatorStateTool`) реализован в 6.3
+- `src/core/call-graph.ts`: детерминированное извлечение прямых `JSR`/`BSR`-вызовов и `JMP`-хвостовых переходов, разрешение целей в имена функций по старту/диапазону, `unresolvedTargets` и циклы (SCC/самовызовы алгоритмом Тарьяна); `buildCallGraph`, `extractM68kCallSites`, `callGraphSummary`
+- `LogicConverterTool`/`src/core/m68k.ts`: `callTargets` добавляет в TS именованные комментарии `// jsr -> <name> (0x...)` без изменения семантики вызова, результат возвращает `calls`
+- `LogicAnalyzerAgent`/`TeamLeadAgent` передают имена целей из плана и возвращают `callGraph`; `FullReverseAgent` пишет его в `manifest.logic.callGraph`, `report.md` получает секцию `### Call graph`; CLI печатает сводку графа
+- Тесты: `tests/call-graph.test.ts`, дополнения в `tests/logic-converter-tool.test.ts`, `tests/logic-analyzer-agent.test.ts`, `tests/full-report.test.ts`, `tests/full-reverse-agent.test.ts`; документация — `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md`, `AGENTS.md`
 
 **Результат: Набор TS-функций `readJoystickInput()`, `updateUnitPosition()`, `calculateCombat()` с комментариями**
 
@@ -110,6 +113,7 @@
 - ~~`EmulatorStateTool` для валидации гипотез агента (запуск M68k эмулятора на N тактов)~~ (реализовано, 6.3: `src/core/m68k-emulator.ts` — детерминированный эмулятор подмножества 68000 (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace/приближённые такты); `EmulatorStateTool` (`emulate_m68k`) + CLI `emulate <rom> [address] [maxSteps] [output-path]`; интеграция в LLM-discovery `LogicAnalyzerAgent`; документация `knowledge/emulator.md`)
 - ~~Веб-интерфейс для просмотра извлечённых ассетов~~ (реализовано, 6.4: `src/web/server.ts` + `src/web/pages.ts` — локальный HTTP-просмотрщик `web [port] [host]` на `node:http`: список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр, JSON, Markdown, TS-логики и MIDI, безопасная раздача/экранирование; тесты `tests/web-viewer.test.ts`)
 - ~~Поддержка дополнительных форматов сжатия (Nemesis, Enigma, Kosinski)~~ (реализовано, 6.5: `decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool`, `TitleScreenConfig` и structured outputs; документация `knowledge/compression-algorithms.md`; тесты `tests/gfx-compression.test.ts`, интеграция в `tests/tile-decoder.test.ts`)
+- ~~Межфункциональный граф вызовов и переименование `JSR`-целей~~ (реализовано, 6.6: `src/core/call-graph.ts` — узлы/рёбра/`unresolvedTargets`/`cycles`, `callTargets` в `LogicConverterTool` для именованных комментариев вызовов, `callGraph` в `LogicAnalyzerAgent`/`TeamLeadAgent`/`FullReverseAgent`, секция `### Call graph` в `report.md`, сводка в CLI; тесты `tests/call-graph.test.ts` + дополнения в существующих; документация `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md`)
 
 ## Этап 7: Горизонт (потом)
 

@@ -14,6 +14,7 @@ import {
   logicFunctionFileName,
 } from "../core/m68k.js";
 import { scanRomForSignatureCandidates } from "../core/logic.js";
+import { buildCallGraph, type CallGraph, type M68kCallSite } from "../core/call-graph.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { LOGIC_FUNCTIONS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { buildKnowledgePromptSection } from "../core/knowledge.js";
@@ -73,6 +74,8 @@ export interface LogicAnalysisResult {
   game: string;
   source: LogicAnalysisSource;
   functions: AnalyzedLogicFunction[];
+  /** Межфункциональный граф прямых вызовов между проанализированными функциями. */
+  callGraph?: CallGraph;
 }
 
 const addressSchema = z.union([
@@ -434,7 +437,14 @@ export class LogicAnalyzerAgent {
       typescript: string;
       warnings: string[];
       signatures: string[];
+      calls: M68kCallSite[];
     }
+
+    // Карта «адрес цели -> имя TS-функции» для именованных комментариев JSR/BSR/JMP.
+    const callTargets = prepared.map((item) => ({
+      address: parseAddress(item.entry.address, "address"),
+      name: item.key,
+    }));
 
     // Конвертируем все функции в память до записи файлов (атомарность при ошибке на N-й функции).
     const converted: ConvertedFunction[] = [];
@@ -444,6 +454,7 @@ export class LogicAnalyzerAgent {
         address: item.entry.address,
         name: item.key,
         instructionCount: item.entry.instructionCount ?? DEFAULT_LOGIC_INSTRUCTION_COUNT,
+        callTargets,
       };
       if (item.entry.description !== undefined) toolArgs.description = item.entry.description;
 
@@ -461,6 +472,7 @@ export class LogicAnalyzerAgent {
         typescript: string;
         warnings: string[];
         signatures?: string[];
+        calls?: M68kCallSite[];
       };
       converted.push({
         ...item,
@@ -471,8 +483,19 @@ export class LogicAnalyzerAgent {
         typescript: data.typescript,
         warnings: data.warnings ?? [],
         signatures: data.signatures ?? [],
+        calls: data.calls ?? [],
       });
     }
+
+    const callGraph = buildCallGraph(
+      converted.map((item) => ({
+        key: item.key,
+        name: item.name,
+        address: parseAddress(item.address, "address"),
+        endAddress: parseAddress(item.endAddress, "endAddress"),
+        calls: item.calls,
+      })),
+    );
 
     // Запись через временный файл + rename; для отката храним снимок прежнего содержимого,
     // чтобы ошибка на N-й функции не удаляла существовавшие до запуска файлы.
@@ -537,7 +560,7 @@ export class LogicAnalyzerAgent {
       });
     }
 
-    const result: LogicAnalysisResult = { game, source: plan.source, functions };
+    const result: LogicAnalysisResult = { game, source: plan.source, functions, callGraph };
     messageBus.log(
       this.name,
       "info",

@@ -45,11 +45,15 @@ node dist/index.js analyze-function \
   `extracted/<game>/logic/<snake_name>.ts` (`RomInspectorAgent` определяет
   `<game>` по `games-configs/<id>.json` / имени ROM).
 - `LogicConverterTool` (`name: "translate_m68k_function"`):
-  `{ romPath, address, instructionCount?, name?, description?, outputPath? }` →
-  `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings, analysisWarnings, signatures, suggestedName }`.
+  `{ romPath, address, instructionCount?, name?, description?, callTargets?, outputPath? }` →
+  `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings, analysisWarnings, signatures, suggestedName, calls }`.
   `warnings` — неподдерживаемые инструкции конвертера (собираются напрямую из `translateInstruction`),
   `analysisWarnings` — предупреждения анализа сигнатур (`src/core/logic.ts`, также попадают в шапку TS как `Note: Analysis warning: ...`),
   `signatures`/`suggestedName` — найденные сигнатуры и предложенное авто-имя.
+  `callTargets: [{ address, name }]` — необязательная карта известных прямых целей вызовов
+  (`address` — hex/число, `name` — валидный TS-идентификатор); `calls` — извлечённые из окна
+  прямые вызовы/хвостовые переходы `{ instructionAddress, targetAddress, mnemonic, kind: "call" | "tail" }`
+  (адреса — числа).
   Дизассемблер (`DisassemblerTool`) можно подменить в конструкторе для тестов.
 
 ## Формат сгенерированного модуля
@@ -110,6 +114,9 @@ export function sub_4000(memory: M68kMemory): void {
 - `JSR`/`BSR` кладут адрес следующей инструкции в стек (`sp -= 4;
   write32(sp, next)`) и прыгают на target; `RTS` — `return;` (адрес возврата
   восстанавливается стеком эмулятора/вызывающего кода, а не внутри функции).
+  Если в `callTargets` передан адрес цели, перед инструкцией появляется
+  комментарий `// jsr -> <name> (0x000400)` (также для `bsr`/`jmp`), а сама
+  последовательность `sp`/`write32`/`pc = _target` не меняется.
 - `M68kMemory` — единственная точка ввода-вывода: чтение/запись ROM/RAM,
   VDP (`0xC00000`), YM2612 (`0xA04000`/`0x4000`), I/O (`0xA10000`) идут через
   `memory.read*/write*` с маской 24 бит (`address & 0xffffff`).
@@ -159,11 +166,42 @@ export function sub_4000(memory: M68kMemory): void {
 один раз (`const _ea = ...`): чтение и запись идут по нему, а `(An)+`/`-(An)`
 меняют регистр ровно один раз (после чтения для `(An)+`, до чтения для `-(An)`).
 
+## Именованные цели вызовов и межфункциональный граф (Этап 6.6)
+
+- `resolveDirectTransferTarget(inst)` (экспорт `src/core/m68k.ts`) возвращает
+  абсолютный адрес цели прямого `BRA`/`BSR`/`JMP`/`JSR` (абсолютный адрес,
+  immediate или PC-relative с учётом r2-синтаксиса) либо `null` для косвенных
+  форм (`jsr (a0)`, `jmp d16(a0, d0.w*4)`, jump-таблицы).
+- `src/core/call-graph.ts` — чистый детерминированный модуль:
+  - `extractM68kCallSites(instructions)` — прямые `jsr`/`bsr` (`kind: "call"`) и
+    прямые `jmp` (`kind: "tail"`);
+  - `buildCallGraph(functions)` — узлы `{ key, name, address, endAddress, calls, callers }`
+    (уникальные разрешённые цели/вызывающие в порядке появления) и рёбра
+    `{ from, fromAddress, instructionAddress, to, toAddress, mnemonic, kind }`
+    (адреса — hex-строки `0x000400`); цель разрешается по точному старту функции
+    или попаданию в `[address, endAddress)`; неразрешённые цели попадают в
+    `unresolvedTargets` (уникальные, по возрастанию), циклы — в `cycles`
+    (сильно связные компоненты размера > 1 или самовызовы, алгоритм Тарьяна);
+    дубликаты ключей функций отклоняются;
+  - `callGraphSummary(graph)` — короткая сводка для CLI/логов.
+- `LogicAnalyzerAgent.analyze` передаёт в `callTargets` адреса/имена всех
+  выбранных функций плана (поэтому `JSR`/`BSR`/`JMP` на известные функции
+  получают именованные комментарии в TS), собирает `calls` из результатов
+  конвертации и возвращает `callGraph`; `TeamLeadAgent` пробрасывает его,
+  `FullReverseAgent` кладёт в `manifest.logic.callGraph`, а
+  `renderFullReportMarkdown` рендерит секцию `### Call graph` (таблица
+  `Caller | At | Target | Target address | Kind`, `Unresolved call targets`,
+  `Recursion/cycles` или `_No direct calls detected._`).
+
 ## Ограничения и подводные камни
 
 - **Только окно инструкций**: вызовы других функций не раскрываются,
   границы функции не определяются (можно захватить инструкции соседней
-  функции); переходы за пределы окна приводят к `default: return`.
+  функции); переходы за пределы окна приводят к `default: return`. Граф
+  вызовов (6.6) строится по прямым статическим целям в пределах известных
+  проанализированных функций: косвенные вызовы/jump-таблицы не разрешаются,
+  цели вне плана попадают в `unresolvedTargets`, а именованные комментарии
+  вызовов не превращают TS-модуль в реальные межфайловые вызовы функций.
 - **Нет семантики исключений/прерываний**: `div` на ноль и `trap`/`stop`/
   `rte`/`rtr`/`illegal` завершают функцию (`return;`) вместо вектора
   исключения; `SR`/привилегированный режим упрощены.

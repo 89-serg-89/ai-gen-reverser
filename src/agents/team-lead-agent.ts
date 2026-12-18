@@ -7,6 +7,7 @@ import {
   AnalyzedLogicFunction,
 } from "./logic-analyzer-agent.js";
 import type { DisassemblerLike } from "../tools/logic-converter-tool.js";
+import type { CallGraph } from "../core/call-graph.js";
 
 export interface TeamLeadOptions {
   llm?: LLMProvider;
@@ -25,6 +26,7 @@ export interface TeamLeadResult {
   game: string;
   source: LogicAnalysisSource;
   functions: AnalyzedLogicFunction[];
+  callGraph?: CallGraph;
 }
 
 /**
@@ -68,7 +70,12 @@ export class TeamLeadAgent {
     const analyzed = await analyzer.analyze(romPath, { functionKey: options.functionKey, plan });
     const functions: AnalyzedLogicFunction[] = analyzed.functions;
 
-    const result: TeamLeadResult = { game: plan.game, source: plan.source, functions };
+    const result: TeamLeadResult = {
+      game: plan.game,
+      source: plan.source,
+      functions,
+      ...(analyzed.callGraph ? { callGraph: analyzed.callGraph } : {}),
+    };
     this.logger.log(
       this.name,
       "info",

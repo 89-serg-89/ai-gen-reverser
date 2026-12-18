@@ -1,4 +1,5 @@
 import type { ExtractedAsset, RomInfo } from "../types/index.js";
+import type { CallGraph } from "./call-graph.js";
 
 export type FullReverseStageStatus = "ok" | "partial" | "failed";
 
@@ -68,6 +69,8 @@ export interface FullReverseLogicSection {
   source?: "config" | "llm" | "signatures";
   error?: string;
   functions?: FullReverseLogicFunction[];
+  /** Межфункциональный граф прямых вызовов (JSR/BSR/JMP) между функциями логики. */
+  callGraph?: CallGraph;
 }
 
 /** Машиночитаемый манифест полного реверса: единый индекс извлечённых ассетов и секций. */
@@ -261,6 +264,39 @@ export function renderFullReportMarkdown(manifest: FullReverseManifest): string 
     }
   } else if (!logic.error) {
     lines.push("_No logic functions._");
+  }
+  if (logic.callGraph) {
+    const graph = logic.callGraph;
+    lines.push("", "### Call graph", "");
+    if (graph.edges.length > 0) {
+      lines.push(
+        "| Caller | At | Target | Target address | Kind |",
+        "| --- | --- | --- | --- | --- |",
+      );
+      for (const edge of graph.edges) {
+        lines.push(
+          `| ${escapeCell(edge.from)} | ${escapeCell(edge.instructionAddress)} | ${escapeCell(
+            edge.to ?? "unresolved",
+          )} | ${escapeCell(edge.toAddress)} | ${escapeCell(edge.kind)} |`,
+        );
+      }
+    } else {
+      lines.push("_No direct calls detected._");
+    }
+    if (graph.unresolvedTargets.length > 0) {
+      lines.push(
+        "",
+        `- **Unresolved call targets:** ${graph.unresolvedTargets.map((value) => escapeCell(value)).join(", ")}`,
+      );
+    }
+    if (graph.cycles.length > 0) {
+      lines.push(
+        "",
+        `- **Recursion/cycles:** ${graph.cycles
+          .map((cycle) => cycle.map((key) => escapeCell(key)).join(" -> "))
+          .join("; ")}`,
+      );
+    }
   }
   lines.push("");
 

@@ -185,6 +185,21 @@ describe("FullReverseAgent", () => {
       signatures: ["controller-read"],
       description: "Читает контроллер 1.",
     });
+    expect(manifest.logic.callGraph).toEqual({
+      nodes: [
+        {
+          key: "readJoystickInput",
+          name: "readJoystickInput",
+          address: "0x000200",
+          endAddress: "0x00020C",
+          calls: [],
+          callers: [],
+        },
+      ],
+      edges: [],
+      unresolvedTargets: [],
+      cycles: [],
+    });
 
     expect(manifest.assets.map((asset) => `${asset.type}:${asset.path}`)).toEqual([
       "graphic:extracted/test-game/graphics/palette.json",
@@ -208,6 +223,8 @@ describe("FullReverseAgent", () => {
     expect(report).toContain("`extracted/test-game/sounds/main_theme.mid`");
     expect(report).toContain("`extracted/test-game/logic/read_joystick_input.ts`");
     expect(report).toContain("- **readJoystickInput:** Читает контроллер 1.");
+    expect(report).toContain("### Call graph");
+    expect(report).toContain("_No direct calls detected._");
     expect(report).toContain("- Header: Checksum mismatch:");
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "header.md"))).toBe(true);
     expect(fs.existsSync(path.join(ws.root, "extracted", "test-game", "graphics", "title_screen.png"))).toBe(true);

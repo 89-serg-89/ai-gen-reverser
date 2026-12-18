@@ -20,6 +20,7 @@ import { toSnakeCase } from "./core/text.js";
 import { parseAddress } from "./core/gfx.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 import { startWebServer } from "./web/server.js";
+import { callGraphSummary } from "./core/call-graph.js";
 
 config();
 
@@ -415,6 +416,17 @@ async function main(): Promise<void> {
           if (fn.description) console.log(`Description: ${fn.description}`);
           if (fn.warnings.length > 0) console.log(`Warnings (${fn.warnings.length}): ${fn.warnings.join("; ")}`);
         }
+        if (result.callGraph) {
+          console.log(`Call graph: ${callGraphSummary(result.callGraph)}`);
+          for (const edge of result.callGraph.edges) {
+            console.log(
+              `Call ${edge.from} -> ${edge.to ?? "unresolved"} (${edge.toAddress}) at ${edge.instructionAddress} [${edge.kind}]`,
+            );
+          }
+          for (const target of result.callGraph.unresolvedTargets) {
+            console.log(`Unresolved call target: ${target}`);
+          }
+        }
         console.log(`Logic analysis (${result.source}): ${result.functions.length} function(s)`);
       } catch (error) {
         console.error(`Logic analysis failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -548,6 +560,9 @@ async function main(): Promise<void> {
             }
           }
           console.log(`Logic analysis (${manifest.logic.source}): ${manifest.logic.functions.length} function(s)`);
+          if (manifest.logic.callGraph) {
+            console.log(`Call graph: ${callGraphSummary(manifest.logic.callGraph)}`);
+          }
         } else if (manifest.logic.error) {
           console.error(`Logic analysis failed: ${manifest.logic.error}`);
         }

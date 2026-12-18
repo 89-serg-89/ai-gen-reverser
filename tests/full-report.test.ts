@@ -140,6 +140,93 @@ describe("renderFullReportMarkdown", () => {
     expect(md).toContain("_No warnings._");
   });
 
+  it("рендерит секцию Call graph с рёбрами, неразрешёнными целями и циклами", () => {
+    const md = renderFullReportMarkdown(
+      sampleManifest({
+        logic: {
+          status: "ok",
+          source: "config",
+          functions: [
+            {
+              key: "mainLoop",
+              name: "mainLoop",
+              address: "0x000300",
+              endAddress: "0x00030C",
+              instructionCount: 3,
+              filePath: "extracted/test-game/logic/main_loop.ts",
+              warnings: [],
+              signatures: ["main-loop"],
+            },
+          ],
+          callGraph: {
+            nodes: [
+              {
+                key: "mainLoop",
+                name: "mainLoop",
+                address: "0x000300",
+                endAddress: "0x00030C",
+                calls: ["readJoystickInput"],
+                callers: ["readJoystickInput"],
+              },
+              {
+                key: "readJoystickInput",
+                name: "readJoystickInput",
+                address: "0x000400",
+                endAddress: "0x000406",
+                calls: ["mainLoop"],
+                callers: ["mainLoop"],
+              },
+            ],
+            edges: [
+              {
+                from: "mainLoop",
+                fromAddress: "0x000300",
+                instructionAddress: "0x000300",
+                to: "readJoystickInput",
+                toAddress: "0x000400",
+                mnemonic: "jsr",
+                kind: "call",
+              },
+              {
+                from: "mainLoop",
+                fromAddress: "0x000300",
+                instructionAddress: "0x000306",
+                to: null,
+                toAddress: "0x000900",
+                mnemonic: "jsr",
+                kind: "call",
+              },
+            ],
+            unresolvedTargets: ["0x000900"],
+            cycles: [["mainLoop", "readJoystickInput"]],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("### Call graph");
+    expect(md).toContain("| Caller | At | Target | Target address | Kind |");
+    expect(md).toContain("| mainLoop | 0x000300 | readJoystickInput | 0x000400 | call |");
+    expect(md).toContain("| mainLoop | 0x000306 | unresolved | 0x000900 | call |");
+    expect(md).toContain("- **Unresolved call targets:** 0x000900");
+    expect(md).toContain("- **Recursion/cycles:** mainLoop -> readJoystickInput");
+  });
+
+  it("помечает пустой граф вызовов как отсутствие прямых вызовов", () => {
+    const md = renderFullReportMarkdown(
+      sampleManifest({
+        logic: {
+          status: "ok",
+          source: "config",
+          functions: [],
+          callGraph: { nodes: [], edges: [], unresolvedTargets: [], cycles: [] },
+        },
+      }),
+    );
+    expect(md).toContain("### Call graph");
+    expect(md).toContain("_No direct calls detected._");
+    expect(md).not.toContain("| Caller | At | Target |");
+  });
+
   it("выводит header.warnings с префиксом Header: и нормализует многострочные description/warnings", () => {
     const md = renderFullReportMarkdown(
       sampleManifest({

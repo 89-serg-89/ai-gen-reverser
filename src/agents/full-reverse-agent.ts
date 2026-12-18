@@ -362,7 +362,12 @@ export class FullReverseAgent {
         });
       }
 
-      return { status: "ok", source: result.source, functions };
+      return {
+        status: "ok",
+        source: result.source,
+        functions,
+        ...(result.callGraph ? { callGraph: result.callGraph } : {}),
+      };
     } catch (error) {
       const message = errorMessage(error);
       warnings.push(`Logic: ${message}`);
