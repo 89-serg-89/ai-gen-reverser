@@ -56,4 +56,22 @@ describe("CLI smoke: inspect", () => {
     expect(unknown.status).toBe(1);
     expect(unknown.stderr).toMatch(/Unknown command/);
   });
+
+  it("search-knowledge ищет по базе знаний без ROM и требует запрос", () => {
+    const found = spawnSync(process.execPath, [distEntry, "search-knowledge", "GEMS", "music", "bank"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(found.status).toBe(0);
+    expect(found.stdout).toContain("knowledge/sound-drivers.md");
+
+    const missing = spawnSync(process.execPath, [distEntry, "search-knowledge"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toMatch(/search query is required/);
+  });
 });

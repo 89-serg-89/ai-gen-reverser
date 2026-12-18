@@ -13,6 +13,7 @@ import { LogicConverterTool } from "./tools/logic-converter-tool.js";
 import { TeamLeadAgent } from "./agents/team-lead-agent.js";
 import { FullReverseAgent } from "./agents/full-reverse-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
+import { formatKnowledgeMatches, searchKnowledge } from "./core/knowledge.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
 import { parseAddress } from "./core/gfx.js";
@@ -33,6 +34,7 @@ const KNOWN_COMMANDS = new Set([
   "full-reverse",
   "extract-palette",
   "analyze-function",
+  "search-knowledge",
 ]);
 
 function printUsage(): void {
@@ -56,6 +58,8 @@ Usage:
     (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM)
   node dist/index.js full-reverse <rom-path>
     (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
+  node dist/index.js search-knowledge <query...>
+    (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -95,6 +99,26 @@ async function main(): Promise<void> {
     console.error(`Unknown command: ${command}`);
     printUsage();
     process.exit(1);
+  }
+
+  if (command === "search-knowledge") {
+    const query = process.argv.slice(3).join(" ").trim();
+    if (!query) {
+      console.error("Error: search query is required");
+      printUsage();
+      process.exit(1);
+    }
+    const result = searchKnowledge(query);
+    if (result.matches.length === 0) {
+      console.log(`No knowledge sections found for query: ${query}`);
+      process.exit(0);
+    }
+    for (const match of result.matches) {
+      console.log(`${match.path} — ${match.heading} (score ${match.score})`);
+    }
+    console.log("");
+    console.log(formatKnowledgeMatches(result.matches, 6000).text);
+    process.exit(0);
   }
 
   if (!romPath) {

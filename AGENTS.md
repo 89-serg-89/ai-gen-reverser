@@ -51,12 +51,15 @@
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
 
-## Этап 6: Structured outputs (реализовано)
+## Этап 6: Structured outputs и RAG по knowledge/ (реализовано)
 
 - `src/core/structured-output.ts` — JSON Schema (`StructuredOutput { name, schema, strict?, }`) для финальных ответов LLM: `LOGIC_FUNCTIONS_STRUCTURED_OUTPUT`, `MUSIC_TRACKS_STRUCTURED_OUTPUT`, `TITLE_SCREEN_STRUCTURED_OUTPUT`. Схемы повышают надёжность, но zod-валидация ответов в агентах остаётся обязательной.
 - `LLMProvider.chat(messages, tools?, options?)` — `ChatOptions.responseFormat?: StructuredOutput`; `BaseAgent` принимает 6-й необязательный параметр `structuredOutput` и передаёт его в каждый `chat`. LLM-ветки `LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent` создают `BaseAgent` с соответствующей схемой.
 - `OpenAIProvider`: при `responseFormat` отправляет `response_format: { type: "json_schema", json_schema: { name, schema, strict } }`; при ошибке провайдера о неподдержке `response_format`/`json_schema` (400/404/422) повторяет запрос без схемы и запоминает это для следующих вызовов. Прочие ошибки не повторяются.
-- Тесты: `tests/llm-provider.test.ts`, `tests/agent.test.ts`.
+- **RAG по `knowledge/`** (`src/core/knowledge.ts`): детерминированный локальный лексический поиск без внешних сервисов — Markdown режется на секции по заголовкам (заголовки внутри code fence игнорируются), токены нормализуются/стеммятся (русский/английский, стоп-слова), секции ранжируются BM25-подобной оценкой с весом заголовка. Экспорт: `getKnowledgeRoot` (`KNOWLEDGE_PATH` или `<app>/knowledge`), `tokenizeKnowledgeText`, `normalizeKnowledgeToken`, `loadKnowledgeChunks`, `searchKnowledge`, `formatKnowledgeMatches`, `retrieveKnowledgeContext`, `buildKnowledgePromptSection`; индекс кэшируется по mtime/size файлов.
+- `KnowledgeSearchTool` (`name: "search_knowledge"`): `{ query, maxResults?, maxChars? }` → `{ query, terms, totalChunks, matches: [{ path, title, heading, score }], text, truncated, note? }`; подключён к инструментам LLM-веток `LogicAnalyzerAgent`, `AssetHunterAgent`, `SoundHunterAgent`. Их discovery-промпты автоматически дополняются релевантным контекстом (`buildKnowledgePromptSection`, до 2500 символов) по теме задачи (VDP/графика, GEMS/звук, 68k-логика).
+- CLI `search-knowledge <query...>` — поиск по `knowledge/` без ROM и LLM (печатает path/heading/score и отформатированный текст).
+- Тесты: `tests/llm-provider.test.ts`, `tests/agent.test.ts`, `tests/knowledge.test.ts` (+ CLI smoke в `tests/cli-inspect.test.ts`).
 
 ## Графика (Этап 3): на что опираться
 

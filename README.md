@@ -107,7 +107,7 @@
 - Извлечённые данные (производные от лицензированного ROM) хранятся локально в `workspace/extracted/` и не коммитятся в git
 - Белый список команд для безопасности
 - Масштабируемость на любые GEN игры через конфиги
-- RAG-база знаний по архитектуре Genesis (planned, Этап 6)
+- RAG-база знаний по архитектуре Genesis (реализовано, Этап 6.2): детерминированный лексический поиск `src/core/knowledge.ts`, инструмент `search_knowledge` в LLM-агентах, автоподстановка релевантных разделов `knowledge/` в промпты, CLI `search-knowledge`
 
 ---
 
@@ -139,6 +139,7 @@
 | `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
 | `LogicConverterTool`      | реализован (5.1) | Детерминированный перевод функции M68k (r2) в TypeScript-модуль  |
+| `KnowledgeSearchTool`     | реализован (6.2) | Поиск релевантных разделов в базе знаний `knowledge/` (RAG)       |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -158,6 +159,7 @@
 - **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
 - **Structured outputs (Этап 6):** `json_schema` (`response_format`) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
+- **RAG по `knowledge/` (Этап 6.2):** локальный детерминированный BM25-подобный поиск по секциям Markdown (`src/core/knowledge.ts`), инструмент `search_knowledge` и автоподстановка контекста в discovery-промпты LLM-агентов
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
 
@@ -216,6 +218,9 @@ docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - 
 
 # Полный пайплайн: графика + звук + логика → report.md и manifest.json (Этап 5.3)
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Поиск по базе знаний knowledge/ (Этап 6.2; RAG, без LLM и ROM)
+docker-compose run --rm ai-reverser search-knowledge GEMS music bank
 ```
 
 ### 4. Результаты
@@ -240,7 +245,7 @@ workspace/extracted/dune/
 
 ### 📚 База знаний
 
-В папке `knowledge/` хранится документация для агентов (RAG на `knowledge/` — planned, Этап 6):
+В папке `knowledge/` хранится документация для агентов; RAG-поиск по ней (`src/core/knowledge.ts`, `search_knowledge`, CLI `search-knowledge`) реализован на Этапе 6.2:
 
 - `m68k-instructions.md` — справочник по ассемблеру Motorola 68000 (реализовано)
 - `m68k-to-ts.md` — соглашения детерминированного перевода M68k → TypeScript, поддерживаемые инструкции/шаблоны и ограничения (реализовано, Этап 5.1)

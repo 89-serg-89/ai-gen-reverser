@@ -8,12 +8,14 @@ import { BaseAgent } from "../core/agent.js";
 import { parseAddress } from "../core/gfx.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { TITLE_SCREEN_STRUCTURED_OUTPUT } from "../core/structured-output.js";
+import { buildKnowledgePromptSection } from "../core/knowledge.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { SoundHunterAgent, SoundExtractionResult, SoundHuntOptions } from "./sound-hunter-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
 import { PaletteExtractorTool } from "../tools/palette-extractor-tool.js";
 import { TileDecoderTool } from "../tools/tile-decoder-tool.js";
+import { KnowledgeSearchTool } from "../tools/knowledge-search-tool.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import { getWorkspaceRoot, resolveInsideWorkspace } from "../tools/path-guard.js";
 
@@ -174,7 +176,7 @@ export const ASSET_HUNTER_SYSTEM_PROMPT = `Ты — AssetHunterAgent в сист
 - Палитра CRAM: 64 цвета, слово 0000 BBB0 GGG0 RRR0
 - Тайлы 4bpp: 8x8, 32 байта, 2 пикселя в байте (старший ниббл — левый пиксель)
 
-Ты можешь дизассемблировать ROM (r2), читать сырые байты, извлекать палитры и рендерить PNG.
+Ты можешь дизассемблировать ROM (r2), читать сырые байты, извлекать палитры, рендерить PNG и искать справку по VDP/палитрам/сжатию в базе знаний (search_knowledge).
 Ищи ссылки на VDP, вызовы загрузки тайлов/палитр, таблицы сцен, сжатые потоки (Dune LZSS).
 В финальном ответе верни ТОЛЬКО JSON-объект TitleScreenConfig:
 {
@@ -195,6 +197,7 @@ export class AssetHunterAgent {
   private extractor = new AssetExtractorTool();
   private paletteTool = new PaletteExtractorTool();
   private tileDecoder = new TileDecoderTool();
+  private knowledgeTool = new KnowledgeSearchTool();
   private workspace = new WorkspaceTool();
 
   constructor(options: AssetHunterOptions = {}) {
@@ -205,6 +208,7 @@ export class AssetHunterAgent {
       this.extractor,
       this.paletteTool,
       this.tileDecoder,
+      this.knowledgeTool,
       this.workspace,
     ];
   }
@@ -355,9 +359,14 @@ export class AssetHunterAgent {
       "Найди ресурсы заглавного экрана, при необходимости проверь через инструменты палитры/байты/дизассемблер.",
       "Верни только JSON TitleScreenConfig без пояснений.",
     ].join("\n");
+    const knowledgeSection = buildKnowledgePromptSection(
+      `Genesis VDP palette CRAM tiles 4bpp tilemap plane title screen graphics compression Dune LZSS ${game}`,
+      { maxChars: 2500 },
+    );
+    const promptWithKnowledge = knowledgeSection ? `${basePrompt}\n\n${knowledgeSection}` : basePrompt;
 
     const maxAttempts = 2;
-    let prompt = basePrompt;
+    let prompt = promptWithKnowledge;
     let lastError = "unknown error";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const agent = new BaseAgent(
@@ -380,7 +389,7 @@ export class AssetHunterAgent {
             "warn",
             `LLM scene config is invalid (attempt ${attempt}/${maxAttempts}): ${lastError}. Retrying with feedback.`,
           );
-          prompt = `${basePrompt}\n\nПредыдущий ответ не прошёл валидацию: ${lastError}\nИсправь JSON и верни только корректный TitleScreenConfig.`;
+          prompt = `${promptWithKnowledge}\n\nПредыдущий ответ не прошёл валидацию: ${lastError}\nИсправь JSON и верни только корректный TitleScreenConfig.`;
         }
       }
     }

@@ -16,11 +16,13 @@ import {
 import { scanRomForSignatureCandidates } from "../core/logic.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { LOGIC_FUNCTIONS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
+import { buildKnowledgePromptSection } from "../core/knowledge.js";
 import { toSnakeCase } from "../core/text.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
 import { LogicConverterTool, type DisassemblerLike } from "../tools/logic-converter-tool.js";
+import { KnowledgeSearchTool } from "../tools/knowledge-search-tool.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import {
   getWorkspaceRoot,
@@ -171,7 +173,7 @@ export const LOGIC_ANALYZER_SYSTEM_PROMPT = `Ты — LogicAnalyzerAgent в си
 - Бой/урон: mulu/muls/divu/divs, вычитание защиты из атаки, clamp, запись hp. Имена: calculateCombat, calculateDamage.
 - Диспетчеризация: jmp (a0) / jmp d16(a0, d0.w*4) по jump-таблице. Имя: dispatchState.
 
-Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes) и проверять кандидата через translate_m68k_function (БЕЗ outputPath!).
+Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes), искать справку в базе знаний (search_knowledge) и проверять кандидата через translate_m68k_function (БЕЗ outputPath!).
 Обязательно проверь каждую возвращаемую функцию через translate_m68k_function без outputPath: адрес должен дизассемблироваться и переводиться без ошибок.
 
 В финальном ответе верни ТОЛЬКО JSON-объект:
@@ -198,6 +200,7 @@ export class LogicAnalyzerAgent {
   private converter: LogicConverterTool;
   private extractor = new AssetExtractorTool();
   private workspace = new WorkspaceTool();
+  private knowledgeTool = new KnowledgeSearchTool();
 
   constructor(options: LogicAnalyzerOptions = {}) {
     this.llm = options.llm;
@@ -263,7 +266,7 @@ export class LogicAnalyzerAgent {
       },
     };
 
-    this.tools = [disassembleTool, this.extractor, discoveryConverter, this.workspace];
+    this.tools = [disassembleTool, this.extractor, discoveryConverter, this.knowledgeTool, this.workspace];
   }
 
   /** Совместимость с интерфейсом Agent: task = путь к ROM. */
@@ -641,6 +644,10 @@ export class LogicAnalyzerAgent {
       ? Object.entries(gameConfig.knownAddresses).map(([name, address]) => `${name}=${address}`)
       : [];
 
+    const knowledgeSection = buildKnowledgePromptSection(
+      `Genesis 68000 logic patterns controller joystick 0xA10003 VBlank 0xC00004 main loop jump table unit struct combat m68k to TypeScript ${game}`,
+      { maxChars: 2500 },
+    );
     const basePrompt = [
       `ROM path (inside workspace): ${romPath}`,
       `Game: ${game}`,
@@ -655,6 +662,7 @@ export class LogicAnalyzerAgent {
       functionKey
         ? `Верни JSON LogicFunctionsConfig с ключом "${functionKey}" в functions.`
         : "Верни JSON LogicFunctionsConfig (минимум одна функция) без пояснений.",
+      ...(knowledgeSection ? ["", knowledgeSection] : []),
     ].join("\n");
 
     const maxAttempts = 2;

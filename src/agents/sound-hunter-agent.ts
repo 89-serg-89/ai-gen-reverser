@@ -14,12 +14,14 @@ import {
 } from "../core/midi.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { MUSIC_TRACKS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
+import { buildKnowledgePromptSection } from "../core/knowledge.js";
 import { toSnakeCase } from "../core/text.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
 import { AssetExtractorTool } from "../tools/asset-extractor-tool.js";
 import { SoundDriverDetectorTool } from "../tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "../tools/midi-converter-tool.js";
+import { KnowledgeSearchTool } from "../tools/knowledge-search-tool.js";
 import { WorkspaceTool } from "../tools/workspace-tool.js";
 import {
   getWorkspaceRoot,
@@ -127,7 +129,7 @@ export const SOUND_HUNTER_SYSTEM_PROMPT = `Ты — SoundHunterAgent в сист
 - 68k-код передаёт Z80-драйверу 24-битные указатели на банки; команда 0x10 загружает/играет песню (songId).
 - Команда 0x68 задаёт темп; треки с 60Hz effect-clock (команда 0x6D) для MIDI не поддерживаются.
 
-Ты можешь дизассемблировать ROM (r2), читать сырые байты, детектировать Z80-драйвер и проверять кандидатов через convert_to_midi.
+Ты можешь дизассемблировать ROM (r2), читать сырые байты, детектировать Z80-драйвер, искать справку по формату банков и драйверов в базе знаний (search_knowledge) и проверять кандидатов через convert_to_midi.
 Обязательно проверь кандидата инструментом convert_to_midi (без outputPath) перед финальным ответом: bankAddress и songId должны успешно парситься.
 
 В финальном ответе верни ТОЛЬКО JSON-объект:
@@ -153,6 +155,7 @@ export class SoundHunterAgent {
   private extractor = new AssetExtractorTool();
   private driverDetector = new SoundDriverDetectorTool();
   private midiTool = new MidiConverterTool();
+  private knowledgeTool = new KnowledgeSearchTool();
   private workspace = new WorkspaceTool();
 
   constructor(options: SoundHunterOptions = {}) {
@@ -163,6 +166,7 @@ export class SoundHunterAgent {
       this.extractor,
       this.driverDetector,
       this.midiTool,
+      this.knowledgeTool,
       this.workspace,
     ];
   }
@@ -427,9 +431,14 @@ export class SoundHunterAgent {
         ? `Верни JSON MusicTracksConfig с ключом "${trackKey}" в tracks.`
         : "Верни JSON MusicTracksConfig (минимум один трек, основной — mainTheme) без пояснений.",
     ].join("\n");
+    const knowledgeSection = buildKnowledgePromptSection(
+      `Sega Genesis GEMS SMPS Z80 sound driver music bank track format song events tempo MIDI ${game}`,
+      { maxChars: 2500 },
+    );
+    const promptWithKnowledge = knowledgeSection ? `${basePrompt}\n\n${knowledgeSection}` : basePrompt;
 
     const maxAttempts = 2;
-    let prompt = basePrompt;
+    let prompt = promptWithKnowledge;
     let lastError = "unknown error";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const agent = new BaseAgent(
@@ -474,7 +483,7 @@ export class SoundHunterAgent {
             "warn",
             `LLM music config is invalid (attempt ${attempt}/${maxAttempts}): ${lastError}. Retrying with feedback.`,
           );
-          prompt = `${basePrompt}\n\nПредыдущий ответ не прошёл валидацию: ${lastError}\nИсправь JSON и верни только корректный MusicTracksConfig.`;
+          prompt = `${promptWithKnowledge}\n\nПредыдущий ответ не прошёл валидацию: ${lastError}\nИсправь JSON и верни только корректный MusicTracksConfig.`;
         }
       }
     }
