@@ -1,6 +1,7 @@
 import { Agent, Message, Tool, ToolCall, ToolResult } from "../types/index.js";
 import { LLMProvider, LLMResponse } from "./llm-provider.js";
 import { messageBus } from "./message-bus.js";
+import type { StructuredOutput } from "./structured-output.js";
 
 function serializeToolResult(data: unknown): string {
   if (data === undefined) return "{}";
@@ -15,13 +16,23 @@ export class BaseAgent implements Agent {
   private llm: LLMProvider;
   private messages: Message[] = [];
   private maxIterations: number;
+  /** Если задано, каждый chat-запрос просит финальный JSON-ответ по схеме (structured output). */
+  structuredOutput?: StructuredOutput;
 
-  constructor(name: string, systemPrompt: string, tools: Tool[], llm: LLMProvider, maxIterations = 20) {
+  constructor(
+    name: string,
+    systemPrompt: string,
+    tools: Tool[],
+    llm: LLMProvider,
+    maxIterations = 20,
+    structuredOutput?: StructuredOutput,
+  ) {
     this.name = name;
     this.systemPrompt = systemPrompt;
     this.tools = tools;
     this.llm = llm;
     this.maxIterations = maxIterations;
+    this.structuredOutput = structuredOutput;
   }
 
   async run(task: string): Promise<string> {
@@ -37,7 +48,11 @@ export class BaseAgent implements Agent {
     while (iterations < this.maxIterations) {
       iterations++;
 
-      const response: LLMResponse = await this.llm.chat(this.messages, this.tools);
+      const response: LLMResponse = await this.llm.chat(
+        this.messages,
+        this.tools,
+        this.structuredOutput ? { responseFormat: this.structuredOutput } : undefined,
+      );
       const toolCalls = response.toolCalls ?? [];
 
       if (response.content || toolCalls.length > 0) {

@@ -105,7 +105,7 @@
 
 ## Этап 6: Полировка (фоном)
 
-- Structured outputs (json_schema) для надёжности ответов LLM
+- ~~Structured outputs (json_schema) для надёжности ответов LLM~~ (реализовано: `src/core/structured-output.ts`, `ChatOptions.responseFormat` в `LLMProvider`, fallback без `response_format` для несовместимых провайдеров)
 - RAG на `knowledge/` — агент сам подтягивает документацию по VDP/звуку
 - `EmulatorStateTool` для валидации гипотез агента (запуск M68k эмулятора на N тактов)
 - Веб-интерфейс для просмотра извлечённых ассетов

@@ -1,14 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { BaseAgent } from "../src/core/agent.js";
-import { toOpenAIMessages, LLMProvider, LLMResponse } from "../src/core/llm-provider.js";
+import { toOpenAIMessages, LLMProvider, LLMResponse, ChatOptions } from "../src/core/llm-provider.js";
 import { Message, Tool, ToolCall } from "../src/types/index.js";
 
 class FakeLLM implements LLMProvider {
   requests: Message[][] = [];
+  options: Array<ChatOptions | undefined> = [];
   constructor(private responses: LLMResponse[]) {}
 
-  async chat(messages: Message[]): Promise<LLMResponse> {
+  async chat(messages: Message[], _tools?: Tool[], options?: ChatOptions): Promise<LLMResponse> {
     this.requests.push(messages.map((m) => ({ ...m, toolCalls: m.toolCalls ? [...m.toolCalls] : undefined })));
+    this.options.push(options);
     const response = this.responses.shift();
     if (!response) throw new Error("No fake response left");
     return response;
@@ -155,6 +157,32 @@ describe("BaseAgent: agent-цикл и формат сообщений", () => {
     const agent = new BaseAgent("Test", "system", [tool], llm, 2);
 
     await expect(agent.run("task")).rejects.toThrow(/max iterations/i);
+  });
+
+  it("передаёт structured output во все chat-запросы, если он задан", async () => {
+    const llm = new FakeLLM([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "c1", name: "echo", arguments: {} }],
+      },
+      { content: '{"ok":true}', finishReason: "stop" },
+    ]);
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
+    const spec = {
+      name: "test_config",
+      strict: false,
+      schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    };
+    const agent = new BaseAgent("Test", "system", [tool], llm, 20, spec);
+
+    expect(await agent.run("task")).toBe('{"ok":true}');
+    expect(llm.options).toEqual([{ responseFormat: spec }, { responseFormat: spec }]);
+
+    const plainLlm = new FakeLLM([{ content: "plain", finishReason: "stop" }]);
+    const plainAgent = new BaseAgent("Test", "system", [], plainLlm);
+    await plainAgent.run("task");
+    expect(plainLlm.options).toEqual([undefined]);
   });
 
   it("сбрасывает историю между run()", async () => {

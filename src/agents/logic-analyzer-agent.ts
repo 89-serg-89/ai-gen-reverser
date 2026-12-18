@@ -15,6 +15,7 @@ import {
 } from "../core/m68k.js";
 import { scanRomForSignatureCandidates } from "../core/logic.js";
 import { extractJsonObject } from "../core/llm-json.js";
+import { LOGIC_FUNCTIONS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { toSnakeCase } from "../core/text.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
@@ -660,7 +661,14 @@ export class LogicAnalyzerAgent {
     let prompt = basePrompt;
     let lastError = "unknown error";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const agent = new BaseAgent("LogicAnalyzerLLM", LOGIC_ANALYZER_SYSTEM_PROMPT, this.tools, this.llm, 16);
+      const agent = new BaseAgent(
+        "LogicAnalyzerLLM",
+        LOGIC_ANALYZER_SYSTEM_PROMPT,
+        this.tools,
+        this.llm,
+        16,
+        LOGIC_FUNCTIONS_STRUCTURED_OUTPUT,
+      );
       const response = await agent.run(prompt);
       try {
         const json = extractJsonObject(response);

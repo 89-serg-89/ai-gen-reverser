@@ -51,6 +51,13 @@
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
 
+## Этап 6: Structured outputs (реализовано)
+
+- `src/core/structured-output.ts` — JSON Schema (`StructuredOutput { name, schema, strict?, }`) для финальных ответов LLM: `LOGIC_FUNCTIONS_STRUCTURED_OUTPUT`, `MUSIC_TRACKS_STRUCTURED_OUTPUT`, `TITLE_SCREEN_STRUCTURED_OUTPUT`. Схемы повышают надёжность, но zod-валидация ответов в агентах остаётся обязательной.
+- `LLMProvider.chat(messages, tools?, options?)` — `ChatOptions.responseFormat?: StructuredOutput`; `BaseAgent` принимает 6-й необязательный параметр `structuredOutput` и передаёт его в каждый `chat`. LLM-ветки `LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent` создают `BaseAgent` с соответствующей схемой.
+- `OpenAIProvider`: при `responseFormat` отправляет `response_format: { type: "json_schema", json_schema: { name, schema, strict } }`; при ошибке провайдера о неподдержке `response_format`/`json_schema` (400/404/422) повторяет запрос без схемы и запоминает это для следующих вызовов. Прочие ошибки не повторяются.
+- Тесты: `tests/llm-provider.test.ts`, `tests/agent.test.ts`.
+
 ## Графика (Этап 3): на что опираться
 
 - **Источник правды по адресам — конфиг игры** `workspace/games-configs/<id>.json`, а не хардкод в коде. `RomInspectorAgent` сопоставляет ROM с конфигом по `romFile` (относительно `workspace/roms`, полный workspace-путь или basename) и кладёт `gameConfig` в `sharedContext`.

@@ -157,6 +157,7 @@
 - **Графика (Этап 3):** `pngjs` (рендер PNG)
 - **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
+- **Structured outputs (Этап 6):** `json_schema` (`response_format`) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
 - **Изоляция:** Docker + docker-compose
 - **История:** Git (только код и конфиги; извлечённые данные не версионируются)
 

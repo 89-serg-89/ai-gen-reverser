@@ -13,6 +13,7 @@ import {
   convertGemsSongToMidi,
 } from "../core/midi.js";
 import { extractJsonObject } from "../core/llm-json.js";
+import { MUSIC_TRACKS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { toSnakeCase } from "../core/text.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
@@ -431,7 +432,14 @@ export class SoundHunterAgent {
     let prompt = basePrompt;
     let lastError = "unknown error";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const agent = new BaseAgent("SoundHunterLLM", SOUND_HUNTER_SYSTEM_PROMPT, this.tools, this.llm, 16);
+      const agent = new BaseAgent(
+        "SoundHunterLLM",
+        SOUND_HUNTER_SYSTEM_PROMPT,
+        this.tools,
+        this.llm,
+        16,
+        MUSIC_TRACKS_STRUCTURED_OUTPUT,
+      );
       const response = await agent.run(prompt);
       try {
         const json = extractJsonObject(response);

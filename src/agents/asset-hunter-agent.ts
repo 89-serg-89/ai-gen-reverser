@@ -7,6 +7,7 @@ import { LLMProvider } from "../core/llm-provider.js";
 import { BaseAgent } from "../core/agent.js";
 import { parseAddress } from "../core/gfx.js";
 import { extractJsonObject } from "../core/llm-json.js";
+import { TITLE_SCREEN_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { RomInspectorAgent, configMatchesRom, slugifyGameName } from "./rom-inspector-agent.js";
 import { SoundHunterAgent, SoundExtractionResult, SoundHuntOptions } from "./sound-hunter-agent.js";
 import { DisassemblerTool } from "../tools/disassembler-tool.js";
@@ -359,7 +360,14 @@ export class AssetHunterAgent {
     let prompt = basePrompt;
     let lastError = "unknown error";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const agent = new BaseAgent("AssetHunterLLM", ASSET_HUNTER_SYSTEM_PROMPT, this.tools, this.llm, 12);
+      const agent = new BaseAgent(
+        "AssetHunterLLM",
+        ASSET_HUNTER_SYSTEM_PROMPT,
+        this.tools,
+        this.llm,
+        12,
+        TITLE_SCREEN_STRUCTURED_OUTPUT,
+      );
       const response = await agent.run(prompt);
       try {
         const json = extractJsonObject(response);

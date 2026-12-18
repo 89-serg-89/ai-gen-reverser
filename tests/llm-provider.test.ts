@@ -1,10 +1,17 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   createOptionalLLM,
+  isStructuredOutputUnsupportedError,
   OpenAIProvider,
   parseToolArguments,
   toOpenAIMessages,
+  toOpenAIResponseFormat,
 } from "../src/core/llm-provider.js";
+import {
+  LOGIC_FUNCTIONS_STRUCTURED_OUTPUT,
+  MUSIC_TRACKS_STRUCTURED_OUTPUT,
+  TITLE_SCREEN_STRUCTURED_OUTPUT,
+} from "../src/core/structured-output.js";
 import { Message, Tool } from "../src/types/index.js";
 
 describe("toOpenAIMessages", () => {
@@ -101,6 +108,35 @@ describe("createOptionalLLM", () => {
   });
 });
 
+describe("structured output helpers", () => {
+  it("строит response_format и распознаёт ошибку неподдерживаемой схемы", () => {
+    expect(toOpenAIResponseFormat(LOGIC_FUNCTIONS_STRUCTURED_OUTPUT)).toEqual({
+      type: "json_schema",
+      json_schema: {
+        name: "logic_functions_config",
+        schema: LOGIC_FUNCTIONS_STRUCTURED_OUTPUT.schema,
+        strict: false,
+      },
+    });
+
+    expect(isStructuredOutputUnsupportedError({ status: 400, message: "response_format is not supported" })).toBe(true);
+    expect(isStructuredOutputUnsupportedError({ statusCode: 422, message: "json_schema unsupported" })).toBe(true);
+    expect(isStructuredOutputUnsupportedError({ status: 400, message: "bad model name" })).toBe(false);
+    expect(isStructuredOutputUnsupportedError({ status: 500, message: "response_format unsupported" })).toBe(false);
+    expect(isStructuredOutputUnsupportedError("response_format")).toBe(false);
+  });
+
+  it("имена схем уникальны и соответствуют формату OpenAI", () => {
+    const names = [
+      LOGIC_FUNCTIONS_STRUCTURED_OUTPUT.name,
+      MUSIC_TRACKS_STRUCTURED_OUTPUT.name,
+      TITLE_SCREEN_STRUCTURED_OUTPUT.name,
+    ];
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+  });
+});
+
 describe("OpenAIProvider", () => {
   it("бросает понятную ошибку без API-ключа", () => {
     expect(() => new OpenAIProvider({ provider: "openai", model: "gpt-4o" })).toThrow(/OPENAI_API_KEY/);
@@ -146,6 +182,73 @@ describe("OpenAIProvider", () => {
     expect(response.toolCalls?.[0]).toMatchObject({ id: "ok", name: "parse", arguments: { x: 1 } });
     expect(response.toolCalls?.[1].parseError).toBeTruthy();
     expect(response.toolCalls?.[1].rawArguments).toBe("{broken");
+  });
+
+  it("передаёт response_format json_schema при structured output и не дублирует ключ без него", async () => {
+    const create = vi.fn().mockResolvedValue({
+      choices: [{ finish_reason: "stop", message: { content: '{"tracks":{}}' } }],
+    });
+    const provider = new OpenAIProvider(
+      { provider: "openai", model: "gpt-4o" },
+      { chat: { completions: { create } } } as any,
+    );
+
+    const spec = MUSIC_TRACKS_STRUCTURED_OUTPUT;
+    await provider.chat([{ role: "user", content: "hi" }], [], { responseFormat: spec });
+
+    const params = create.mock.calls[0][0];
+    expect(params.response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: spec.name, schema: spec.schema, strict: false },
+    });
+
+    await provider.chat([{ role: "user", content: "hi" }]);
+    expect(create.mock.calls[1][0]).not.toHaveProperty("response_format");
+  });
+
+  it("повторяет запрос без response_format, если провайдер не поддерживает json_schema, и запоминает это", async () => {
+    const unsupported = Object.assign(
+      new Error("Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model."),
+      { status: 400 },
+    );
+    const okResponse = { choices: [{ finish_reason: "stop", message: { content: "{}" } }] };
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(unsupported)
+      .mockResolvedValueOnce(okResponse)
+      .mockResolvedValueOnce(okResponse);
+    const provider = new OpenAIProvider(
+      { provider: "openai", model: "local-model" },
+      { chat: { completions: { create } } } as any,
+    );
+
+    const first = await provider.chat([{ role: "user", content: "hi" }], [], {
+      responseFormat: TITLE_SCREEN_STRUCTURED_OUTPUT,
+    });
+    expect(first.content).toBe("{}");
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0][0].response_format).toBeDefined();
+    expect(create.mock.calls[1][0]).not.toHaveProperty("response_format");
+
+    // Следующий вызов сразу идёт без схемы — без повторного отказа провайдера.
+    await provider.chat([{ role: "user", content: "again" }], [], {
+      responseFormat: TITLE_SCREEN_STRUCTURED_OUTPUT,
+    });
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(create.mock.calls[2][0]).not.toHaveProperty("response_format");
+  });
+
+  it("не повторяет запрос при ошибках, не связанных с structured output", async () => {
+    const create = vi.fn().mockRejectedValue(Object.assign(new Error("Internal server error"), { status: 500 }));
+    const provider = new OpenAIProvider(
+      { provider: "openai", model: "gpt-4o" },
+      { chat: { completions: { create } } } as any,
+    );
+
+    await expect(
+      provider.chat([{ role: "user", content: "hi" }], [], { responseFormat: LOGIC_FUNCTIONS_STRUCTURED_OUTPUT }),
+    ).rejects.toThrow(/Internal server error/);
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("передаёт tools при непустом массиве и бросает ошибку при пустом ответе", async () => {

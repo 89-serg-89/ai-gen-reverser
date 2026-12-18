@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { LLMConfig, Message, Tool, ToolCall } from "../types/index.js";
 import { messageBus } from "./message-bus.js";
+import type { StructuredOutput } from "./structured-output.js";
 
 export interface LLMResponse {
   content: string;
@@ -8,8 +9,48 @@ export interface LLMResponse {
   finishReason: string;
 }
 
+export interface ChatOptions {
+  /** Запросить финальный ответ в виде JSON по схеме (OpenAI response_format json_schema). */
+  responseFormat?: StructuredOutput;
+}
+
 export interface LLMProvider {
-  chat(messages: Message[], tools?: Tool[]): Promise<LLMResponse>;
+  chat(messages: Message[], tools?: Tool[], options?: ChatOptions): Promise<LLMResponse>;
+}
+
+/** Строит OpenAI response_format для structured output. */
+export function toOpenAIResponseFormat(
+  spec: StructuredOutput,
+): OpenAI.ChatCompletionCreateParamsNonStreaming["response_format"] {
+  return {
+    type: "json_schema",
+    json_schema: {
+      name: spec.name,
+      schema: spec.schema,
+      strict: spec.strict ?? false,
+    },
+  };
+}
+
+/**
+ * Определяет ошибку провайдера, который не поддерживает response_format/json_schema
+ * (Ollama и другие OpenAI-совместимые API): в этом случае запрос повторяется без схемы.
+ */
+export function isStructuredOutputUnsupportedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { status?: unknown; statusCode?: unknown; message?: unknown; error?: { message?: unknown } };
+  const status = typeof candidate.status === "number"
+    ? candidate.status
+    : typeof candidate.statusCode === "number"
+      ? candidate.statusCode
+      : undefined;
+  if (status !== 400 && status !== 404 && status !== 422) return false;
+  const messageParts = [
+    typeof candidate.message === "string" ? candidate.message : "",
+    typeof candidate.error?.message === "string" ? candidate.error.message : "",
+  ];
+  const text = messageParts.join(" ");
+  return /response_format|json_schema|structured output|json mode/i.test(text);
 }
 
 /** Преобразует внутренние сообщения в формат OpenAI Chat Completions API. */
@@ -87,6 +128,8 @@ export function parseToolArguments(raw: string | null | undefined): {
 export class OpenAIProvider implements LLMProvider {
   private client: OpenAI;
   private model: string;
+  /** После первого отказа провайдера от json_schema больше не отправляем response_format. */
+  private structuredOutputUnsupported = false;
 
   constructor(config: LLMConfig, client?: OpenAI) {
     if (client) {
@@ -105,10 +148,16 @@ export class OpenAIProvider implements LLMProvider {
     this.model = config.model;
   }
 
-  async chat(messages: Message[], tools?: Tool[]): Promise<LLMResponse> {
+  async chat(messages: Message[], tools?: Tool[], options?: ChatOptions): Promise<LLMResponse> {
+    const responseFormat =
+      options?.responseFormat && !this.structuredOutputUnsupported
+        ? toOpenAIResponseFormat(options.responseFormat)
+        : undefined;
+
     messageBus.log("OpenAI", "debug", "Sending request", {
       messageCount: messages.length,
       toolsCount: tools?.length || 0,
+      responseFormat: options?.responseFormat?.name,
     });
 
     const openaiTools = (tools ?? []).map((tool) => ({
@@ -127,8 +176,26 @@ export class OpenAIProvider implements LLMProvider {
     if (openaiTools.length > 0) {
       params.tools = openaiTools;
     }
+    if (responseFormat) {
+      params.response_format = responseFormat;
+    }
 
-    const response = await this.client.chat.completions.create(params);
+    let response: OpenAI.ChatCompletion;
+    try {
+      response = await this.client.chat.completions.create(params);
+    } catch (error) {
+      if (!responseFormat || !isStructuredOutputUnsupportedError(error)) {
+        throw error;
+      }
+      this.structuredOutputUnsupported = true;
+      messageBus.log(
+        "OpenAI",
+        "warn",
+        `Provider does not support response_format json_schema (${options?.responseFormat?.name}); retrying without structured output`,
+      );
+      const { response_format: _omitted, ...fallbackParams } = params;
+      response = await this.client.chat.completions.create(fallbackParams);
+    }
     const choice = response.choices?.[0];
     if (!choice?.message) {
       throw new Error("LLM returned an empty response (no choices)");
