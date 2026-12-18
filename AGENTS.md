@@ -51,6 +51,7 @@
 - `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `emulator-state-tool` (`EmulatorStateTool`, `emulate_m68k`), `knowledge-search-tool` (`KnowledgeSearchTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`), `logic-analyzer-agent` (`LogicAnalyzerAgent`), `team-lead-agent` (`TeamLeadAgent`), `full-reverse-agent` (`FullReverseAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
+- `src/web` — локальный веб-просмотрщик извлечённых ассетов: `server.ts` (HTTP-сервер на `node:http`, безопасная раздача только из `workspace/extracted/`, маршруты `/`, `/game/<game>/`, `/view/<game>/<path>`, `/raw/<game>/<path>`, защита от traversal/symlink-escape, CSP/экранирование) и `pages.ts` (HTML-страницы списка игр, каталога игры с `manifest.json`/`report.md`, превью PNG/палитр/JSON/Markdown/логики/MIDI и бинарных файлов)
 - `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
 
 ## Этап 6: Structured outputs и RAG по knowledge/ (реализовано)
@@ -62,6 +63,13 @@
 - `KnowledgeSearchTool` (`name: "search_knowledge"`): `{ query, maxResults?, maxChars? }` → `{ query, terms, totalChunks, matches: [{ path, title, heading, score }], text, truncated, note? }`; подключён к инструментам LLM-веток `LogicAnalyzerAgent`, `AssetHunterAgent`, `SoundHunterAgent`. Их discovery-промпты автоматически дополняются релевантным контекстом (`buildKnowledgePromptSection`, до 2500 символов) по теме задачи (VDP/графика, GEMS/звук, 68k-логика).
 - CLI `search-knowledge <query...>` — поиск по `knowledge/` без ROM и LLM (печатает path/heading/score и отформатированный текст).
 - Тесты: `tests/llm-provider.test.ts`, `tests/agent.test.ts`, `tests/knowledge.test.ts` (+ CLI smoke в `tests/cli-inspect.test.ts`).
+
+## Веб-интерфейс просмотра ассетов (Этап 6)
+
+- `src/web/server.ts` — `startWebServer({ workspaceRoot?, extractedRoot?, host?, port? })` → `{ server, host, port, url, extractedRoot, close }`; слушает только `127.0.0.1` по умолчанию, порт по умолчанию 3000. Источник — `<workspace>/extracted`; файлы отдаются только после лексической и realpath-проверки внутри `extracted`, сегменты с `..`, `/`, `\`, NUL и пустые отклоняются. Только `GET`/`HEAD`; ответы с `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, для HTML — CSP без скриптов. Raw-ответы: только белый список Content-Type (`.png`, `.json`, `.mid`, `.md`, `.ts`, `.txt`), неизвестные — `application/octet-stream` с `Content-Disposition: attachment`; HTML из extracted не отдаётся.
+- `src/web/pages.ts` — серверный рендер HTML без клиентского JS: главная (список игр), `/game/<game>/` (сводка `manifest.json`, ссылки на graphics/sound/logic, миниатюры PNG, список файлов, безопасно отрендеренный `report.md`), `/view/<game>/<path>` (PNG, палитра свотчами, pretty JSON, безопасный Markdown, TS/текст в `<pre>`, MIDI, бинарные файлы), `/raw/<game>/<path>` — сырой файл. Весь пользовательский текст/имена экранируются `escapeHtml`; Markdown-рендер сначала экранирует HTML. `renderGamePage`, `renderFilePage`, `renderHomePage`, `renderMarkdownSafe`, `escapeHtml`, URL-хелперы `gameUrl`/`viewUrl`/`rawUrl`.
+- CLI `web [port] [host]` (ROM не требуется, без LLM): запускает сервер и печатает `Web viewer: http://...`, `Extracted root: ...`; порт 1..65535, хост по умолчанию `127.0.0.1`. В Docker для доступа с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+- Тесты: `tests/web-viewer.test.ts` (главная/игра/манифест, PNG, палитра, MIDI, Markdown, экранирование, traversal/symlink/405/HEAD, валидация опций), CLI smoke в `tests/cli-inspect.test.ts`.
 
 ## Этап 6.3: EmulatorStateTool (M68k-эмулятор для валидации гипотез)
 

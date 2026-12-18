@@ -19,6 +19,7 @@ import { getWorkspaceRoot } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
 import { parseAddress } from "./core/gfx.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
+import { startWebServer } from "./web/server.js";
 
 config();
 
@@ -37,6 +38,7 @@ const KNOWN_COMMANDS = new Set([
   "analyze-function",
   "search-knowledge",
   "emulate",
+  "web",
 ]);
 
 function printUsage(): void {
@@ -64,6 +66,8 @@ Usage:
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
+  node dist/index.js web [port] [host]
+    (веб-интерфейс просмотра workspace/extracted: игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -123,6 +127,30 @@ async function main(): Promise<void> {
     console.log("");
     console.log(formatKnowledgeMatches(result.matches, 6000).text);
     process.exit(0);
+  }
+
+  if (command === "web") {
+    const portArg = process.argv[3];
+    const hostArg = process.argv[4] ?? "127.0.0.1";
+    let port = 3000;
+    if (portArg !== undefined) {
+      port = Number(portArg);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        console.error("Error: port must be an integer in 1..65535");
+        printUsage();
+        process.exit(1);
+      }
+    }
+    try {
+      const handle = await startWebServer({ host: hostArg, port });
+      console.log(`Web viewer: ${handle.url}`);
+      console.log(`Extracted root: workspace/${formatWorkspacePath(handle.extractedRoot)}`);
+      console.log("Press Ctrl+C to stop.");
+    } catch (error) {
+      console.error(`Web viewer failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
   }
 
   if (!romPath) {

@@ -18,6 +18,7 @@
     "analyze-logic": "node dist/index.js analyze-logic",
     "full-reverse": "node dist/index.js full-reverse",
     "emulate": "node dist/index.js emulate",
+    "web": "node dist/index.js web",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tests/tsconfig.json"

@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -109,6 +109,7 @@
 - Белый список команд для безопасности
 - Масштабируемость на любые GEN игры через конфиги
 - RAG-база знаний по архитектуре Genesis (реализовано, Этап 6.2): детерминированный лексический поиск `src/core/knowledge.ts`, инструмент `search_knowledge` в LLM-агентах, автоподстановка релевантных разделов `knowledge/` в промпты, CLI `search-knowledge`
+- Веб-интерфейс просмотра извлечённых ассетов (реализовано, Этап 6): локальный HTTP-сервер `node:http` (`src/web/server.ts` + `src/web/pages.ts`), CLI `web [port] [host]` — список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр свотчами, JSON, Markdown, TS-логики и MIDI; раздача только внутри `extracted/` с защитой от traversal/symlink и экранированием HTML, без клиентского JS
 
 ---
 
@@ -227,6 +228,9 @@ docker-compose run --rm ai-reverser search-knowledge GEMS music bank
 
 # Запуск M68k-эмулятора на N инструкций (Этап 6.3; без LLM; по умолчанию reset PC, 1000 шагов)
 docker-compose run --rm ai-reverser emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200
+
+# Веб-интерфейс просмотра извлечённых ассетов (без ROM и LLM; локально http://127.0.0.1:3000)
+docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0
 ```
 
 ### 4. Результаты
@@ -342,6 +346,18 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 ```
 
 Формат вызова: `emulate <rom-path> [address] [maxSteps] [output-path]`. Без `address` старт берётся из reset PC (вектор `0x4`), `maxSteps` по умолчанию 1000 (до 100000). Эмулятор выполняет подмножество инструкций Motorola 68000 из сырых байт ROM, отдаёт финальные регистры/флаги, `stopReason` (`returned`, `step-limit`, `cycle-limit`, `unsupported-opcode` и др.), последние инструкции (`trace`), записи в RAM и агрегированные I/O-обращения к VDP/контроллерам (`ioReads`/`ioWrites`). I/O-чтения возвращают 0, VDP/Z80/прерывания не моделируются; такты приближённые. Инструмент `emulate_m68k` доступен LLM-ветке `LogicAnalyzerAgent` (без `outputPath`). Детали и ограничения — в `knowledge/emulator.md`.
+
+#### Реализовано (Этап 6): `web` — веб-просмотрщик ассетов
+
+```bash
+# Локальный сервер на http://127.0.0.1:3000 (ROM не требуется)
+node dist/index.js web
+
+# Другой порт/хост (0.0.0.0 — например, внутри Docker с -p 3000:3000)
+node dist/index.js web 8080 0.0.0.0
+```
+
+Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста, MIDI и бинарных файлов; `/raw/<game>/<path>` — сырой файл. Клиентского JS нет, весь пользовательский текст экранируется; path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
 
 #### Работа с другой игрой
 

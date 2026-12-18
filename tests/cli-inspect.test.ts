@@ -78,6 +78,16 @@ describe("CLI smoke: inspect", () => {
     expect(missing.stderr).toMatch(/ROM path is required/);
   });
 
+  it("web валидирует порт и не требует ROM", () => {
+    const badPort = spawnSync(process.execPath, [distEntry, "web", "70000"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(badPort.status).toBe(1);
+    expect(badPort.stderr).toMatch(/port must be an integer in 1\.\.65535/);
+  });
+
   it("search-knowledge ищет по базе знаний без ROM и требует запрос", () => {
     const found = spawnSync(process.execPath, [distEntry, "search-knowledge", "GEMS", "music", "bank"], {
       cwd: repoRoot,
