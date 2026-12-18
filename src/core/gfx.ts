@@ -253,6 +253,369 @@ export function decodeDuneTileList(rom: Buffer, listOffset: number): TileSourceR
   };
 }
 
+/**
+ * Kosinski (Sega Genesis): LZSS-вариант с 16-битными дескрипторами.
+ * Биты дескриптора читаются LSB-first: первый байт — биты 0..7, второй — биты 8..15
+ * (16-битное слово little-endian, младший бит первым; при исчерпании слово читается сразу).
+ * Ветки:
+ *  - бит 1: литерал (следующий байт);
+ *  - биты 0,1: полное совпадение; далее BE-пара байтов low/high:
+ *    count = high & 7; если count != 0 — длина = count + 2;
+ *    иначе следующий байт ext: 0 — конец потока, 1 — граница 0xA000 (пропуск),
+ *    иначе длина = ext + 1;
+ *    distance = ((high & 0xF8) << 5 | low) ^ 0x1FFF + 1 (1..0x2000);
+ *  - биты 0,0: короткое совпадение; 2 бита длины (2 + 2*b1 + b2)
+ *    и байт отрицательного расстояния (distance = 256 - byte).
+ * Скользящее окно 0x2000 байт, копии допускают перекрытие.
+ */
+export function decodeKosinski(
+  rom: Buffer,
+  srcOffset: number,
+  options: { maxOutputBytes?: number } = {},
+): Buffer {
+  if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset >= rom.length) {
+    throw new Error(`Kosinski source offset out of bounds: ${srcOffset}`);
+  }
+  const maxOutput = options.maxOutputBytes ?? 4 * 1024 * 1024;
+  const out: number[] = [];
+  let s = srcOffset;
+  let descriptor = 0;
+  let descriptorBits = 0;
+
+  const need = (n: number) => {
+    if (s + n > rom.length) throw new Error(`Unexpected end of Kosinski stream at 0x${s.toString(16)}`);
+  };
+  const readByte = (): number => {
+    need(1);
+    return rom[s++];
+  };
+  const loadDescriptor = () => {
+    need(2);
+    const low = rom[s++];
+    const high = rom[s++];
+    descriptor = low | (high << 8);
+    descriptorBits = 16;
+  };
+  const popBit = (): boolean => {
+    if (descriptorBits === 0) loadDescriptor();
+    const bit = (descriptor & 1) !== 0;
+    descriptor >>>= 1;
+    descriptorBits--;
+    if (descriptorBits === 0) loadDescriptor();
+    return bit;
+  };
+  const checkLimit = () => {
+    if (out.length > maxOutput) throw new Error(`Kosinski output exceeds limit (${maxOutput} bytes)`);
+  };
+  const copyMatch = (distance: number, length: number) => {
+    if (distance <= 0 || distance > 0x2000) {
+      throw new Error(`Invalid Kosinski match distance: ${distance}`);
+    }
+    if (out.length < distance) {
+      throw new Error(`Invalid Kosinski back-reference (distance ${distance}, output ${out.length})`);
+    }
+    for (let i = 0; i < length; i++) {
+      out.push(out[out.length - distance]);
+    }
+    checkLimit();
+  };
+
+  // Защита от повреждённого потока: каждая итерация потребляет минимум один бит дескриптора.
+  let guard = 0;
+  const maxTokens = (rom.length - srcOffset) * 8 + 16;
+  while (true) {
+    if (++guard > maxTokens) throw new Error("Kosinski stream did not terminate");
+    if (popBit()) {
+      out.push(readByte());
+      checkLimit();
+      continue;
+    }
+    if (popBit()) {
+      const low = readByte();
+      const high = readByte();
+      let count = high & 0x07;
+      if (count !== 0) {
+        count += 2;
+      } else {
+        const ext = readByte();
+        if (ext === 0) return Buffer.from(out);
+        if (ext === 1) continue;
+        count = ext + 1;
+      }
+      const rawDistance = ((high & 0xf8) << 5) | low;
+      const distance = 0x2000 - rawDistance;
+      copyMatch(distance, count);
+    } else {
+      let count = 2;
+      if (popBit()) count += 2;
+      if (popBit()) count += 1;
+      const distanceByte = readByte();
+      const distance = (distanceByte ^ 0xff) + 1;
+      copyMatch(distance, count);
+    }
+  }
+}
+
+/**
+ * Enigma (Sega Genesis, big-endian): словарное сжатие 16-битных слов.
+ * Заголовок: u8 packetLength (1..16 бит на слово), u8 bitfieldMask (5 бит,
+ * какие биты 15..11 слова присутствуют в потоке, старший первым),
+ * u16 BE incrementingValue, u16 BE commonValue.
+ * Далее битовый поток (MSB-first, big-endian 16-битные слова):
+ *  - бит 0: бит режима (0 — серия incrementingValue++, 1 — серия commonValue),
+ *    затем 4 бита count (0..15) — число повторов = count + 1;
+ *  - бит 1: 2 бита mode, 4 бита count (число слов = count + 1):
+ *      mode 0/1 — слово с flags (один раз) и значением packetLength бит,
+ *                 каждая следующая итерация +0/+1;
+ *      mode 2 — как mode 0, но со decrement (-1) на каждой итерации;
+ *      mode 3 — count == 0xF — конец потока; иначе count + 1 слов,
+ *               для каждого свои flags и packetLength бит значения.
+ * flags читаются битами из mask: для i=4..0, если mask & (1<<i), читается бит
+ * и ставится в позицию 11+i (биты 15..11).
+ */
+export function decodeEnigma(
+  rom: Buffer,
+  srcOffset: number,
+  options: { maxOutputBytes?: number } = {},
+): Buffer {
+  if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset >= rom.length) {
+    throw new Error(`Enigma source offset out of bounds: ${srcOffset}`);
+  }
+  if (srcOffset + 6 > rom.length) {
+    throw new Error(`Unexpected end of Enigma header at 0x${srcOffset.toString(16)}`);
+  }
+  const maxOutput = options.maxOutputBytes ?? 4 * 1024 * 1024;
+  const packetLength = rom[srcOffset];
+  const bitfieldMask = rom[srcOffset + 1];
+  if (bitfieldMask > 0x1f) {
+    throw new Error(`Invalid Enigma bitfield mask: 0x${bitfieldMask.toString(16)} (expected 0..0x1f)`);
+  }
+  if (packetLength < 1 || packetLength > 16) {
+    throw new Error(`Invalid Enigma packet length: ${packetLength} (expected 1..16)`);
+  }
+  let incrementingValue = rom.readUInt16BE(srcOffset + 2);
+  const commonValue = rom.readUInt16BE(srcOffset + 4);
+  const bits = new MsbBitReader(rom, srcOffset + 6, "Enigma");
+
+  const out: number[] = [];
+  const emit = (word: number) => {
+    if (out.length + 2 > maxOutput) throw new Error(`Enigma output exceeds limit (${maxOutput} bytes)`);
+    out.push((word >> 8) & 0xff, word & 0xff);
+  };
+  const readBitfield = (): number => {
+    let flags = 0;
+    for (let i = 4; i >= 0; i--) {
+      if ((bitfieldMask & (1 << i)) !== 0) {
+        flags |= bits.getBit() << (11 + i);
+      }
+    }
+    return flags;
+  };
+
+  let guard = 0;
+  const maxTokens = (rom.length - srcOffset) * 8 + 16;
+  while (true) {
+    if (++guard > maxTokens) throw new Error("Enigma stream did not terminate");
+    if (bits.getBit() === 1) {
+      const mode = bits.readBits(2);
+      const count = bits.readBits(4);
+      if (mode === 3) {
+        if (count === 0x0f) return Buffer.from(out);
+        for (let i = 0; i <= count; i++) {
+          const flags = readBitfield();
+          const value = bits.readBits(packetLength);
+          emit((value | flags) & 0xffff);
+        }
+      } else {
+        const flags = readBitfield();
+        let value = (bits.readBits(packetLength) | flags) & 0xffff;
+        const delta = mode === 2 ? -1 : mode;
+        for (let i = 0; i <= count; i++) {
+          emit(value);
+          value = (value + delta) & 0xffff;
+        }
+      }
+    } else {
+      const mode = bits.getBit();
+      const count = bits.readBits(4);
+      if (mode === 1) {
+        for (let i = 0; i <= count; i++) emit(commonValue);
+      } else {
+        for (let i = 0; i <= count; i++) {
+          emit(incrementingValue);
+          incrementingValue = (incrementingValue + 1) & 0xffff;
+        }
+      }
+    }
+  }
+}
+
+interface NemesisRun {
+  nibble: number;
+  /** Длина серии в нибблах (1..8); 0xff — маркер inline-RLE. */
+  count: number;
+  inline?: boolean;
+}
+
+interface NemesisTrieNode {
+  children: [NemesisTrieNode | null, NemesisTrieNode | null];
+  run: NemesisRun | null;
+}
+
+/**
+ * Nemesis (сжатие тайлов Genesis, 4bpp): 16-битный BE заголовок — число тайлов
+ * (младшие 15 бит; бит 15 — режим XOR строк), затем таблица кодов до байта 0xFF.
+ * Код в таблице: [0x80|nibble] (опционально, задаёт новый palette index; иначе
+ * переиспользуется предыдущий), байт (repeat-1 в битах 6..4, длина кода в битах 3..0),
+ * байт кода (значение, читается MSB-first). 0xFF завершает таблицу.
+ * Бит 0x3F длиной 6 зарезервирован под inline-RLE: 3 бита (repeat-1) + 4 бита nibble.
+ * Поток бит (MSB-first, байтовый): код по дереву; лист задаёт серию одинаковых
+ * нибблов (1..8), которые пишутся в 4bpp тайлы (старший ниббл — первый пиксель).
+ * Выход = число тайлов * 32 байта; в XOR-режиме каждый байт XOR-ится с байтом
+ * на 4 позиции раньше (циклическая позиция внутри строки тайла).
+ */
+export function decodeNemesis(
+  rom: Buffer,
+  srcOffset: number,
+  options: { maxOutputBytes?: number } = {},
+): Buffer {
+  if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset >= rom.length) {
+    throw new Error(`Nemesis source offset out of bounds: ${srcOffset}`);
+  }
+  if (srcOffset + 2 > rom.length) {
+    throw new Error(`Unexpected end of Nemesis header at 0x${srcOffset.toString(16)}`);
+  }
+  const maxOutput = options.maxOutputBytes ?? 4 * 1024 * 1024;
+  const header = rom.readUInt16BE(srcOffset);
+  const xorOutput = (header & 0x8000) !== 0;
+  const tileCount = header & 0x7fff;
+  let s = srcOffset + 2;
+
+  const readHeaderByte = (): number => {
+    if (s >= rom.length) throw new Error(`Unexpected end of Nemesis header at 0x${s.toString(16)}`);
+    return rom[s++];
+  };
+  const newNode = (): NemesisTrieNode => ({ children: [null, null], run: null });
+  const root = newNode();
+  const insertCode = (code: number, length: number, nibble: number, count: number, inline = false) => {
+    const masked = length === 0 ? 0 : code & ((1 << length) - 1);
+    let node = root;
+    for (let i = length - 1; i >= 0; i--) {
+      if (node.run) {
+        throw new Error("Invalid Nemesis header: code is a prefix of another code");
+      }
+      const bit = (masked >> i) & 1;
+      if (!node.children[bit]) node.children[bit] = newNode();
+      node = node.children[bit]!;
+    }
+    if (node.run || node.children[0] || node.children[1]) {
+      throw new Error("Invalid Nemesis header: code conflicts with another code");
+    }
+    node.run = { nibble: nibble & 0x0f, count, inline };
+  };
+
+  let lastNibble = 0;
+  while (true) {
+    let b = readHeaderByte();
+    if (b === 0xff) break;
+    if ((b & 0x80) !== 0) {
+      lastNibble = b & 0x0f;
+      b = readHeaderByte();
+    }
+    const count = ((b & 0x70) >> 4) + 1;
+    const length = b & 0x0f;
+    if (length > 8) {
+      throw new Error(`Invalid Nemesis code length ${length} in header`);
+    }
+    const code = readHeaderByte();
+    insertCode(code, length, lastNibble, count);
+  }
+  // Зарезервированный inline-RLE код 0b111111 (длина 6).
+  insertCode(0x3f, 6, 0, 0xff, true);
+
+  const byteCount = tileCount * TILE_BYTES;
+  if (byteCount > maxOutput) {
+    throw new Error(`Nemesis output exceeds limit (${maxOutput} bytes)`);
+  }
+  if (tileCount === 0) return Buffer.alloc(0);
+
+  const bits = new MsbBitReader(rom, s, "Nemesis");
+  const out = Buffer.alloc(byteCount);
+  const outputBitsTotal = byteCount * 8;
+  let bitsWritten = 0;
+  let nibbleIndex = 0;
+  const writeRun = (count: number, nibble: number) => {
+    bitsWritten += count * 4;
+    for (let i = 0; i < count; i++) {
+      if (nibbleIndex < byteCount * 2) {
+        const byteIndex = nibbleIndex >> 1;
+        const value = nibble & 0x0f;
+        if ((nibbleIndex & 1) === 0) out[byteIndex] = value << 4;
+        else out[byteIndex] |= value;
+      }
+      nibbleIndex++;
+    }
+  };
+
+  while (bitsWritten < outputBitsTotal) {
+    let node = root;
+    while (!node.run) {
+      const bit = bits.getBit();
+      const next = node.children[bit];
+      if (!next) throw new Error("Invalid Nemesis code in bitstream");
+      node = next;
+    }
+    const run = node.run;
+    if (run.inline) {
+      const count = bits.readBits(3) + 1;
+      const nibble = bits.readBits(4);
+      writeRun(count, nibble);
+    } else {
+      writeRun(run.count, run.nibble);
+    }
+  }
+
+  if (xorOutput) {
+    for (let i = 4; i < out.length; i++) out[i] ^= out[i - 4];
+  }
+  return out;
+}
+
+/** Читатель битов MSB-first (byte-aligned поток; эквивалентен 8/16-битным BE-потокам Nemesis/Enigma). */
+class MsbBitReader {
+  private byteIndex: number;
+  private bitIndex = 0;
+
+  constructor(
+    private readonly buffer: Buffer,
+    start: number,
+    private readonly streamName: string,
+  ) {
+    this.byteIndex = start;
+  }
+
+  getBit(): number {
+    if (this.byteIndex >= this.buffer.length) {
+      throw new Error(`Unexpected end of ${this.streamName} bitstream`);
+    }
+    const bit = (this.buffer[this.byteIndex] >> (7 - this.bitIndex)) & 1;
+    this.bitIndex++;
+    if (this.bitIndex === 8) {
+      this.bitIndex = 0;
+      this.byteIndex++;
+    }
+    return bit;
+  }
+
+  readBits(count: number): number {
+    let value = 0;
+    for (let i = 0; i < count; i++) {
+      value = (value << 1) | this.getBit();
+    }
+    return value;
+  }
+}
+
 export const DUNE_CHUNK_COMPRESSED = 0x8000;
 export const DUNE_CHUNK_LENGTH_MASK = 0x7fff;
 

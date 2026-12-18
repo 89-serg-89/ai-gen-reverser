@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Этап 6.5: декодеры Kosinski, Nemesis и Enigma (`decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool` и `TitleScreenConfig`). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -80,9 +80,9 @@
 - Декодирование 4bpp тайлов Genesis 8×8 (2 пикселя/байт) через `TileDecoderTool`
 - Извлечение палитр CRAM (BGR 4-bit → RGB 8-bit) в `palette.json` через `PaletteExtractorTool`
 - Декодер LZSS-потоков и списков чанков Dune для тайлов и plane-слоёв
+- Дополнительные форматы сжатия (реализовано, Этап 6): Kosinski (`kosinski`, LZSS с 16-битными дескрипторами LSB-first), Nemesis (`nemesis`, 4bpp тайлы с префиксным деревом, inline-RLE и XOR-режимом) и Enigma (`enigma`, словарное сжатие 16-битных big-endian слов); детали и ограничения — `knowledge/compression-algorithms.md`
 - Детерминированный рендер сцены `viewport` в PNG через `pngjs` (флипы, палитровые линии, прозрачность)
 - `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
-- Поддержка других форматов сжатия (Kosinski, Nemesis, Enigma) — planned, Этап 6
 
 ### 🎵 Извлечение звуков (Этапы 4.1–4.3)
 
@@ -100,7 +100,7 @@
 - `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`): ключевые функции из `logic.functions`, LLM-поиска или детерминированного скана сигнатур ROM, осмысленные имена `camelCase` и комментарии `Description`/`Note: Detected signature` — реализовано, 5.2
 - Единый пайплайн `full-reverse`: инспекция + графика + звук (драйвер и треки) + логика → `extracted/<game>/manifest.json` и детерминированный `report.md`; ошибки секций отражаются в отчёте, не прерывая остальные — реализовано, 5.3
 - Встроенный детерминированный M68k-эмулятор (`src/core/m68k-emulator.ts`, `EmulatorStateTool` / `emulate_m68k`, CLI `emulate`): запуск подмножества 68000 на N инструкций/тактов с адреса (или reset PC), финальные регистры/флаги, trace, записи RAM и логирование I/O-обращений к VDP/контроллерам — реализовано, 6.3 (подробности и ограничения — `knowledge/emulator.md`)
-- Автоматическое переименование `JSR`-целей и межфункциональный граф вызовов — planned, Этап 6
+- Автоматическое переименование `JSR`-целей и межфункциональный граф вызовов — ограничение (не реализовано)
 
 ### 📦 Инфраструктура
 
@@ -136,7 +136,7 @@
 | `WorkspaceTool`           | реализован       | Файлы: чтение `extracted`/`roms`, запись только в `extracted`    |
 | `GitTool`                 | реализован       | Read-only git (`status`/`log`/`diff`); `extracted` не коммитится |
 | `CommandTool`             | реализован       | Безопасный запуск CLI                                            |
-| `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS)               |
+| `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS, Kosinski, Nemesis, Enigma) |
 | `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
 | `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
@@ -158,7 +158,7 @@
 - **Runtime:** Node.js 24 + TypeScript
 - **AI:** OpenAI API (GPT-4o) и OpenAI-совместимые API через `OPENAI_BASE_URL` (например, Ollama); Claude — planned
 - **Реверс-инжиниринг:** Radare2 (дизассемблер M68k)
-- **Графика (Этап 3):** `pngjs` (рендер PNG)
+- **Графика (Этапы 3, 6):** `pngjs` (рендер PNG); детерминированные декодеры Dune LZSS, Kosinski, Nemesis, Enigma в `src/core/gfx.ts`
 - **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
 - **Structured outputs (Этап 6):** `json_schema` (`response_format`) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
@@ -262,7 +262,7 @@ workspace/extracted/dune/
 - `logic-patterns.md` — шаблоны игровой логики Genesis, сигнатуры `src/core/logic.ts`, формат `logic.functions`, LLM-контракт `LogicAnalyzerAgent` и `TeamLeadAgent` (реализовано, Этапы 5.2–5.3)
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
 - `vdp-registers.md` — регистры видеочипа VDP (planned)
-- `compression-algorithms.md` — алгоритмы сжатия (Kosinski, Nemesis, Enigma) (planned)
+- `compression-algorithms.md` — алгоритмы сжатия Kosinski, Nemesis, Enigma: форматы потоков, конфигурация `graphics.titleScreen`, ограничения декодеров (реализовано, Этап 6)
 - `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера, формат музыкальных банков/треков Dune для MIDI и SoundHunterAgent (реализовано, Этапы 4.1–4.3)
 - `emulator.md` — M68k-эмулятор для валидации гипотез: запуск, адресное пространство, результат, поддерживаемые инструкции, ограничения и типовые сценарии (реализовано, Этап 6.3)
 

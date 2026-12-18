@@ -79,7 +79,7 @@ export const MUSIC_TRACKS_STRUCTURED_OUTPUT: StructuredOutput = {
 
 const graphicFormatJsonSchema = {
   type: "string",
-  enum: ["none", "dune-lzss", "dune-lzss-list"],
+  enum: ["none", "dune-lzss", "dune-lzss-list", "kosinski", "nemesis", "enigma"],
 };
 
 /** Ответ AssetHunterAgent: TitleScreenConfig. */

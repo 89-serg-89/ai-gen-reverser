@@ -74,7 +74,13 @@ export interface ExtractedAsset {
   metadata: Record<string, unknown>;
 }
 
-export type GraphicDataFormat = "none" | "dune-lzss" | "dune-lzss-list";
+export type GraphicDataFormat =
+  | "none"
+  | "dune-lzss"
+  | "dune-lzss-list"
+  | "kosinski"
+  | "nemesis"
+  | "enigma";
 
 export interface TileSourceConfig {
   address: string | number;

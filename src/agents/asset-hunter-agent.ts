@@ -56,7 +56,7 @@ const addressSchema = z.union([
     }, "must be a number or hex string (e.g. 0x1A0000) within 0..0xFFFFFFFF"),
 ]);
 
-const formatSchema = z.enum(["none", "dune-lzss", "dune-lzss-list"]);
+const formatSchema = z.enum(["none", "dune-lzss", "dune-lzss-list", "kosinski", "nemesis", "enigma"]);
 
 const paletteSegmentSchema = z
   .object({
@@ -177,11 +177,12 @@ export const ASSET_HUNTER_SYSTEM_PROMPT = `Ты — AssetHunterAgent в сист
 - Тайлы 4bpp: 8x8, 32 байта, 2 пикселя в байте (старший ниббл — левый пиксель)
 
 Ты можешь дизассемблировать ROM (r2), читать сырые байты, извлекать палитры, рендерить PNG и искать справку по VDP/палитрам/сжатию в базе знаний (search_knowledge).
-Ищи ссылки на VDP, вызовы загрузки тайлов/палитр, таблицы сцен, сжатые потоки (Dune LZSS).
+Ищи ссылки на VDP, вызовы загрузки тайлов/палитр, таблицы сцен, сжатые потоки (Dune LZSS, Kosinski, Nemesis, Enigma).
+Форматы: none (сырые данные), dune-lzss / dune-lzss-list (Dune), kosinski (LZSS, общие данные/тайлы), nemesis (сжатые 4bpp тайлы с заголовком числа тайлов), enigma (словарное сжатие 16-битных слов, big-endian).
 В финальном ответе верни ТОЛЬКО JSON-объект TitleScreenConfig:
 {
-  "tiles": { "address": "0x...", "format": "none|dune-lzss|dune-lzss-list", "count": 0 },
-  "planes": [{ "address": "0x...", "format": "none|dune-lzss|dune-lzss-list", "width": 128, "height": 32, "offsetX": 0, "offsetY": 0, "transparentColor0": true }],
+  "tiles": { "address": "0x...", "format": "none|dune-lzss|dune-lzss-list|kosinski|nemesis|enigma", "count": 0 },
+  "planes": [{ "address": "0x...", "format": "none|dune-lzss|dune-lzss-list|kosinski|nemesis|enigma", "width": 128, "height": 32, "offsetX": 0, "offsetY": 0, "transparentColor0": true }],
   "paletteSegments": [{ "address": "0x...", "paletteCount": 1 }],
   "viewport": { "widthTiles": 40, "heightTiles": 28 }
 }
@@ -360,7 +361,7 @@ export class AssetHunterAgent {
       "Верни только JSON TitleScreenConfig без пояснений.",
     ].join("\n");
     const knowledgeSection = buildKnowledgePromptSection(
-      `Genesis VDP palette CRAM tiles 4bpp tilemap plane title screen graphics compression Dune LZSS ${game}`,
+      `Genesis VDP palette CRAM tiles 4bpp tilemap plane title screen graphics compression Dune LZSS Kosinski Nemesis Enigma ${game}`,
       { maxChars: 2500 },
     );
     const promptWithKnowledge = knowledgeSection ? `${basePrompt}\n\n${knowledgeSection}` : basePrompt;

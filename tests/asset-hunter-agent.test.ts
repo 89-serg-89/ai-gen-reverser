@@ -192,7 +192,7 @@ describe("AssetHunterAgent: разбор вывода r2 и LLM-ветка", () 
       { ...valid, tiles: { address: "0x4000", count: 0 } },
       { ...valid, tiles: { address: "not-an-address" } },
       { ...valid, planes: [] },
-      { ...valid, planes: [{ address: "0x5000", format: "kosinski", width: 2 }] },
+      { ...valid, planes: [{ address: "0x5000", format: "lz4", width: 2 }] },
       { ...valid, planes: [{ address: "0x5000", width: 0 }] },
       { ...valid, paletteSegments: [] },
       { ...valid, paletteSegments: [{ address: "0x6000", paletteCount: 1, colorCount: 16 }] },

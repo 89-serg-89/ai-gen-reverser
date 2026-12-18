@@ -99,17 +99,17 @@
 
 **Остаётся на 6:**
 
-- Межфункциональный граф вызовов и переименование `JSR`-целей, эмулятор для валидации гипотез (`EmulatorStateTool`)
+- Межфункциональный граф вызовов и переименование `JSR`-целей — ограничение (не реализовано); эмулятор для валидации гипотез (`EmulatorStateTool`) реализован в 6.3
 
 **Результат: Набор TS-функций `readJoystickInput()`, `updateUnitPosition()`, `calculateCombat()` с комментариями**
 
-## Этап 6: Полировка (фоном)
+## ~~Этап 6: Полировка (фоном)~~ (реализовано)
 
 - ~~Structured outputs (json_schema) для надёжности ответов LLM~~ (реализовано: `src/core/structured-output.ts`, `ChatOptions.responseFormat` в `LLMProvider`, fallback без `response_format` для несовместимых провайдеров)
 - ~~RAG на `knowledge/` — агент сам подтягивает документацию по VDP/звуку~~ (реализовано, 6.2: `src/core/knowledge.ts` — детерминированный BM25-подобный поиск по секциям Markdown, `KnowledgeSearchTool` (`search_knowledge`) в LLM-агентах, автоподстановка контекста в discovery-промпты, CLI `search-knowledge`)
 - ~~`EmulatorStateTool` для валидации гипотез агента (запуск M68k эмулятора на N тактов)~~ (реализовано, 6.3: `src/core/m68k-emulator.ts` — детерминированный эмулятор подмножества 68000 (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace/приближённые такты); `EmulatorStateTool` (`emulate_m68k`) + CLI `emulate <rom> [address] [maxSteps] [output-path]`; интеграция в LLM-discovery `LogicAnalyzerAgent`; документация `knowledge/emulator.md`)
-- ~~Веб-интерфейс для просмотра извлечённых ассетов~~ (реализовано: `src/web/server.ts` + `src/web/pages.ts` — локальный HTTP-просмотрщик `web [port] [host]` на `node:http`: список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр, JSON, Markdown, TS-логики и MIDI, безопасная раздача/экранирование; тесты `tests/web-viewer.test.ts`)
-- Поддержка дополнительных форматов сжатия (Nemesis, Enigma, Kosinski)
+- ~~Веб-интерфейс для просмотра извлечённых ассетов~~ (реализовано, 6.4: `src/web/server.ts` + `src/web/pages.ts` — локальный HTTP-просмотрщик `web [port] [host]` на `node:http`: список игр из `workspace/extracted`, каталог игры с `manifest.json`/`report.md`, превью PNG, палитр, JSON, Markdown, TS-логики и MIDI, безопасная раздача/экранирование; тесты `tests/web-viewer.test.ts`)
+- ~~Поддержка дополнительных форматов сжатия (Nemesis, Enigma, Kosinski)~~ (реализовано, 6.5: `decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool`, `TitleScreenConfig` и structured outputs; документация `knowledge/compression-algorithms.md`; тесты `tests/gfx-compression.test.ts`, интеграция в `tests/tile-decoder.test.ts`)
 
 ## Этап 7: Горизонт (потом)
 

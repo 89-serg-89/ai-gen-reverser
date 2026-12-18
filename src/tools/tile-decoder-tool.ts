@@ -19,18 +19,30 @@ import {
   decodeDuneLzss,
   decodeDunePlaneStream,
   decodeDuneTileList,
+  decodeEnigma,
+  decodeKosinski,
+  decodeNemesis,
   palettesFromJson,
   parseAddress,
   renderViewport,
 } from "../core/gfx.js";
 
-type DataFormat = "none" | "dune-lzss" | "dune-lzss-list";
+type DataFormat = "none" | "dune-lzss" | "dune-lzss-list" | "kosinski" | "nemesis" | "enigma";
+const DATA_FORMATS: DataFormat[] = [
+  "none",
+  "dune-lzss",
+  "dune-lzss-list",
+  "kosinski",
+  "nemesis",
+  "enigma",
+];
 
 function parseFormat(value: unknown, fallback: DataFormat = "none"): DataFormat {
   if (value === undefined) return fallback;
   if (value === "none" || value === "raw") return "none";
   if (value === "dune-lzss" || value === "dune-lzss-list") return value;
-  throw new Error(`Unknown data format: ${String(value)} (expected none, dune-lzss or dune-lzss-list)`);
+  if (value === "kosinski" || value === "nemesis" || value === "enigma") return value;
+  throw new Error(`Unknown data format: ${String(value)} (expected ${DATA_FORMATS.join(", ")})`);
 }
 
 function resolveExtractedCandidate(filePath: string, label: string): { abs: string; extractedRoot: string } {
@@ -109,11 +121,19 @@ function parseTiles(rom: Buffer, raw: unknown): Buffer {
       if (data.length < count * TILE_BYTES) throw new Error("Compressed tile stream is shorter than tiles.count");
       data = data.subarray(0, count * TILE_BYTES);
     }
-  } else {
+  } else if (format === "dune-lzss-list") {
     const result = decodeDuneTileList(rom, address);
     data = result.data;
     if (count !== undefined) {
       if (data.length < count * TILE_BYTES) throw new Error("Tile list is shorter than tiles.count");
+      data = data.subarray(0, count * TILE_BYTES);
+    }
+  } else {
+    if (format === "kosinski") data = decodeKosinski(rom, address);
+    else if (format === "nemesis") data = decodeNemesis(rom, address);
+    else data = decodeEnigma(rom, address);
+    if (count !== undefined) {
+      if (data.length < count * TILE_BYTES) throw new Error("Compressed tile stream is shorter than tiles.count");
       data = data.subarray(0, count * TILE_BYTES);
     }
   }
@@ -150,8 +170,14 @@ function parsePlanes(rom: Buffer, rawPlanes: unknown): RenderPlane[] {
       bytes = rom.subarray(address, address + size);
     } else if (format === "dune-lzss") {
       bytes = decodeDuneLzss(rom, address);
-    } else {
+    } else if (format === "dune-lzss-list") {
       bytes = decodeDunePlaneStream(rom, address).data;
+    } else if (format === "kosinski") {
+      bytes = decodeKosinski(rom, address);
+    } else if (format === "nemesis") {
+      bytes = decodeNemesis(rom, address);
+    } else {
+      bytes = decodeEnigma(rom, address);
     }
 
     const words = bytesToWords(bytes);
@@ -186,7 +212,7 @@ function parsePlanes(rom: Buffer, rawPlanes: unknown): RenderPlane[] {
 export class TileDecoderTool implements Tool {
   name = "decode_tiles";
   description =
-    "Декодирует 4bpp тайлы Genesis (2 пикселя/байт, 8x8) и tilemap-слои (поддерживает Dune LZSS/списки чанков), рендерит viewport в PNG через pngjs внутрь workspace/extracted.";
+    "Декодирует 4bpp тайлы Genesis (2 пикселя/байт, 8x8) и tilemap-слои (поддерживает Dune LZSS/списки чанков, Kosinski, Nemesis, Enigma), рендерит viewport в PNG через pngjs внутрь workspace/extracted.";
 
   parameters = {
     type: "object",
@@ -209,7 +235,7 @@ export class TileDecoderTool implements Tool {
         type: "object",
         properties: {
           address: { type: ["string", "number"] },
-          format: { type: "string", enum: ["none", "dune-lzss", "dune-lzss-list"] },
+          format: { type: "string", enum: DATA_FORMATS },
           count: { type: "number" },
         },
         required: ["address"],
@@ -220,7 +246,7 @@ export class TileDecoderTool implements Tool {
           type: "object",
           properties: {
             address: { type: ["string", "number"] },
-            format: { type: "string", enum: ["none", "dune-lzss", "dune-lzss-list"] },
+            format: { type: "string", enum: DATA_FORMATS },
             width: { type: "number" },
             height: { type: "number" },
             offsetX: { type: "number" },

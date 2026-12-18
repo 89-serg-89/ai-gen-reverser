@@ -1,4 +1,4 @@
-# AGENTS.md — контекст для AI-агентов
+﻿# AGENTS.md — контекст для AI-агентов
 
 Проект: ai-gen-reverser — оркестр AI-агентов для реверс-инжиниринга ROM Sega Genesis (.gen).
 Стек: Node.js + TypeScript (ESM, NodeNext), vitest, Docker, radare2. Прогресс — по ROADMAP.md.
@@ -47,12 +47,13 @@
   - `parseAddress` — hex-строка `0x...` или число → integer
   - `cramWordToRgb`, `rgbToHex`, `parseCramBuffer` — CRAM BGR 3-bit → RGB; `parseCramBuffer` разбивает на палитровые линии по 16 цветов
   - `decodeDuneLzss`, `decodeDuneTileList`, `decodeDunePlaneStream` — декодеры Dune LZSS / списков чанков (Dune-specific)
+  - `decodeKosinski`, `decodeNemesis`, `decodeEnigma` — детерминированные декодеры Kosinski (LZSS, дескрипторы LSB-first), Nemesis (4bpp тайлы, префиксное дерево, inline-RLE, XOR-режим) и Enigma (словарное сжатие 16-битных big-endian слов); опции `{ maxOutputBytes? }`, проверка границ/повреждённых потоков
   - `decodeTileIndices`, `renderViewport`, `palettesFromJson`, `bytesToWords` — декодирование 4bpp тайлов 8×8 и рендер viewport в PNG (flips, palette line, прозрачность color 0)
 - `src/tools` — инструменты: `rom-parser`, `disassembler`, `asset-extractor`, `palette-extractor-tool` (`PaletteExtractorTool`), `tile-decoder-tool` (`TileDecoderTool`), `sound-driver-detector-tool` (`SoundDriverDetectorTool`), `midi-converter-tool` (`MidiConverterTool`), `logic-converter-tool` (`LogicConverterTool`), `emulator-state-tool` (`EmulatorStateTool`, `emulate_m68k`), `knowledge-search-tool` (`KnowledgeSearchTool`), `workspace`, `git`, `command`, `policy`, `path-guard`
 - `src/agents` — `rom-inspector-agent` (`RomInspectorAgent`), `asset-hunter-agent` (`AssetHunterAgent`, включая `huntSounds`), `sound-hunter-agent` (`SoundHunterAgent`), `logic-analyzer-agent` (`LogicAnalyzerAgent`), `team-lead-agent` (`TeamLeadAgent`), `full-reverse-agent` (`FullReverseAgent`)
 - `src/index.ts` — CLI-роутер и `printUsage`
 - `src/web` — локальный веб-просмотрщик извлечённых ассетов: `server.ts` (HTTP-сервер на `node:http`, безопасная раздача только из `workspace/extracted/`, маршруты `/`, `/game/<game>/`, `/view/<game>/<path>`, `/raw/<game>/<path>`, защита от traversal/symlink-escape, CSP/экранирование) и `pages.ts` (HTML-страницы списка игр, каталога игры с `manifest.json`/`report.md`, превью PNG/палитр/JSON/Markdown/логики/MIDI и бинарных файлов)
-- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5); `workspace` — `roms/extracted/games-configs`
+- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5, `compression-algorithms.md` для Этапа 6.5); `workspace` — `roms/extracted/games-configs`
 
 ## Этап 6: Structured outputs и RAG по knowledge/ (реализовано)
 
@@ -81,11 +82,17 @@
 - `LogicAnalyzerAgent` в LLM-discovery получает обёртку `emulate_m68k` (с запретом `outputPath`, как у `translate_m68k_function`) и подсказку в системном промпте использовать эмулятор для проверки гипотез; `knowledge/emulator.md` попадает в RAG-контекст.
 - Тесты: `tests/m68k-emulator.test.ts` (ядро: инструкции/флаги/ветви/стек/I/O/лимиты), `tests/emulator-state-tool.test.ts` (инструмент), CLI smoke в `tests/cli-inspect.test.ts`.
 
+## Сжатие графики (Этап 6.5): Kosinski, Nemesis, Enigma (реализовано)
+
+- `src/core/gfx.ts` — `decodeKosinski(rom, srcOffset, { maxOutputBytes? })`, `decodeNemesis(...)`, `decodeEnigma(...)`: детерминированные декодеры с проверкой границ ROM, лимитом выхода по умолчанию 4 МБ и ошибками на обрыв/невалидные ссылки/конфликты кодов. Kosinski — 16-битные дескрипторы LSB-first, полное/короткое совпадение, граница `0xA000`, терминатор `ext == 0`; Nemesis — 16-битный BE заголовок (число тайлов + XOR-флаг), таблица префиксных кодов до `0xFF`, зарезервированный inline-RLE `0b111111`, выход `tileCount * 32` байт; Enigma — 6-байтный BE заголовок (`packetLength`, `bitfieldMask`, `incrementingValue`, `commonValue`), MSB-first поток с режимами 0/1/2/3, сериями increment/common и flags по маске.
+- Интеграция: `GraphicDataFormat` (`src/types/index.ts`), zod-схема и structured output `TITLE_SCREEN_STRUCTURED_OUTPUT`, `TileDecoderTool` (`decode_tiles`) — форматы `kosinski`/`nemesis`/`enigma` для `tiles` и `planes` (в `nemesis` число тайлов задаёт поток, `count` опционален для проверки/обрезки); промпт `AssetHunterAgent` и RAG-запрос обновлены.
+- Документация: `knowledge/compression-algorithms.md` (форматы, конфиг `graphics.titleScreen`, ограничения: нет Kosinski Moduled/Kosinski+, little-endian Enigma, компрессоров и автоопределения). Тесты: `tests/gfx-compression.test.ts`, интеграция в `tests/tile-decoder.test.ts`.
+
 ## Графика (Этап 3): на что опираться
 
 - **Источник правды по адресам — конфиг игры** `workspace/games-configs/<id>.json`, а не хардкод в коде. `RomInspectorAgent` сопоставляет ROM с конфигом по `romFile` (относительно `workspace/roms`, полный workspace-путь или basename) и кладёт `gameConfig` в `sharedContext`.
 - Схема `GameConfig` / `TitleScreenConfig` — в `src/types/index.ts`:
-  - `graphics.titleScreen.tiles`: `{ address, format?: "none"|"dune-lzss"|"dune-lzss-list", count? }`; для `format: "none"` `count` обязателен (32 байта на тайл)
+  - `graphics.titleScreen.tiles`: `{ address, format?: "none"|"dune-lzss"|"dune-lzss-list"|"kosinski"|"nemesis"|"enigma", count? }`; для `format: "none"` `count` обязателен (32 байта на тайл)
   - `planes[]`: `{ address, format?, width, height?, offsetX?, offsetY?, transparentColor0? }`; порядок — фон (plane B), затем передний план (plane A)
   - `paletteSegments[]`: `{ address, paletteCount? | colorCount? }`; сегменты склеиваются в один `palette.json` (`paletteCount` — число 16-цветных линий)
   - `viewport?: { widthTiles?, heightTiles? }` (по умолчанию 40×28 тайлов = 320×224)
@@ -98,8 +105,8 @@
 ### Границы текущего этапа
 
 - Пока извлекается только заглавный экран (одна сцена `graphics.titleScreen`), не все медиа-ассеты игры.
-- Dune LZSS и chunk-list (`dune-lzss`, `dune-lzss-list`) — специфичны для Dune; Kosinski/Nemesis/Enigma и спрайты/анимации/уровни — planned (Этап 6).
-- Для другой игры с несжатыми данными достаточно описать `graphics.titleScreen` с `format: "none"` и нужными адресами; для сжатых форматов кроме Dune нужен новый декодер.
+- Dune LZSS и chunk-list (`dune-lzss`, `dune-lzss-list`) — специфичны для Dune; Kosinski (`kosinski`), Nemesis (`nemesis`) и Enigma (`enigma`) реализованы в Этапе 6.5 (подробности — `knowledge/compression-algorithms.md`, раздел «Сжатие графики»). Спрайты/анимации/уровни и прочие форматы сжатия (Kosinski Moduled/Plus, little-endian Enigma) — не реализованы.
+- Для другой игры с несжатыми данными достаточно описать `graphics.titleScreen` с `format: "none"` и нужными адресами; для сжатых форматов нужен один из поддерживаемых декодеров (Dune, Kosinski, Nemesis, Enigma) или новый декодер.
 - Результаты пишутся только в `workspace/extracted/`; ROM и извлечённые ассеты не коммитить.
 
 ## Звук (Этап 4.1): на что опираться

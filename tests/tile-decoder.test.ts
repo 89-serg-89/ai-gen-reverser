@@ -173,6 +173,57 @@ describe("TileDecoderTool", () => {
     expect(px(8, 0)).toEqual([0, 255, 0]);
   });
 
+  it("поддерживает formats kosinski, nemesis и enigma для тайлов и plane-слоёв", async () => {
+    const rom = fs.readFileSync(ws.romPath);
+    // Nemesis: 1 тайл, серия 8 нибблов 1 (8 раз) -> 32 байта 0x11 (цвет 1).
+    Buffer.from([0x00, 0x01, 0x81, 0x71, 0x00, 0xff, 0x00]).copy(rom, 0x1000);
+    // Enigma (tiles): packetLength=11, mask=0, common=0x2222; common count=15 -> 16 слов -> 32 байта 0x22.
+    Buffer.from([0x0b, 0x00, 0x00, 0x00, 0x22, 0x22, 0x7f, 0xf8]).copy(rom, 0x1100);
+    // Kosinski (plane): literal 0 + inline copy dist=1 len=3 -> 4 нулевых байта (2 слова tile 0).
+    Buffer.from([0x51, 0x00, 0x00, 0xff, 0x00, 0xf0, 0x00]).copy(rom, 0x1200);
+    // Enigma (plane): один common-слово 0x0000 + терминaтор.
+    Buffer.from([0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x43, 0xf8]).copy(rom, 0x1300);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const palette = [["#000000", "#FF0000", "#00FF00"]];
+    const nemesisKosinski = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/nemesis_kosinski.png",
+      palettes: palette,
+      viewport: { widthTiles: 1, heightTiles: 1 },
+      tiles: { address: "0x1000", format: "nemesis" },
+      planes: [{ address: "0x1200", format: "kosinski", width: 2, height: 1 }],
+    });
+    expect(nemesisKosinski.success).toBe(true);
+    expect((nemesisKosinski.data as any).tileCount).toBe(1);
+    let png = PNG.sync.read(fs.readFileSync(path.join(ws.root, "extracted", "test", "nemesis_kosinski.png")));
+    expect([png.data[0], png.data[1], png.data[2]]).toEqual([255, 0, 0]);
+
+    const enigma = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/enigma.png",
+      palettes: palette,
+      viewport: { widthTiles: 1, heightTiles: 1 },
+      tiles: { address: "0x1100", format: "enigma" },
+      planes: [{ address: "0x1300", format: "enigma", width: 1, height: 1 }],
+    });
+    expect(enigma.success).toBe(true);
+    expect((enigma.data as any).tileCount).toBe(1);
+    png = PNG.sync.read(fs.readFileSync(path.join(ws.root, "extracted", "test", "enigma.png")));
+    expect([png.data[0], png.data[1], png.data[2]]).toEqual([0, 255, 0]);
+
+    const unknownFormat = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/unknown.png",
+      palettes: palette,
+      viewport: { widthTiles: 1, heightTiles: 1 },
+      tiles: { address: "0x1000", format: "lz4" },
+      planes: [{ address: "0x1300", format: "enigma", width: 1, height: 1 }],
+    });
+    expect(unknownFormat.success).toBe(false);
+    expect(unknownFormat.error).toMatch(/Unknown data format.*kosinski.*nemesis.*enigma/i);
+  });
+
   it("валидирует аргументы, пути, палитры и неполные данные", async () => {
     expect((await tool.execute({ romPath: ws.romPath, outputPath: "../x.png", tiles: {}, planes: [] })).success).toBe(
       false,
