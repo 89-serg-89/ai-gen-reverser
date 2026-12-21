@@ -1,5 +1,8 @@
 #!/usr/bin/env node
+import * as fs from "fs";
 import * as path from "path";
+import { execFile } from "child_process";
+import { fileURLToPath, pathToFileURL } from "url";
 import { config } from "dotenv";
 import { messageBus } from "./core/message-bus.js";
 import { sharedContext } from "./core/shared-context.js";
@@ -13,7 +16,7 @@ import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
 import { LogicConverterTool } from "./tools/logic-converter-tool.js";
 import { EmulatorStateTool } from "./tools/emulator-state-tool.js";
 import { TeamLeadAgent } from "./agents/team-lead-agent.js";
-import { FullReverseAgent } from "./agents/full-reverse-agent.js";
+import { FullReverseAgent, type FullReverseResult } from "./agents/full-reverse-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { formatKnowledgeMatches, searchKnowledge } from "./core/knowledge.js";
 import { getWorkspaceRoot } from "./tools/path-guard.js";
@@ -22,7 +25,7 @@ import { parseAddress } from "./core/gfx.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
-import { exportRemakePack } from "./core/remake-export.js";
+import { exportRemakePack, type RemakeExportResult } from "./core/remake-export.js";
 
 config();
 
@@ -38,12 +41,14 @@ const KNOWN_COMMANDS = new Set([
   "extract-music",
   "analyze-logic",
   "full-reverse",
+  "extract-all",
   "extract-palette",
   "analyze-function",
   "search-knowledge",
   "emulate",
   "web",
   "remake",
+  "play",
 ]);
 
 function printUsage(): void {
@@ -69,6 +74,8 @@ Usage:
     (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM)
   node dist/index.js full-reverse <rom-path>
     (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
+  node dist/index.js extract-all <rom-path>
+    (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + экспорт Remake Pack)
   node dist/index.js search-knowledge <query...>
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
@@ -77,6 +84,8 @@ Usage:
     (веб-интерфейс просмотра workspace/extracted: игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
   node dist/index.js remake [game]
     (Этап 7.1: экспорт Remake Pack из уже извлечённых ассетов → extracted/<game>/remake/pack.json; ROM и LLM не требуются)
+  node dist/index.js play [game] [--no-open]
+    (сборка статического браузерного рантайма dist/web и запуск в браузере; pack экспортируется автоматически)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -102,6 +111,139 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
 function formatWorkspacePath(absOrRelative: string): string {
   const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
   return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
+}
+
+function printSpriteExtraction(data: {
+  sprites: Array<{
+    name: string;
+    pngPath: string;
+    metadataPath: string;
+    width: number;
+    height: number;
+    frameCount: number;
+    animations: string[];
+  }>;
+}): void {
+  for (const sprite of data.sprites) {
+    console.log(`Sprite atlas saved: workspace/${formatWorkspacePath(sprite.pngPath)}`);
+    console.log(`Sprite metadata: workspace/${formatWorkspacePath(sprite.metadataPath)}`);
+    console.log(
+      `Sprite '${sprite.name}': ${sprite.width}x${sprite.height}, ${sprite.frameCount} frame(s), animations: ${sprite.animations.join(", ")}`,
+    );
+  }
+}
+
+function printRemakeExport(result: RemakeExportResult): void {
+  const pack = result.pack;
+  console.log(`Remake pack: workspace/${formatWorkspacePath(result.absolutePackPath)}`);
+  console.log(`Game: ${result.game}`);
+  console.log(
+    `Scenes: ${pack.scenes.length}${
+      pack.scenes.length > 0 ? ` (${pack.scenes.map((scene) => `${scene.id}:${scene.kind}`).join(", ")})` : ""
+    }`,
+  );
+  console.log(
+    `Palettes: ${pack.palettes.length}, sprites: ${pack.sprites.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`,
+  );
+  console.log(`Assets: ${pack.assets.length}`);
+  for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+}
+
+function printFullReverseOutput(result: FullReverseResult): void {
+  const manifest = result.manifest;
+
+  if (manifest.graphics.status === "ok") {
+    if (manifest.graphics.titleScreenPath) {
+      console.log(`Title screen: workspace/${formatWorkspacePath(manifest.graphics.titleScreenPath)}`);
+    }
+    if (manifest.graphics.palettePath) {
+      console.log(`Palette: workspace/${formatWorkspacePath(manifest.graphics.palettePath)}`);
+    }
+  } else if (manifest.graphics.error) {
+    console.error(`Graphics failed: ${manifest.graphics.error}`);
+  }
+
+  if (manifest.sound.driver) {
+    const conflictNote = manifest.sound.driver.hintConflict
+      ? `, config hint '${manifest.sound.driver.hint}' conflicts with ROM`
+      : "";
+    console.log(
+      `Sound driver: ${manifest.sound.driver.driver} (${manifest.sound.driver.confidence} confidence${conflictNote})`,
+    );
+    if (manifest.sound.driver.savedPath) {
+      console.log(`Driver report: workspace/${formatWorkspacePath(manifest.sound.driver.savedPath)}`);
+    }
+  } else if (manifest.sound.driverError) {
+    console.error(`Sound driver failed: ${manifest.sound.driverError}`);
+  }
+
+  if (manifest.sound.tracks && manifest.sound.tracks.length > 0) {
+    for (const track of manifest.sound.tracks) {
+      console.log(`MIDI saved: workspace/${formatWorkspacePath(track.midiPath)}`);
+      console.log(
+        `Track '${track.key}': ${track.trackCount} tracks, ${track.noteCount} notes, ${track.durationSeconds}s (${track.tempoEventCount} tempo events, source: ${manifest.sound.musicSource})`,
+      );
+    }
+  } else if (manifest.sound.musicError) {
+    console.error(`Music extraction failed: ${manifest.sound.musicError}`);
+  }
+
+  if (manifest.logic.functions) {
+    for (const fn of manifest.logic.functions) {
+      console.log(`Logic saved: workspace/${formatWorkspacePath(fn.filePath)}`);
+      const signatures = fn.signatures.length > 0 ? `, signatures: ${fn.signatures.join(", ")}` : "";
+      console.log(
+        `Function ${fn.name}: ${fn.instructionCount} instructions (${fn.address}..${fn.endAddress}${signatures})`,
+      );
+      if (fn.description) console.log(`Description: ${fn.description}`);
+      if (fn.warnings.length > 0) console.log(`Warnings (${fn.warnings.length}): ${fn.warnings.join("; ")}`);
+    }
+    console.log(`Logic analysis (${manifest.logic.source}): ${manifest.logic.functions.length} function(s)`);
+    if (manifest.logic.callGraph) {
+      console.log(`Call graph: ${callGraphSummary(manifest.logic.callGraph)}`);
+    }
+  } else if (manifest.logic.error) {
+    console.error(`Logic analysis failed: ${manifest.logic.error}`);
+  }
+
+  console.log(`Report: workspace/${formatWorkspacePath(result.reportPath)}`);
+  console.log(`Manifest: workspace/${formatWorkspacePath(result.manifestPath)}`);
+}
+
+function openInBrowser(targetPath: string): Promise<void> {
+  let command: string;
+  let args: string[];
+  if (process.platform === "win32") {
+    command = "cmd";
+    args = ["/c", "start", "", targetPath];
+  } else if (process.platform === "darwin") {
+    command = "open";
+    args = [targetPath];
+  } else {
+    command = "xdg-open";
+    args = [targetPath];
+  }
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { windowsHide: true, timeout: 10000 }, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
+
+function runBuildWebScript(repoRoot: string, game: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const buildScript = path.join(repoRoot, "scripts", "build-web.mjs");
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [buildScript, game],
+      { cwd: repoRoot, env: process.env, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+        resolve({ code, stdout, stderr });
+      },
+    );
+  });
 }
 
 async function main(): Promise<void> {
@@ -166,23 +308,56 @@ async function main(): Promise<void> {
     const gameArg = process.argv[3]?.trim();
     try {
       const result = await exportRemakePack(gameArg ? { game: gameArg } : {});
-      const pack = result.pack;
-      console.log(`Remake pack: workspace/${formatWorkspacePath(result.absolutePackPath)}`);
-      console.log(`Game: ${result.game}`);
-      console.log(
-        `Scenes: ${pack.scenes.length}${
-          pack.scenes.length > 0 ? ` (${pack.scenes.map((scene) => `${scene.id}:${scene.kind}`).join(", ")})` : ""
-        }`,
-      );
-      console.log(
-        `Palettes: ${pack.palettes.length}, sprites: ${pack.sprites.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`,
-      );
-      console.log(`Assets: ${pack.assets.length}`);
-      for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      printRemakeExport(result);
       console.log("Remake export completed");
     } catch (error) {
       console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "play") {
+    const playArgs = process.argv.slice(3);
+    const noOpen = playArgs.includes("--no-open");
+    const gameArg = playArgs.find((arg) => arg !== "--no-open")?.trim();
+    let game: string;
+    try {
+      const exported = await exportRemakePack(gameArg ? { game: gameArg } : {});
+      game = exported.game;
+      console.log(`Remake pack: workspace/${formatWorkspacePath(exported.absolutePackPath)}`);
+    } catch (error) {
+      console.error(`Play failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const build = await runBuildWebScript(repoRoot, game);
+    if (build.stdout) process.stdout.write(build.stdout);
+    if (build.stderr) process.stderr.write(build.stderr);
+    if (build.code !== 0) {
+      console.error("Browser build failed");
+      process.exit(1);
+    }
+
+    const indexPath = path.join(repoRoot, "dist", "web", "index.html");
+    if (!fs.existsSync(indexPath)) {
+      console.error(`Browser build failed: ${indexPath} was not created`);
+      process.exit(1);
+    }
+    console.log(`Remake runtime: ${path.relative(repoRoot, indexPath).split(path.sep).join("/")}`);
+    const fileUrl = pathToFileURL(indexPath).href;
+    if (noOpen || process.env.REMAKE_NO_OPEN === "1") {
+      console.log(`Open in browser: ${fileUrl}`);
+    } else {
+      try {
+        await openInBrowser(indexPath);
+        console.log("Opened in browser.");
+      } catch (error) {
+        console.log(
+          `Could not open browser automatically (${error instanceof Error ? error.message : String(error)}). Open manually: ${fileUrl}`,
+        );
+      }
     }
     return;
   }
@@ -272,24 +447,7 @@ async function main(): Promise<void> {
         console.error(`Sprite extraction failed: ${result.error}`);
         process.exit(1);
       }
-      const data = result.data as {
-        sprites: Array<{
-          name: string;
-          pngPath: string;
-          metadataPath: string;
-          width: number;
-          height: number;
-          frameCount: number;
-          animations: string[];
-        }>;
-      };
-      for (const sprite of data.sprites) {
-        console.log(`Sprite atlas saved: workspace/${formatWorkspacePath(sprite.pngPath)}`);
-        console.log(`Sprite metadata: workspace/${formatWorkspacePath(sprite.metadataPath)}`);
-        console.log(
-          `Sprite '${sprite.name}': ${sprite.width}x${sprite.height}, ${sprite.frameCount} frame(s), animations: ${sprite.animations.join(", ")}`,
-        );
-      }
+      printSpriteExtraction(result.data as Parameters<typeof printSpriteExtraction>[0]);
       break;
     }
     case "extract-sounds": {
@@ -591,68 +749,7 @@ async function main(): Promise<void> {
         const agent = new FullReverseAgent({ llm, llmUnavailableReason: reason });
         const result = await agent.reverse(romPath);
         const manifest = result.manifest;
-
-        if (manifest.graphics.status === "ok") {
-          if (manifest.graphics.titleScreenPath) {
-            console.log(`Title screen: workspace/${formatWorkspacePath(manifest.graphics.titleScreenPath)}`);
-          }
-          if (manifest.graphics.palettePath) {
-            console.log(`Palette: workspace/${formatWorkspacePath(manifest.graphics.palettePath)}`);
-          }
-        } else if (manifest.graphics.error) {
-          console.error(`Graphics failed: ${manifest.graphics.error}`);
-        }
-
-        if (manifest.sound.driver) {
-          const conflictNote = manifest.sound.driver.hintConflict
-            ? `, config hint '${manifest.sound.driver.hint}' conflicts with ROM`
-            : "";
-          console.log(
-            `Sound driver: ${manifest.sound.driver.driver} (${manifest.sound.driver.confidence} confidence${conflictNote})`,
-          );
-          if (manifest.sound.driver.savedPath) {
-            console.log(
-              `Driver report: workspace/${formatWorkspacePath(manifest.sound.driver.savedPath)}`,
-            );
-          }
-        } else if (manifest.sound.driverError) {
-          console.error(`Sound driver failed: ${manifest.sound.driverError}`);
-        }
-
-        if (manifest.sound.tracks && manifest.sound.tracks.length > 0) {
-          for (const track of manifest.sound.tracks) {
-            console.log(`MIDI saved: workspace/${formatWorkspacePath(track.midiPath)}`);
-            console.log(
-              `Track '${track.key}': ${track.trackCount} tracks, ${track.noteCount} notes, ${track.durationSeconds}s (${track.tempoEventCount} tempo events, source: ${manifest.sound.musicSource})`,
-            );
-          }
-        } else if (manifest.sound.musicError) {
-          console.error(`Music extraction failed: ${manifest.sound.musicError}`);
-        }
-
-        if (manifest.logic.functions) {
-          for (const fn of manifest.logic.functions) {
-            console.log(`Logic saved: workspace/${formatWorkspacePath(fn.filePath)}`);
-            const signatures =
-              fn.signatures.length > 0 ? `, signatures: ${fn.signatures.join(", ")}` : "";
-            console.log(
-              `Function ${fn.name}: ${fn.instructionCount} instructions (${fn.address}..${fn.endAddress}${signatures})`,
-            );
-            if (fn.description) console.log(`Description: ${fn.description}`);
-            if (fn.warnings.length > 0) {
-              console.log(`Warnings (${fn.warnings.length}): ${fn.warnings.join("; ")}`);
-            }
-          }
-          console.log(`Logic analysis (${manifest.logic.source}): ${manifest.logic.functions.length} function(s)`);
-          if (manifest.logic.callGraph) {
-            console.log(`Call graph: ${callGraphSummary(manifest.logic.callGraph)}`);
-          }
-        } else if (manifest.logic.error) {
-          console.error(`Logic analysis failed: ${manifest.logic.error}`);
-        }
-
-        console.log(`Report: workspace/${formatWorkspacePath(result.reportPath)}`);
-        console.log(`Manifest: workspace/${formatWorkspacePath(result.manifestPath)}`);
+        printFullReverseOutput(result);
         if (!manifest.ok) {
           console.error("Full reverse completed with errors; see report/manifest for details.");
           process.exit(1);
@@ -666,6 +763,54 @@ async function main(): Promise<void> {
         console.error(`Full reverse failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
+      break;
+    }
+    case "extract-all": {
+      messageBus.log("Main", "info", "Running extract-all pipeline...");
+      const { llm, reason } = optionalLLM();
+      let failed = false;
+      try {
+        const agent = new FullReverseAgent({ llm, llmUnavailableReason: reason });
+        const result = await agent.reverse(romPath);
+        const manifest = result.manifest;
+        printFullReverseOutput(result);
+        if (!manifest.ok) failed = true;
+
+        const game = manifest.game;
+        const context = sharedContext.getContext();
+        const spriteConfigs = context.gameConfig?.graphics?.sprites;
+        if (spriteConfigs && Object.keys(spriteConfigs).length > 0) {
+          const spriteResult = await new SpriteExtractorTool().execute({
+            romPath,
+            sprites: spriteConfigs,
+            game,
+          });
+          if (!spriteResult.success) {
+            failed = true;
+            console.error(`Sprites failed: ${spriteResult.error}`);
+          } else {
+            printSpriteExtraction(spriteResult.data as Parameters<typeof printSpriteExtraction>[0]);
+          }
+        } else {
+          console.log("Sprites: graphics.sprites is not defined; skipped");
+        }
+
+        try {
+          const remakeResult = await exportRemakePack({ game });
+          printRemakeExport(remakeResult);
+        } catch (error) {
+          failed = true;
+          console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } catch (error) {
+        console.error(`Extract all failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      if (failed) {
+        console.error("Extract all completed with errors; see report/manifest for details.");
+        process.exit(1);
+      }
+      console.log("Extract all completed");
       break;
     }
   }

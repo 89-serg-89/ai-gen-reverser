@@ -1,0 +1,209 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { execFileSync, spawnSync } from "child_process";
+import { makeTmpWorkspace, hasRadare2, ENTRY_POINT } from "./helpers/fixture-rom.js";
+
+const repoRoot = process.cwd();
+const distEntry = path.join(repoRoot, "dist", "index.js");
+const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
+
+let ws: ReturnType<typeof makeTmpWorkspace>;
+let prev: string | undefined;
+
+function syntheticTrack(): Buffer {
+  return Buffer.from([
+    0x68, 0x50, 0x61, 0x05, 0x86, 0xc6, 0x3c, 0x83, 0xc3, 0x3e, 0x40, 0x60,
+  ]);
+}
+
+beforeAll(() => {
+  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
+});
+
+beforeEach(() => {
+  ws = makeTmpWorkspace();
+  prev = process.env.WORKSPACE_PATH;
+  process.env.WORKSPACE_PATH = ws.root;
+
+  const rom = fs.readFileSync(ws.romPath);
+  // Заглавный экран: 2 тайла, plane 2x2, палитра.
+  const tiles = Buffer.alloc(64);
+  for (let y = 0; y < 8; y++) {
+    tiles[y * 4] = 0x11;
+    tiles[y * 4 + 1] = 0x11;
+  }
+  tiles.fill(0x22, 32, 64);
+  tiles.copy(rom, 0x4000);
+  rom.writeUInt16BE(0x0000, 0x5000);
+  rom.writeUInt16BE(0x0001, 0x5002);
+  rom.writeUInt16BE(0x0000, 0x5004);
+  rom.writeUInt16BE(0x0001, 0x5006);
+  rom.writeUInt16BE(0x0000, 0x6000);
+  rom.writeUInt16BE(0x000e, 0x6002);
+  // Синтетический GEMS Z80-драйвер и 68k-копировщик.
+  Buffer.from([0xf3, 0xed, 0x56, 0x31, 0x20, 0x1b, 0xc3, 0xc3, 0x08]).copy(rom, 0x7000);
+  Buffer.from([0x21, 0x00, 0x40, 0x32, 0x00, 0x40, 0x21, 0x11, 0x7f]).copy(rom, 0x7020);
+  Buffer.from([0x41, 0xf9, 0x00, 0x00, 0x70, 0x00, 0x43, 0xf9, 0x00, 0x00, 0x71, 0x00]).copy(rom, 0x1200);
+  Buffer.from([0x43, 0xf9, 0x00, 0xa0, 0x00, 0x00]).copy(rom, 0x120c);
+  // Банк песни в 0x8000.
+  rom.writeUInt16LE(2, 0x8000);
+  rom.writeUInt8(1, 0x8002);
+  rom.writeUInt16LE(5, 0x8003);
+  syntheticTrack().copy(rom, 0x8005);
+  // Спрайт: 1 тайл в 0x9000, палитра в 0x9100, SAT в 0x9200.
+  const spriteTiles = Buffer.alloc(32);
+  spriteTiles.fill(0x11);
+  spriteTiles.copy(rom, 0x9000);
+  rom.writeUInt16BE(0x0000, 0x9100);
+  rom.writeUInt16BE(0x000e, 0x9102);
+  rom.writeUInt16BE(128, 0x9200);
+  rom.writeUInt16BE(0x0000, 0x9202);
+  rom.writeUInt16BE(0x0000, 0x9204);
+  rom.writeUInt16BE(128, 0x9206);
+  fs.writeFileSync(ws.romPath, rom);
+
+  const configDir = path.join(ws.root, "games-configs");
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(configDir, "test-all.json"),
+    JSON.stringify({
+      id: "test-all",
+      name: "Test All",
+      romFile: "test.gen",
+      soundDriver: "GEMS",
+      knownCompression: [],
+      sounds: {
+        z80Driver: { address: "0x7000", size: 256 },
+        music: {
+          mainTheme: { title: "Test Theme", bankAddress: "0x8000", songId: 0, durationTicks: 100 },
+        },
+      },
+      graphics: {
+        titleScreen: {
+          tiles: { address: "0x4000", format: "none", count: 2 },
+          planes: [{ address: "0x5000", format: "none", width: 2, height: 2 }],
+          paletteSegments: [{ address: "0x6000", paletteCount: 1 }],
+          viewport: { widthTiles: 2, heightTiles: 2 },
+        },
+        sprites: {
+          unit: {
+            tiles: { address: "0x9000", format: "none", count: 1 },
+            paletteSegments: [{ address: "0x9100", paletteCount: 1 }],
+            source: {
+              type: "definitions",
+              entries: [{ tile: 0, widthTiles: 1, heightTiles: 1, paletteLine: 0 }],
+            },
+            animations: { idle: { frames: [{ index: 0, durationMs: 100 }] } },
+          },
+        },
+      },
+      logic: {
+        functions: {
+          mainEntry: {
+            address: `0x${ENTRY_POINT.toString(16)}`,
+            instructionCount: 3,
+            description: "Точка входа тестовой фикстуры.",
+          },
+        },
+      },
+      remake: {
+        sceneSprites: [
+          { sprite: "unit", animation: "idle", x: 10, y: 20, layer: "front", zIndex: 1, playing: true },
+        ],
+      },
+    }),
+  );
+});
+
+afterEach(() => {
+  ws.cleanup();
+  prev === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prev);
+});
+
+describe("CLI smoke: extract-all / play", () => {
+  it("extract-all требует ROM, а play сообщает об отсутствии извлечённой игры", () => {
+    const noRom = spawnSync(process.execPath, [distEntry, "extract-all"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(noRom.status).toBe(1);
+    expect(noRom.stderr).toMatch(/ROM path is required/);
+
+    const playMissing = spawnSync(process.execPath, [distEntry, "play", "nope"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(playMissing.status).toBe(1);
+    expect(playMissing.stderr).toMatch(/Play failed/);
+  });
+
+  it("extract-all продолжает спрайты и экспорт пака даже при ошибке секции логики (без r2)", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-all", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Extract all completed with errors");
+    expect(run.stdout).toContain("Title screen: workspace/extracted/test-all/graphics/title_screen.png");
+    expect(run.stdout).toContain("Sprite atlas saved: workspace/extracted/test-all/graphics/sprites/unit.png");
+    expect(run.stdout).toContain("Remake pack: workspace/extracted/test-all/remake/pack.json");
+
+    const base = path.join(ws.root, "extracted", "test-all");
+    expect(fs.existsSync(path.join(base, "graphics", "sprites", "unit.png"))).toBe(true);
+    expect(fs.existsSync(path.join(base, "remake", "pack.json"))).toBe(true);
+    const pack = JSON.parse(fs.readFileSync(path.join(base, "remake", "pack.json"), "utf-8"));
+    expect(pack.sprites).toHaveLength(1);
+    expect(pack.scenes[0].sprites).toHaveLength(1);
+  });
+});
+
+describe.skipIf(!hasRadare2())("CLI smoke: extract-all + r2 (фикстура)", () => {
+  it("одной командой извлекает графику, спрайты, звук, логику и экспортирует Remake Pack", () => {
+    const run = spawnSync(process.execPath, [distEntry, "extract-all", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toBe("");
+    expect(run.stdout).toContain("Title screen: workspace/extracted/test-all/graphics/title_screen.png");
+    expect(run.stdout).toContain("Sound driver: GEMS (high confidence)");
+    expect(run.stdout).toContain("MIDI saved: workspace/extracted/test-all/sounds/main_theme.mid");
+    expect(run.stdout).toContain("Logic saved: workspace/extracted/test-all/logic/main_entry.ts");
+    expect(run.stdout).toContain("Sprite atlas saved: workspace/extracted/test-all/graphics/sprites/unit.png");
+    expect(run.stdout).toContain("Sprite metadata: workspace/extracted/test-all/graphics/sprites/unit.json");
+    expect(run.stdout).toContain("Remake pack: workspace/extracted/test-all/remake/pack.json");
+    expect(run.stdout).toContain("Extract all completed");
+
+    const base = path.join(ws.root, "extracted", "test-all");
+    for (const rel of [
+      "header.md",
+      "report.md",
+      "manifest.json",
+      "graphics/title_screen.png",
+      "graphics/palette.json",
+      "graphics/sprites/unit.png",
+      "graphics/sprites/unit.json",
+      "sounds/driver.json",
+      "sounds/main_theme.mid",
+      "logic/main_entry.ts",
+      "remake/pack.json",
+      "remake/assets/sprites/unit.png",
+      "remake/assets/sprites/unit.json",
+    ]) {
+      expect(fs.existsSync(path.join(base, rel)), rel).toBe(true);
+    }
+
+    const pack = JSON.parse(fs.readFileSync(path.join(base, "remake", "pack.json"), "utf-8"));
+    expect(pack.schemaVersion).toBe(1);
+    expect(pack.game).toBe("test-all");
+    expect(pack.sprites).toHaveLength(1);
+    expect(pack.sprites[0].id).toBe("unit");
+    expect(pack.scenes[0].sprites).toHaveLength(1);
+    expect(pack.scenes[0].sprites[0].spriteId).toBe("unit");
+  });
+});

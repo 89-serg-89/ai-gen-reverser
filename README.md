@@ -224,6 +224,9 @@ docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - 
 # Полный пайплайн: графика + звук + логика → report.md и manifest.json (Этап 5.3)
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
+# ВСЯ распаковка одной командой: full-reverse + спрайты graphics.sprites + экспорт Remake Pack
+docker-compose run --rm ai-reverser extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
 # Поиск по базе знаний knowledge/ (Этап 6.2; RAG, без LLM и ROM)
 docker-compose run --rm ai-reverser search-knowledge GEMS music bank
 
@@ -241,6 +244,12 @@ docker-compose run --rm ai-reverser remake dune
 
 # Статическая сборка браузерного рантайма на хосте (dist/web/index.html с заглавным экраном Dune)
 npm run build:web
+
+# Вторая команда: собрать браузерный рантайм и открыть его в браузере (по умолчанию — единственная извлечённая игра)
+npm run play
+# или явно игру / без открытия браузера:
+npm run play -- dune
+node dist/index.js play dune --no-open
 ```
 
 ### 4. Результаты
@@ -372,6 +381,21 @@ node dist/index.js web 8080 0.0.0.0
 ```
 
 Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста и бинарных файлов, а для MIDI — страницу со скачиванием и ссылкой raw; `/raw/<game>/<path>` — сырой файл потоком. Клиентского JS нет, весь пользовательский текст экранируется; `manifest.json` валидируется по структуре (битый/частичный не роняет страницу), path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+
+#### Быстрый маршрут: `extract-all` и `play`
+
+```bash
+# 1. Вся распаковка игры одной командой (в Docker или на хосте):
+#    inspect + графика + звук + логика + спрайты graphics.sprites + Remake Pack
+docker-compose run --rm ai-reverser extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+# → workspace/extracted/dune/{header.md,report.md,manifest.json,graphics/...,sounds/...,logic/...,remake/pack.json}
+
+# 2. Сборка браузерного рантайма и открытие в браузере на хосте:
+npm run play
+# или: node dist/index.js play [game] [--no-open]  (Vite-сборка dist/web + открытие index.html)
+```
+
+`extract-all <rom-path>` последовательно запускает `full-reverse`, извлекает все спрайты из `graphics.sprites` (если секция есть в конфиге) и экспортирует Remake Pack; ошибки отдельных секций не прерывают остальные, но команда завершается кодом 1. `play [game] [--no-open]` экспортирует актуальный Remake Pack, собирает `dist/web/index.html` + `runtime.js` через `scripts/build-web.mjs` и открывает страницу в браузере (`--no-open` или `REMAKE_NO_OPEN=1` — только собрать и напечатать путь). Без аргумента `game` выбирается единственная извлечённая игра с `manifest.json`.
 
 #### Реализовано (Этап 7.1): `remake` и браузерный рантайм
 
