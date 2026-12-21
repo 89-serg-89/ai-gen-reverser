@@ -1,0 +1,42 @@
+{
+  "id": "sonic",
+  "name": "Sonic the Hedgehog",
+  "romFile": "sonic/Sonic The Hedgehog (USA, Europe).gen",
+  "soundDriver": "SMPS",
+  "knownCompression": ["kosinski", "nemesis", "enigma"],
+  "knownAddresses": {
+    "titleScreenTiles": "0x01E26E",
+    "titleScreenPlane": "0x01E15A",
+    "titleScreenPalette": "0x002288",
+    "z80DriverKosinski": "0x072E7C"
+  },
+  "graphics": {
+    "titleScreen": {
+      "tiles": {
+        "address": "0x01E26E",
+        "format": "nemesis"
+      },
+      "planes": [
+        {
+          "address": "0x01E15A",
+          "format": "enigma",
+          "width": 34,
+          "height": 22,
+          "offsetX": 3,
+          "offsetY": 3,
+          "tileBase": 512
+        }
+      ],
+      "paletteSegments": [
+        { "address": "0x002288", "paletteCount": 4 }
+      ],
+      "viewport": { "widthTiles": 40, "heightTiles": 28 }
+    }
+  },
+  "sounds": {
+    "z80Driver": {
+      "address": "0x072E7C"
+    }
+  },
+  "notes": "Sonic 1 (REV00, checksum 0x264A). Title screen foreground uses Nemesis tiles at 0x1E26E and Enigma mappings at 0x1E15A (34x22 cells, tile indices based at 0x200). The SMPS 68k Z80 DAC driver is stored Kosinski-compressed at 0x72E7C; the 68k DACDriverLoad routine decompresses it into Z80 RAM at boot. SMPS music data is present in ROM, but the MIDI extractor currently supports only Dune GEMS banks."
+}

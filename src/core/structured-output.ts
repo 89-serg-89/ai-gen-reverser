@@ -121,6 +121,7 @@ export const TITLE_SCREEN_STRUCTURED_OUTPUT: StructuredOutput = {
             height: { type: "integer", minimum: 1, maximum: 512 },
             offsetX: { type: "integer" },
             offsetY: { type: "integer" },
+            tileBase: { type: "integer", minimum: 0, maximum: 2047 },
             transparentColor0: { type: "boolean" },
           },
           required: ["address", "width"],

@@ -32,6 +32,8 @@ export interface RenderPlane {
   height: number;
   offsetX?: number;
   offsetY?: number;
+  /** Базовый индекс тайлов в tilemap: индексы >= tileBase берутся из tiles как index - tileBase. */
+  tileBase?: number;
   /** Цвет с индексом 0 на переднем плане прозрачен (показывается нижний слой). */
   transparentColor0?: boolean;
 }
@@ -268,11 +270,25 @@ export function decodeDuneTileList(rom: Buffer, listOffset: number): TileSourceR
  *    и байт отрицательного расстояния (distance = 256 - byte).
  * Скользящее окно 0x2000 байт, копии допускают перекрытие.
  */
+export interface KosinskiDecodeResult {
+  data: Buffer;
+  /** Сколько байт ROM занял поток (до терминатора включительно). */
+  consumedBytes: number;
+}
+
 export function decodeKosinski(
   rom: Buffer,
   srcOffset: number,
   options: { maxOutputBytes?: number } = {},
 ): Buffer {
+  return decodeKosinskiWithInfo(rom, srcOffset, options).data;
+}
+
+export function decodeKosinskiWithInfo(
+  rom: Buffer,
+  srcOffset: number,
+  options: { maxOutputBytes?: number } = {},
+): KosinskiDecodeResult {
   if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset >= rom.length) {
     throw new Error(`Kosinski source offset out of bounds: ${srcOffset}`);
   }
@@ -338,7 +354,7 @@ export function decodeKosinski(
         count += 2;
       } else {
         const ext = readByte();
-        if (ext === 0) return Buffer.from(out);
+        if (ext === 0) return { data: Buffer.from(out), consumedBytes: s - srcOffset };
         if (ext === 1) continue;
         count = ext + 1;
       }
@@ -717,7 +733,10 @@ export function renderViewport(options: RenderOptions): Buffer {
         if (px >= 0 && px < plane.width && py >= 0 && py < plane.height) {
           word = plane.words[py * plane.width + px] ?? 0;
         }
-        const tileIndex = word & 0x7ff;
+        let tileIndex = word & 0x7ff;
+        if (plane.tileBase !== undefined && tileIndex >= plane.tileBase) {
+          tileIndex -= plane.tileBase;
+        }
         const paletteLine = (word >> 13) & 0x3;
         const hflip = (word & 0x0800) !== 0;
         const vflip = (word & 0x1000) !== 0;

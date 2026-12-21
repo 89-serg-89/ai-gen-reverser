@@ -88,6 +88,7 @@ export const titleScreenConfigSchema = z.object({
         height: z.number().int().min(1).max(512).optional(),
         offsetX: z.number().int().optional(),
         offsetY: z.number().int().optional(),
+        tileBase: z.number().int().min(0).max(0x7ff).optional(),
         transparentColor0: z.boolean().optional(),
       }),
     )

@@ -95,6 +95,8 @@ export interface PlaneConfig {
   height?: number;
   offsetX?: number;
   offsetY?: number;
+  /** Базовый индекс тайлов в tilemap (индексы >= tileBase берутся из tiles как index - tileBase). */
+  tileBase?: number;
   transparentColor0?: boolean;
 }
 

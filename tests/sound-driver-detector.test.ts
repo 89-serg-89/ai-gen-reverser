@@ -144,6 +144,29 @@ describe("core/sound: Z80-детектор", () => {
     expect(detectSoundDriver(buildFixtureRom()).driver).toBe("unknown");
   });
 
+  it("распознаёт сжатый Kosinski SMPS-драйвер без IM 1 (DI...DI; LD SP; без JP)", () => {
+    // Минимальный валидный Kosinski-поток из 8 литералов + терминатор.
+    const driver = Buffer.from([0xf3, 0xf3, 0xf3, 0xf3, 0x31, 0xfc, 0x1f, 0x00]);
+    // descriptor: биты 0..7 = 1 (литералы), бит 8 = 0, бит 9 = 1 (separate match) => 0x02FF.
+    const stream = Buffer.concat([Buffer.from([0xff, 0x02]), driver, Buffer.from([0x00, 0x00, 0x00])]);
+    writeDriver(0x3000, stream, 0x1200);
+    const rom = fs.readFileSync(ws.romPath);
+
+    const entry = analyzeZ80Entry(driver);
+    expect(entry).toMatchObject({ entrySignature: true, di: true, im1: false, stackPointer: 0x1ffc });
+    expect(entry.jumpTarget).toBeUndefined();
+
+    expect(findCopyReferencedDrivers(rom)).toContainEqual({ address: 0x3000, size: stream.length });
+    const detection = detectSoundDriver(rom, { hint: "SMPS" });
+    expect(detection.mode).toBe("auto-discovery");
+    expect(detection.romAddress).toBe(0x3000);
+    expect(detection.size).toBe(stream.length);
+    expect(detection.driver).toBe("SMPS");
+    expect(detection.confidence).toBe("high");
+    expect(detection.stackPointer).toBe(0x1ffc);
+    expect(detection.evidence.some((line) => line.includes("Kosinski-compressed Z80 image"))).toBe(true);
+  });
+
   it("ASCII-тег GEMS/SMPS даёт высокую уверенность", () => {
     writeDriver(0x3000, buildDriverImage({ stackPointer: 0x1d00, tag: "SMPS" }));
     const smps = detectSoundDriver(fs.readFileSync(ws.romPath), { address: 0x3000, size: 0x100 });

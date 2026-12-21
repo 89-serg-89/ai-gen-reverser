@@ -1,4 +1,5 @@
 import { SoundDriverKind } from "../types/index.js";
+import { decodeKosinskiWithInfo } from "./gfx.js";
 
 /**
  * Звуковая подсистема Sega Genesis.
@@ -51,6 +52,9 @@ export interface SoundDriverCandidateReport {
   entryOffset?: number;
   stackPointer?: number;
   hardware: Z80HardwareAccess;
+  /** Если Z80-образ в ROM сжат Kosinski — размер сжатого потока/распакованного образа. */
+  compression?: "kosinski";
+  decompressedSize?: number;
   /** Структурно определённое семейство (без учёта подсказки из конфига). */
   family: SoundDriverKind | "unknown";
   confidence: DriverConfidence;
@@ -96,7 +100,9 @@ export function analyzeZ80Entry(image: Buffer): Z80EntryInfo {
   let di = false;
   let im1 = false;
 
-  if (image.length > offset && image[offset] === 0xf3) {
+  // Некоторые драйверы (например SMPS 68k DAC-драйвер Sonic 1) начинаются с
+  // нескольких DI подряд и не содержат IM 1/JP — допускаем такую вариацию.
+  while (image.length > offset && image[offset] === 0xf3) {
     di = true;
     offset += 1;
   }
@@ -118,12 +124,10 @@ export function analyzeZ80Entry(image: Buffer): Z80EntryInfo {
 
   const entrySignature =
     di &&
-    im1 &&
     stackPointer !== undefined &&
     stackPointer > 0x400 &&
     stackPointer <= Z80_RAM_SIZE &&
-    jumpTarget !== undefined &&
-    jumpTarget < Z80_RAM_SIZE;
+    (jumpTarget === undefined || jumpTarget < Z80_RAM_SIZE);
 
   return { entrySignature, di, im1, stackPointer, jumpTarget };
 }
@@ -256,6 +260,32 @@ export function findZ80EntrySignatures(rom: Buffer): number[] {
 }
 
 /** Ищет источники Z80-образов рядом с 68k-ссылками на Z80 RAM (0xA00000). */
+interface DriverImageInspection {
+  image: Buffer;
+  romBytes: number;
+  compression?: "kosinski";
+}
+
+/** Читает Z80-образ из ROM; если он сжат Kosinski, пробует декодировать его. */
+function inspectDriverImage(rom: Buffer, address: number, size?: number): DriverImageInspection {
+  const rawSize = size ?? Math.min(MAX_DRIVER_SIZE, rom.length - address);
+  if (rawSize <= 0) return { image: Buffer.alloc(0), romBytes: 0 };
+  const rawImage = rom.subarray(address, address + rawSize);
+  if (analyzeZ80Entry(rawImage).entrySignature) {
+    return { image: rawImage, romBytes: rawSize };
+  }
+
+  try {
+    const decoded = decodeKosinskiWithInfo(rom, address, { maxOutputBytes: MAX_DRIVER_SIZE });
+    if (decoded.data.length >= 0x08 && analyzeZ80Entry(decoded.data).entrySignature) {
+      return { image: decoded.data, romBytes: decoded.consumedBytes, compression: "kosinski" };
+    }
+  } catch {
+    // не Kosinski-поток — оставляем сырой образ
+  }
+  return { image: rawImage, romBytes: rawSize };
+}
+
 export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number; size?: number }> {
   const baseNeedle = Buffer.alloc(4);
   baseNeedle.writeUInt32BE(Z80_RAM_BASE, 0);
@@ -270,9 +300,9 @@ export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number;
       if (!op) continue;
       const value = op.target;
       if (value < Z80_ENTRY_SCAN_START || value + 0x20 > rom.length) continue;
-      const entry = analyzeZ80Entry(rom.subarray(value, Math.min(rom.length, value + 16)));
-      if (!entry.entrySignature) continue;
-      const size = inferDriverSizeFromRom(rom, value);
+      const inspected = inspectDriverImage(rom, value);
+      if (!analyzeZ80Entry(inspected.image).entrySignature) continue;
+      const size = inspected.compression ? inspected.romBytes : inferDriverSizeFromRom(rom, value);
       if (!found.has(value) || (found.get(value) === undefined && size !== undefined)) {
         found.set(value, size);
       }
@@ -345,8 +375,10 @@ function classifyStructural(
     evidence.push("z80 entry matches GEMS layout (IM 1 + stack pointer in 0x1B00-0x1BFF)");
     return { family: "GEMS", confidence: "medium", evidence };
   }
-  if (entry.entrySignature && entry.im1 && isInRange(entry.stackPointer, SMPS_STACK_RANGE)) {
-    evidence.push("z80 entry matches SMPS layout (IM 1 + stack pointer in 0x1F00-0x1FFF)");
+  if (entry.entrySignature && isInRange(entry.stackPointer, SMPS_STACK_RANGE)) {
+    evidence.push(
+      `z80 entry matches SMPS layout (${entry.im1 ? "IM 1 + " : ""}stack pointer in 0x1F00-0x1FFF)`,
+    );
     return { family: "SMPS", confidence: "medium", evidence };
   }
 
@@ -370,20 +402,27 @@ function analyzeCandidate(
   sizeInferred: boolean,
   discoveredBy: string[],
 ): SoundDriverCandidateReport {
-  const image = rom.subarray(address, address + size);
+  const inspected = inspectDriverImage(rom, address, size);
+  const effectiveSize = inspected.compression ? inspected.romBytes : size;
+  const image = inspected.compression ? inspected.image : rom.subarray(address, address + size);
   const entry = analyzeZ80Entry(image);
   const hardware = analyzeZ80HardwareAccess(image);
   const hasGemsString = containsAsciiCI(image, "GEMS");
   const hasSmpsString = containsAsciiCI(image, "SMPS");
   const structural = classifyStructural(entry, hardware, hasGemsString, hasSmpsString);
+  if (inspected.compression) {
+    structural.evidence.unshift(
+      `Kosinski-compressed Z80 image: ${effectiveSize} bytes in ROM -> ${image.length} bytes decompressed`,
+    );
+  }
   if (sizeInferred) {
-    structural.evidence.push(`driver size inferred heuristically as ${size} bytes (verify via sounds.z80Driver config)`);
+    structural.evidence.push(`driver size inferred heuristically as ${effectiveSize} bytes (verify via sounds.z80Driver config)`);
   }
 
   return {
     romAddress: address,
     romAddressHex: hexAddress(address),
-    size,
+    size: effectiveSize,
     sizeInferred,
     discoveredBy,
     entrySignature: entry.entrySignature,
@@ -391,6 +430,7 @@ function analyzeCandidate(
     entryOffset: entry.jumpTarget,
     stackPointer: entry.stackPointer,
     hardware,
+    ...(inspected.compression ? { compression: inspected.compression, decompressedSize: image.length } : {}),
     family: structural.family,
     confidence: structural.confidence,
     evidence: structural.evidence,

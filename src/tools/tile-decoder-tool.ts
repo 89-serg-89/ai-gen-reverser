@@ -161,6 +161,10 @@ function parsePlanes(rom: Buffer, rawPlanes: unknown): RenderPlane[] {
     if (!Number.isInteger(offsetX) || !Number.isInteger(offsetY)) {
       throw new Error(`planes[${i}] offsets must be integers`);
     }
+    const tileBase = spec.tileBase === undefined ? undefined : Number(spec.tileBase);
+    if (tileBase !== undefined && (!Number.isInteger(tileBase) || tileBase < 0 || tileBase > 0x7ff)) {
+      throw new Error(`planes[${i}].tileBase must be an integer in 0..2047`);
+    }
 
     let bytes: Buffer;
     if (format === "none") {
@@ -204,6 +208,7 @@ function parsePlanes(rom: Buffer, rawPlanes: unknown): RenderPlane[] {
       height,
       offsetX,
       offsetY,
+      ...(tileBase !== undefined ? { tileBase } : {}),
       transparentColor0: spec.transparentColor0 === true,
     };
   });
@@ -251,6 +256,7 @@ export class TileDecoderTool implements Tool {
             height: { type: "number" },
             offsetX: { type: "number" },
             offsetY: { type: "number" },
+            tileBase: { type: "number" },
             transparentColor0: { type: "boolean" },
           },
           required: ["address", "width"],
