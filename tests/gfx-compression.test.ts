@@ -7,17 +7,18 @@ import {
   decodeNemesis,
 } from "../src/core/gfx.js";
 import {
-  ENIGMA_GOLDEN,
-  KOSINSKI_GOLDEN,
-  NEMESIS_GOLDEN,
+  loadGoldenCompression,
   type CompressionGoldenVector,
 } from "./helpers/compression-golden.js";
+
+const golden = loadGoldenCompression();
 
 function sha256(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
 function expectGolden(vector: CompressionGoldenVector, decode: (rom: Buffer, offset: number) => Buffer): void {
+  expect(vector.compressed.length).toBe(vector.compressedLength);
   for (const offset of [0, 0x20]) {
     const rom = Buffer.concat([Buffer.alloc(offset, 0xcc), vector.compressed]);
     const output = decode(rom, offset);
@@ -26,20 +27,29 @@ function expectGolden(vector: CompressionGoldenVector, decode: (rom: Buffer, off
   }
 }
 
-describe("gfx: независимые golden-векторы из реальных ассетов Sonic 1", () => {
+describe.skipIf(!golden)("gfx: независимые golden-векторы из реальных ассетов Sonic 1", () => {
+  const g = golden!;
+
   it("Kosinski: Flowers at Ending (s1disasm artkos) совпадает с эталонным декодером", () => {
-    expectGolden(KOSINSKI_GOLDEN, decodeKosinski);
+    expectGolden(g.kosinski, decodeKosinski);
   });
 
   it("Nemesis: Sega Logo REV00 в XOR-режиме (s1disasm artnem) совпадает с эталонным декодером", () => {
     // Реальный заголовок ассета имеет установленный бит XOR (0x8000) и 123 тайла.
-    expect(NEMESIS_GOLDEN.compressed.readUInt16BE(0) & 0x7fff).toBe(123);
-    expect((NEMESIS_GOLDEN.compressed.readUInt16BE(0) & 0x8000) !== 0).toBe(true);
-    expectGolden(NEMESIS_GOLDEN, decodeNemesis);
+    expect(g.nemesis.compressed.readUInt16BE(0) & 0x7fff).toBe(123);
+    expect((g.nemesis.compressed.readUInt16BE(0) & 0x8000) !== 0).toBe(true);
+    expectGolden(g.nemesis, decodeNemesis);
   });
 
   it("Enigma: Sega Logo REV00 (s1disasm tilemaps) совпадает с эталонным декодером", () => {
-    expectGolden(ENIGMA_GOLDEN, decodeEnigma);
+    expectGolden(g.enigma, decodeEnigma);
+  });
+
+  it("decodeKosinskiWithInfo: golden-поток потреблён до терминатора (в файле есть хвостовой padding)", () => {
+    const info = decodeKosinskiWithInfo(g.kosinski.compressed, 0);
+    expect(info.consumedBytes).toBe(1419);
+    expect(info.consumedBytes).toBeLessThanOrEqual(g.kosinski.compressed.length);
+    expect(info.data.length).toBe(g.kosinski.expectedLength);
   });
 });
 
@@ -312,7 +322,7 @@ describe("gfx: Kosinski", () => {
     }
   });
 
-  it("decodeKosinskiWithInfo: consumedBytes, eager-reload, srcOffset>0, golden и maxInputBytes", () => {
+  it("decodeKosinskiWithInfo: consumedBytes, eager-reload, srcOffset>0 и maxInputBytes", () => {
     // Eager-reload boundary: 15 литералов, затем новый дескриптор + терминатор.
     const boundaryStream = Buffer.concat([
       Buffer.from([0xff, 0x7f]),
@@ -339,12 +349,6 @@ describe("gfx: Kosinski", () => {
       Buffer.from([0x00, 0xf0, 0x00]),
     ]);
     expect(decodeKosinskiWithInfo(literal16, 0).consumedBytes).toBe(literal16.length);
-
-    // Реальный golden-вектор: поток потреблён до терминатора (в файле есть хвостовой padding).
-    const golden = decodeKosinskiWithInfo(KOSINSKI_GOLDEN.compressed, 0);
-    expect(golden.consumedBytes).toBe(1419);
-    expect(golden.consumedBytes).toBeLessThanOrEqual(KOSINSKI_GOLDEN.compressed.length);
-    expect(golden.data.length).toBe(KOSINSKI_GOLDEN.expectedLength);
 
     // Лимит входного окна: поток, не завершившийся внутри него, отклоняется.
     expect(() => decodeKosinskiWithInfo(withPrefix, 8, { maxInputBytes: boundaryStream.length - 1 })).toThrow(

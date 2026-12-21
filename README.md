@@ -378,6 +378,11 @@ npm test # vitest: фикстура всегда; r2/dune-сьюты — при 
 npm run typecheck # tsc по src + tests
 npm run build
 
+# golden-сверка декодеров Sonic 1 (байты ассетов не коммитятся): положить
+# Flowers at Ending.kos, Sega Logo (REV00).nem и Sega Logo (REV00).eni
+# в workspace/roms/sonic/golden/ (gitignored) или задать SONIC_GOLDEN_PATH;
+# без файлов golden-тесты скипаются, в CI гоняется синтетика.
+
 # интеграционные тесты с radare2 и реальным ROM — в контейнере:
 
 docker-compose run --rm --entrypoint npm ai-reverser test

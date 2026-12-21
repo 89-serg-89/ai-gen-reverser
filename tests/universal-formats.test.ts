@@ -6,10 +6,11 @@ import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
 import { sharedContext } from "../src/core/shared-context.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import {
-  ENIGMA_GOLDEN,
-  KOSINSKI_GOLDEN,
-  NEMESIS_GOLDEN,
+  loadGoldenCompression,
+  type CompressionGoldenSet,
 } from "./helpers/compression-golden.js";
+
+const golden = loadGoldenCompression();
 
 let ws: ReturnType<typeof makeTmpWorkspace>;
 let prev: string | undefined;
@@ -31,11 +32,16 @@ afterEach(() => {
  * Не-Dune игра без LLM/r2: синтетический ROM с реальными сжатыми ассетами Sonic 1
  * (Nemesis XOR / Kosinski / Enigma) и конфигом, описанным только адресами/форматами.
  */
-function prepareNonDuneRom(gameId: string, tilesOffset: number, tilesFormat: "nemesis" | "kosinski"): void {
+function prepareNonDuneRom(
+  gameId: string,
+  tilesOffset: number,
+  tilesFormat: "nemesis" | "kosinski",
+  assets: CompressionGoldenSet,
+): void {
   const rom = fs.readFileSync(ws.romPath);
-  NEMESIS_GOLDEN.compressed.copy(rom, 0x4000);
-  KOSINSKI_GOLDEN.compressed.copy(rom, 0x5000);
-  ENIGMA_GOLDEN.compressed.copy(rom, 0x6000);
+  assets.nemesis.compressed.copy(rom, 0x4000);
+  assets.kosinski.compressed.copy(rom, 0x5000);
+  assets.enigma.compressed.copy(rom, 0x6000);
   // Минимальная CRAM-палитра (4 линии по 16 цветов), не зависящая от конкретной игры.
   for (let i = 0; i < 64; i++) {
     const color = i % 16 === 1 ? 0x000e : i % 16 === 2 ? 0x00e0 : 0;
@@ -75,8 +81,8 @@ function prepareNonDuneRom(gameId: string, tilesOffset: number, tilesFormat: "ne
 }
 
 describe("Универсальность экстракторов: не-Dune игра (Sonic 1 golden assets, без LLM/r2)", () => {
-  it("извлекает заглавный экран с Nemesis XOR тайлами и Enigma-планом", async () => {
-    prepareNonDuneRom("sonic-like-nemesis", 0x4000, "nemesis");
+  it.skipIf(!golden)("извлекает заглавный экран с Nemesis XOR тайлами и Enigma-планом", async () => {
+    prepareNonDuneRom("sonic-like-nemesis", 0x4000, "nemesis", golden!);
 
     const result = await new AssetHunterAgent().hunt(ws.romPath);
     expect(result.game).toBe("sonic-like-nemesis");
@@ -92,8 +98,8 @@ describe("Универсальность экстракторов: не-Dune и�
     expect(paletteJson.palettes).toHaveLength(4);
   });
 
-  it("извлекает заглавный экран с Kosinski-тайлами и тем же Enigma-планом", async () => {
-    prepareNonDuneRom("sonic-like-kosinski", 0x5000, "kosinski");
+  it.skipIf(!golden)("извлекает заглавный экран с Kosinski-тайлами и тем же Enigma-планом", async () => {
+    prepareNonDuneRom("sonic-like-kosinski", 0x5000, "kosinski", golden!);
 
     const result = await new AssetHunterAgent().hunt(ws.romPath);
     expect(result.game).toBe("sonic-like-kosinski");

@@ -32,8 +32,8 @@ LZSS-вариант, используемый во многих играх Sega 
   Сверено с эталонной реализацией `Clownacy/accurate-kosinski` (`lib/kosinski-decompress.c`,
   commit `45abe26a5882ef27a18f3f0052b6ef063bbbc3a8`) на реальном ассете Sonic 1
   (`artkos/Flowers at Ending.kos` из `sonicretro/s1disasm`, commit `b98f6637`):
-  golden-вектор в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
-  (4096 байт, SHA-256 `57d4e74b…`).
+  golden-метаданные в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
+  (4096 байт, SHA-256 `57d4e74b…`); сами байты не коммитятся — см. «Golden-векторы».
 - `бит = 1` — литерал: следующий байт потока копируется в выход.
 - `биты = 0, 1` — полное совпадение: читаются два байта `low`, `high` (BE-порядок байтов в потоке):
   - `count = high & 7`. Если `count != 0`, длина = `count + 2`;
@@ -68,8 +68,8 @@ LZSS-вариант, используемый во многих играх Sega 
   Формат словаря/XOR-режим сверены с эталонной реализацией `Clownacy/clownnemesis`
   (`decompress.c`, commit `7abcddc7e220f33c1e03ccaecb46a0c0323182c8`) на реальном ассете Sonic 1
   (`artnem/Sega Logo (REV00).nem` из `sonicretro/s1disasm`, commit `b98f6637`, XOR-режим, 123 тайла):
-  golden-вектор в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
-  (3936 байт, SHA-256 `e996d8ee…`).
+  golden-метаданные в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
+  (3936 байт, SHA-256 `e996d8ee…`); сами байты не коммитятся — см. «Golden-векторы».
 - В XOR-режиме после распаковки каждый байт XOR-ится с байтом на 4 позиции раньше
   (`out[i] ^= out[i - 4]`, циклическая позиция внутри 4-байтной строки тайла): это строковая
   XOR-кодировка Nemesis для соседних строк пикселей.
@@ -100,12 +100,37 @@ flip-биты, palette line, priority; может применяться и к �
 - Конец потока — `1`, `mode 11`, `count 1111` (7 бит `1111111`).
 - Заголовок, режимы и порядок бит сверены с эталонной реализацией `flamewing/mdcomp`
   (`src/lib/enigma.cc`, commit `72c6df405a75d322c5b3722da46c3abb864d3793`) на реальном ассете Sonic 1
-  (`tilemaps/Sega Logo (REV00).eni` из `sonicretro/s1disasm`, commit `b98f6637`): golden-вектор в
+  (`tilemaps/Sega Logo (REV00).eni` из `sonicretro/s1disasm`, commit `b98f6637`): golden-метаданные в
   `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
   (2624 байта, SHA-256 `66fe58bf…`); round-trip дополнительно проверяется тестовым энкодером.
+  Сами байты не коммитятся — см. «Golden-векторы».
 - `tests/universal-formats.test.ts` прогоняет не-Dune игру (конфиг + синтетический ROM с реальными
   ассетами Sonic 1: Nemesis XOR тайлы, Kosinski тайлы, Enigma-план) через `AssetHunterAgent` без LLM/r2;
-  это покрывает универсальность форматов за пределами Dune.
+  это покрывает универсальность форматов за пределами Dune. Два теста с реальными ассетами требуют
+  локальных golden-файлов и скипаются, если их нет; синтетический тест `tileBase` (`format: "none"`)
+  гоняется всегда.
+
+## Golden-векторы
+
+Для независимой сверки декодеров с эталонными реализациями в `tests/helpers/compression-golden.ts`
+хранятся только метаданные векторов (`name`, `sourcePath`, `sourceCommit`, `referenceDecoder`,
+`fileName`, `compressedLength`, `expectedLength`, `expectedSha256`) — **без байтов ассетов**:
+лицензированные сжатые потоки реальных игр в репозиторий не коммитятся и в CI не скачиваются.
+
+Для локального прогона golden-тестов положите три файла в `workspace/roms/sonic/golden/`
+(каталог покрыт `.gitignore` правилом `workspace/roms/`) или укажите другой каталог через
+переменную окружения `SONIC_GOLDEN_PATH`:
+
+- `Flowers at Ending.kos` (Kosinski)
+- `Sega Logo (REV00).nem` (Nemesis XOR)
+- `Sega Logo (REV00).eni` (Enigma)
+
+Загрузчик `loadGoldenCompression()` резолвит путь от `process.cwd()` (не от `WORKSPACE_PATH`).
+Если хотя бы одного файла нет, golden-блок в `tests/gfx-compression.test.ts` и два Sonic-теста в
+`tests/universal-formats.test.ts` скипаются (`describe.skipIf` / `it.skipIf`); без локальных файлов
+CI гоняет синтетические round-trip и граничные тесты. Если файлы есть, но не совпали по длине или
+SHA-256, тесты падают. Ожидаемые длины и SHA-256 (полученные эталонными декодерами) остаются в
+фикстуре.
 
 ## Конфигурация игры
 
