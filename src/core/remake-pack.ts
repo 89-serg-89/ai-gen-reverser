@@ -101,7 +101,10 @@ export const remakeSceneSchema = z.object({
   id: identifierSchema,
   kind: z.enum(["title", "menu", "level", "cutscene"]),
   title: z.string().min(1).optional(),
-  background: remakeSceneBackgroundSchema,
+  /** Фоновая картинка сцены; у level-сцены может отсутствовать, если задан levelId. */
+  background: remakeSceneBackgroundSchema.optional(),
+  /** Этап 7.3: id тайлового уровня из levels[], отрисовываемого рантаймом. */
+  levelId: identifierSchema.optional(),
   paletteId: identifierSchema.optional(),
   /** id трека из audio.tracks, который играет в сцене. */
   music: identifierSchema.optional(),
@@ -208,13 +211,146 @@ export const spriteAtlasSchema = z
     }
   });
 
+/** Этап 7.3: запись уровня в паке (метаданные + ссылка на JSON-ассет уровня). */
 export const remakeLevelSchema = z.object({
   id: identifierSchema,
   sceneId: identifierSchema.optional(),
+  title: z.string().min(1).optional(),
+  /** Размер уровня в пикселях. */
   width: z.number().int().positive(),
   height: z.number().int().positive(),
-  asset: assetPathSchema.optional(),
+  /** JSON-ассет уровня (формат levelSchema: тайлы, слои, коллизии, палитровые циклы). */
+  asset: assetPathSchema,
 });
+
+/** Этап 7.3: параметры прокрутки слоя уровня. */
+export const levelScrollSchema = z.object({
+  /** Множитель позиции камеры по X/Y (параллакс: 0 — слой неподвижен, 1 — мир). */
+  factorX: z.number().min(-16).max(16).default(1),
+  factorY: z.number().min(-16).max(16).default(1),
+  /** Автоматическая прокрутка в пикселях в секунду. */
+  autoX: z.number().min(-4096).max(4096).default(0),
+  autoY: z.number().min(-4096).max(4096).default(0),
+  /** Зацикливать слой по X/Y (бесконечный тайлмап). */
+  wrapX: z.boolean().default(true),
+  wrapY: z.boolean().default(false),
+});
+
+/** Этап 7.3: тайловый слой уровня (plane A/B, фон/передний план/HUD). */
+export const levelLayerSchema = z.object({
+  id: identifierSchema,
+  role: z.enum(["background", "foreground", "hud"]).default("background"),
+  width: z.number().int().min(1).max(512),
+  height: z.number().int().min(1).max(512),
+  /** 16-битные слова tilemap (BE-порядок полей Genesis VDP: tile/palette/flips/priority). */
+  words: z.array(z.number().int().min(0).max(0xffff)),
+  offsetX: z.number().int().default(0),
+  offsetY: z.number().int().default(0),
+  tileBase: z.number().int().min(0).max(0x7ff).optional(),
+  transparentColor0: z.boolean().default(false),
+  /** Не рисовать ячейки с word == 0 (удобно для HUD/оверлеев). */
+  skipZeroCells: z.boolean().default(false),
+  scroll: levelScrollSchema.default({}),
+});
+
+/** Этап 7.3: карта коллизий уровня (сетка ячеек). */
+export const levelCollisionSchema = z.object({
+  width: z.number().int().min(1).max(512),
+  height: z.number().int().min(1).max(512),
+  tileWidth: z.number().int().min(1).max(64).default(8),
+  tileHeight: z.number().int().min(1).max(64).default(8),
+  /** Построчно (row-major): true — ячейка непроходима. */
+  solid: z.array(z.boolean()),
+});
+
+/** Этап 7.3: палитровый цикл (вращение цветов линии CRAM с шагом speedMs). */
+export const paletteCycleSchema = z.object({
+  paletteLine: z.number().int().min(0).max(3),
+  start: z.number().int().min(1).max(15),
+  end: z.number().int().min(1).max(15),
+  speedMs: z.number().positive().max(60000).default(100),
+  reverse: z.boolean().default(false),
+});
+
+const base64Schema = z
+  .string()
+  .min(1)
+  .max(4_000_000)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/, "expected base64 data");
+
+/** Этап 7.3: версионируемый JSON-формат тайлового уровня (PNG-превью опционально рядом). */
+export const levelSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    id: identifierSchema,
+    title: z.string().min(1).optional(),
+    widthTiles: z.number().int().min(1).max(512),
+    heightTiles: z.number().int().min(1).max(512),
+    tileWidth: z.number().int().min(1).max(64).default(8),
+    tileHeight: z.number().int().min(1).max(64).default(8),
+    tileCount: z.number().int().positive().max(4096),
+    /** 4bpp тайлы Genesis (32 байта/тайл) в base64. */
+    tilesBase64: base64Schema,
+    /** Палитровые линии уровня (hex-цвета, до 4 линий по 16 цветов). */
+    paletteLines: z.array(z.array(hexColorSchema).min(1).max(16)).min(1).max(4),
+    layers: z.array(levelLayerSchema).min(1).max(32),
+    collision: levelCollisionSchema.optional(),
+    paletteCycles: z.array(paletteCycleSchema).default([]),
+    spawn: z
+      .object({
+        x: z.number().int(),
+        y: z.number().int(),
+      })
+      .optional(),
+  })
+  .superRefine((level, ctx) => {
+    const issues: string[] = [];
+    assertUniqueIds(
+      level.layers.map((layer) => layer.id),
+      "layer id",
+      issues,
+      "layers",
+    );
+    level.layers.forEach((layer, index) => {
+      if (layer.words.length !== layer.width * layer.height) {
+        issues.push(
+          `layers[${index}]: words length ${layer.words.length} does not match width*height (${layer.width * layer.height})`,
+        );
+      }
+    });
+    if (level.collision) {
+      const expected = level.collision.width * level.collision.height;
+      if (level.collision.solid.length !== expected) {
+        issues.push(
+          `collision: solid length ${level.collision.solid.length} does not match width*height (${expected})`,
+        );
+      }
+    }
+    level.paletteCycles.forEach((cycle, index) => {
+      if (cycle.paletteLine >= level.paletteLines.length) {
+        issues.push(
+          `paletteCycles[${index}].paletteLine: palette line ${cycle.paletteLine} is not declared in paletteLines[]`,
+        );
+      }
+      if (cycle.start > cycle.end) {
+        issues.push(`paletteCycles[${index}]: start ${cycle.start} must be <= end ${cycle.end}`);
+      }
+      const line = level.paletteLines[cycle.paletteLine];
+      if (line && cycle.end >= line.length) {
+        issues.push(
+          `paletteCycles[${index}]: end ${cycle.end} exceeds palette line length ${line.length}`,
+        );
+      }
+    });
+    for (const issue of issues) {
+      const [issuePath, ...rest] = issue.split(": ");
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath ? issuePath.split(".") : [],
+        message: rest.join(": ") || issue,
+      });
+    }
+  });
 
 export const remakeAudioTrackSchema = z.object({
   id: identifierSchema,
@@ -339,8 +475,15 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   for (const asset of pack.assets) {
     if (!isSafeRemakeAssetPath(asset.path)) issues.push(`assets[]: unsafe path '${asset.path}'`);
   }
+  const levelIds = new Set(pack.levels.map((level) => level.id));
   pack.scenes.forEach((scene, index) => {
-    requireAsset(scene.background.asset, `scenes[${index}].background.asset`);
+    if (!scene.background && !scene.levelId) {
+      issues.push(`scenes[${index}]: either background or levelId is required`);
+    }
+    if (scene.background) requireAsset(scene.background.asset, `scenes[${index}].background.asset`);
+    if (scene.levelId !== undefined && !levelIds.has(scene.levelId)) {
+      issues.push(`scenes[${index}].levelId: level '${scene.levelId}' is not declared in levels[]`);
+    }
     requirePalette(scene.paletteId, `scenes[${index}].paletteId`);
     if (scene.music !== undefined && !trackIds.has(scene.music)) {
       issues.push(`scenes[${index}].music: audio track '${scene.music}' is not declared in audio.tracks[]`);
@@ -374,8 +517,13 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   });
   pack.levels.forEach((level, index) => {
     requireAsset(level.asset, `levels[${index}].asset`);
-    if (level.sceneId !== undefined && !pack.scenes.some((scene) => scene.id === level.sceneId)) {
-      issues.push(`levels[${index}].sceneId: scene '${level.sceneId}' is not declared in scenes[]`);
+    if (level.sceneId !== undefined) {
+      const scene = pack.scenes.find((candidate) => candidate.id === level.sceneId);
+      if (!scene) {
+        issues.push(`levels[${index}].sceneId: scene '${level.sceneId}' is not declared in scenes[]`);
+      } else if (scene.levelId !== level.id) {
+        issues.push(`levels[${index}].sceneId: scene '${level.sceneId}' does not reference level '${level.id}'`);
+      }
     }
   });
   pack.audio.tracks.forEach((track, index) => requireAsset(track.asset, `audio.tracks[${index}].asset`));
@@ -406,6 +554,11 @@ export type SpriteAnimationFrame = z.infer<typeof spriteAnimationFrameSchema>;
 export type SpriteAnimation = z.infer<typeof spriteAnimationSchema>;
 export type SpriteAtlas = z.infer<typeof spriteAtlasSchema>;
 export type RemakeLevel = z.infer<typeof remakeLevelSchema>;
+export type LevelScroll = z.infer<typeof levelScrollSchema>;
+export type LevelLayer = z.infer<typeof levelLayerSchema>;
+export type LevelCollision = z.infer<typeof levelCollisionSchema>;
+export type PaletteCycle = z.infer<typeof paletteCycleSchema>;
+export type LevelAsset = z.output<typeof levelSchema>;
 export type RemakeAudioTrack = z.infer<typeof remakeAudioTrackSchema>;
 export type RemakeAudio = z.infer<typeof remakeAudioSchema>;
 export type RemakeLogicFunction = z.infer<typeof remakeLogicFunctionSchema>;
@@ -488,6 +641,37 @@ export function parseSpriteAtlasJson(text: string): SpriteAtlas {
     ]);
   }
   return parseSpriteAtlas(parsed);
+}
+
+export type LevelValidationResult =
+  | { success: true; level: LevelAsset }
+  | { success: false; errors: string[] };
+
+/** Валидирует JSON-документ уровня (формат Этапа 7.3). */
+export function validateLevel(input: unknown): LevelValidationResult {
+  const result = levelSchema.safeParse(input);
+  if (result.success) {
+    return { success: true, level: result.data as unknown as LevelAsset };
+  }
+  return { success: false, errors: formatZodIssues(result.error) };
+}
+
+export function parseLevel(input: unknown): LevelAsset {
+  const result = levelSchema.safeParse(input);
+  if (!result.success) throw new RemakePackValidationError(formatZodIssues(result.error));
+  return result.data as unknown as LevelAsset;
+}
+
+export function parseLevelJson(text: string): LevelAsset {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new RemakePackValidationError([
+      `JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+    ]);
+  }
+  return parseLevel(parsed);
 }
 
 /** Разбирает JSON-строку пака (с понятной ошибкой синтаксиса/схемы). */

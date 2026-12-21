@@ -636,7 +636,7 @@ describe("remake runtime: спрайтовый рендерер и анимац�
       ctx,
       pack,
       scene,
-      (assetPath) => (assetPath === scene.background.asset ? fakeBackground : undefined),
+      (assetPath) => (assetPath === scene.background!.asset ? fakeBackground : undefined),
       runtime.handles,
     );
     expect(result).toEqual({ drawn: true, spritesDrawn: 3 });

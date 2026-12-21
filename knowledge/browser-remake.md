@@ -32,7 +32,7 @@ node scripts/build-web.mjs sonic
 | `tilesets` | `[]` | тайлсеты/тайлмапы уровней (7.3) |
 | `sprites` | `[{ id, asset (PNG), metadata (JSON атласа), width, height, animations[], paletteId? }]` (7.2) | — |
 | `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music?, sprites: [...] }`; `sprites[]` — размещения анимированных спрайтов (7.2) | меню/уровни/катсцены |
-| `levels` | `[]` | тайлмапы, коллизии (7.3) |
+| `levels` | `[{ id, sceneId?, title, width, height, asset }]` (7.3: JSON-ассет уровня: тайлы, слои, коллизии, палитровые циклы, HUD) | — |
 | `audio` | `{ tracks: [{ id, asset, format: "midi", ... }], sfx: [], patches: [] }` | YM2612/PSG/SFX (7.4) |
 | `logic` | функции из `manifest.logic.functions` + `callGraph?` | исполняемая модель (7.5) |
 | `assets` | `[{ path, kind, mediaType, bytes, sha256 }]` | все бинарные/текстовые ассеты пака |
@@ -44,8 +44,10 @@ node scripts/build-web.mjs sonic
 - `game-loop.ts` — `FixedStepLoop` с шагом 1/60 с и обрезкой долгого кадра (`maxFrameSeconds`, по умолчанию 0.25 с); детерминирован по последовательности `deltaSeconds`.
 - `input.ts` — `InputState` (битовая маска), маппинг клавиатуры (стрелки/WASD, Z/X/C, Enter/Space) и стандартного геймпада W3C, DOM-адаптер `attachKeyboardInput`.
 - `renderer.ts` — `computeIntegerScale` (целочисленное масштабирование 320×224), `drawScene`/`drawSceneBackground` (Canvas 2D, `imageSmoothingEnabled = false`).
-- `sprite-runtime.ts` (7.2) — `createSceneSpriteRuntime` (атласы + изображения + состояния анимаций), `advanceSceneSprites`/`advanceSpriteAnimation` (детерминированный шаг: loop по модулю, non-loop держит последний кадр), `resolveSpriteAnimationFrame`, `sortSceneSprites` (слой → zIndex → порядок), `drawSceneWithSprites` (чёрный фон → слой `back` → фоновая картинка → слой `front`; frame-подпрямоугольник атласа, origin, hflip/vflip через Canvas-трансформации), `computeSpriteHitboxScreenRect`.
-- `main.ts` + `index.html` — загрузка встроенного пака, атласов (JSON/PNG из data URL) и анимаций, отрисовка сцены со спрайтами, HUD-строка статуса (игра/сцена/спрайты/шаги/ввод), ошибки показываются в `#error`.
+- `sprite-runtime.ts` (7.2) — `createSceneSpriteRuntime` (атласы + изображения + состояния анимаций), `advanceSceneSprites`/`advanceSpriteAnimation` (детерминированный шаг: loop по модулю, non-loop держит последний кадр), `resolveSpriteAnimationFrame`, `sortSceneSprites` (слой → zIndex → порядок), `drawSceneWithSprites` (чёрный фон → слой `back` → фоновая картинка → слой `front`; frame-подпрямоугольник атласа, origin, hflip/vflip через Canvas-трансформации), `drawSceneSprites` (только спрайты поверх готового фона), `computeSpriteHitboxScreenRect`.
+- `level-renderer.ts` (7.3) — `renderLevelFrame` (детерминированный RGBA-рендер тайлового уровня: слои `background → foreground → hud`, камера/параллакс/автопрокрутка/wrap, flips/палитровые линии/прозрачный 0), `decodeLevelTiles`, `applyPaletteCycles`.
+- `level-runtime.ts` (7.3) — `createLevelRuntime`, `advanceLevelRuntime` (время + камера по маске ввода, clamp к границам уровня), `setLevelCamera`, `clampLevelCamera`, `renderLevelRuntime`, API коллизий `isSolidLevelTile`/`isSolidLevelPixel`/`levelRectCollides`/`moveLevelRect` (шаг ≤1 px, раздельные оси).
+- `main.ts` + `index.html` — загрузка встроенного пака, атласов и уровней (JSON/PNG из data URL), отрисовка сцены со спрайтами (или level-сцены через offscreen canvas), HUD-строка статуса (игра/сцена/уровень/камера/спрайты/шаги/ввод), ошибки показываются в `#error`.
 
 ## Конфиг игры
 
@@ -80,13 +82,40 @@ node scripts/build-web.mjs sonic
 
 Подробности формата SAT и атласа — `knowledge/vdp-registers.md`.
 
-## Ограничения 7.2
+## Уровни, тайлмапы, скролл и коллизии (Этап 7.3)
 
-- Заглавный экран рендерится как статическое PNG-изображение из пака; спрайты рисуются из
-  атласов (7.2), тайлмапы уровней, скролл и коллизии появятся в 7.3.
-- Анимации спрайтов задаются в конфиге (`animations`), автоматическое восстановление
-  анимаций из игрового кода не реализовано; переключение анимаций логикой — 7.5–7.6.
+1. В конфиге игры добавляется секция `levels.<name>`: `tiles` и `paletteSegments` (общие для
+   уровня), `layers[]` (`id`, `role: background|foreground|hud`, `plane` с адресом/форматом/
+   размерами/offsetX/offsetY/`tileBase`/`transparentColor0`, опциональные `metatiles`,
+   `scroll { factorX, factorY, autoX, autoY, wrapX, wrapY }`), `collision` (`layer?`,
+   `solidTiles?`, `treatEmptyAsSolid?`), `paletteCycles`, `hud` (`font` + `texts`),
+   `spawn`, `sceneId`/`title`/`music`.
+2. `node dist/index.js extract-levels <rom> [level]` (или `LevelExtractorTool` с
+   `name: "extract_levels"`) пишет `extracted/<game>/levels/<name>.json` (формат
+   `levelSchema`: `tilesBase64`, `paletteLines`, `layers[]`, `collision`, `paletteCycles`,
+   `spawn`) и `<name>.png` — превью стартового кадра. Поддерживаются plane-форматы `none`,
+   `dune-lzss`, `dune-lzss-list` (chunk-list Dune), `kosinski`, `nemesis`, `enigma`.
+3. `remake <game>` копирует уровни в `assets/levels/...`, добавляет `levels[]`, палитру
+   `level_<name>` и сцену `kind: "level"` с `levelId` (из `levels.<name>.sceneId`, по
+   умолчанию `level_<name>`) и `music`/`title`. Отсутствующие/битые уровни дают `warnings`.
+4. Рантайм (`level-renderer.ts` + `level-runtime.ts`) рендерит многослойный скролл с
+   камерой (стрелки/WASD/геймпад), параллаксом, автопрокруткой, зацикливанием, HUD и
+   палитровыми циклами; предоставляет API коллизий (`levelRectCollides`,
+   `moveLevelRect`, `isSolidLevelPixel`, `isSolidLevelTile`). `build-web.mjs` встраивает
+   JSON уровней в data URL, `main.ts` рисует их через offscreen canvas.
+
+Подробности формата уровня/конфига и API — `knowledge/vdp-registers.md`.
+
+## Ограничения 7.3
+
+- Заглавный экран рендерится как статическое PNG-изображение из пака; level-сцена рисуется
+  программным тайловым рендерером (7.3). Приоритет plane по биту 15, VDP-окно,
+  растровые HInt-эффекты и DMA-анимации CRAM не моделируются.
+- Спрайты сцены рисуются поверх уровня в экранных координатах; привязка сущностей к миру,
+  камера за игроком, физика и игровой цикл — 7.5–7.6.
+- Анимации спрайтов/уровня задаются в конфиге, автоматическое восстановление из кода не
+  реализовано; переключение анимаций логикой — 7.5–7.6.
 - Звук в рантайме пока не воспроизводится (MIDI-файл только включён в пак как ассет); FM/PSG-синтез — 7.4.
 - Логика включена в пак как исходники TS и граф вызовов без исполнения в рантайме — 7.5–7.6.
 - Игровой слой (меню/миссия/победа/поражение) и headless-регрессии — 7.6–7.7; экспорт одной командой — 7.8.
-- Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites` в конфиг, выполнить `extract-sprites <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.
+- Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites`/`levels` в конфиг, выполнить `extract-sprites`/`extract-levels <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.

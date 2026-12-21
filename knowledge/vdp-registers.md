@@ -121,7 +121,7 @@ JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
 - `animations[].frames[].index` ссылается на индекс SAT-записи (или позицию в `definitions.entries`);
   кадр в атласе получает id `frame_<index>`.
 
-## Тайлмапы и скролл (кратко, для 7.3)
+## Тайлмапы, скролл, уровни и коллизии (Этап 7.3)
 
 - Plane A / Plane B / Window — nametable-слои по 32×32 (или 64×32/32×64/64×64)
   ячеек; базы plane A/B задают регистры VDP 2 и 4, размер — регистр 16.
@@ -132,6 +132,88 @@ JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
   Параллакс делается разными коэффициентами скролла для plane A/B.
 - HInt/VInt прерывания (регистры 0, 10) позволяют менять скролл по строкам (raster effects).
 
+### Конфиг `levels.<name>` и формат ассета уровня
+
+```json
+{
+  "sceneId": "mission",
+  "title": "Mission 1",
+  "music": "mainTheme",
+  "tiles": { "address": "0x4000", "format": "none", "count": 64 },
+  "paletteSegments": [{ "address": "0x5000", "paletteCount": 4 }],
+  "layers": [
+    {
+      "id": "background",
+      "role": "background",
+      "plane": { "address": "0x6000", "format": "dune-lzss-list", "width": 64, "height": 32,
+                 "offsetX": 0, "offsetY": 0, "tileBase": 0, "transparentColor0": false },
+      "metatiles": { "widthTiles": 2, "heightTiles": 2, "address": "0x6100", "format": "none", "count": 16 },
+      "scroll": { "factorX": 0.5, "factorY": 0.5, "autoX": 0, "autoY": 0, "wrapX": true, "wrapY": false }
+    },
+    {
+      "id": "foreground",
+      "role": "foreground",
+      "plane": { "address": "0x6200", "format": "dune-lzss-list", "width": 64, "height": 32,
+                 "transparentColor0": true },
+      "scroll": { "factorX": 1, "factorY": 1, "wrapX": true, "wrapY": false }
+    }
+  ],
+  "collision": { "layer": "background", "solidTiles": [1, 2, 3], "treatEmptyAsSolid": false },
+  "paletteCycles": [{ "paletteLine": 0, "start": 1, "end": 3, "speedMs": 100, "reverse": false }],
+  "hud": {
+    "widthTiles": 40, "heightTiles": 28,
+    "font": { "firstChar": 32, "table": [null, null, null, null, null], "advanceTiles": 1, "lineHeightTiles": 1 },
+    "texts": [{ "text": "SCORE 000", "x": 2, "y": 2, "paletteLine": 1 }]
+  },
+  "spawn": { "x": 0, "y": 0 },
+  "viewport": { "widthTiles": 40, "heightTiles": 28 }
+}
+```
+
+- `layers[].plane.format`: `none` (сырые слова, `height` обязателен), `dune-lzss` (LZSS-поток со
+  словами tilemap), `dune-lzss-list` (`decodeDunePlaneStream`: чанки с длиной/указателем или
+  inline-данные — формат plane-слоёв Dune), `kosinski`, `nemesis`, `enigma`. `height` можно
+  опустить для сжатых потоков — вычисляется как `words.length / width`.
+- `tileBase` вычитается из индекса тайла; ячейки `word == 0` и вне плоскости при этом
+  прозрачны. `transparentColor0` делает цвет 0 прозрачным (нижние слои видны сквозь).
+- `metatiles`: plane-слова — индексы метатайлов (`word & 0x7FF`), таблица метатайлов —
+  поток слов `widthTiles*heightTiles` на метатайл; экстрактор разворачивает слой в полную
+  сетку тайлов (размеры/offsets умножаются на размер метатайла).
+- `scroll`: `factorX/factorY` — параллакс-множители камеры (0 — экранный слой, 1 — мир),
+  `autoX/autoY` — автопрокрутка в px/s, `wrapX/wrapY` — зацикливание слоя.
+- `role: "hud"` (или `hud`-секция) — экранный слой поверх всех, не зависящий от камеры.
+  `hud.font` задаёт таблицу глифов: `tileOffset` (`tileOffset + (code - firstChar)`) или
+  явную `table` (`table[code - firstChar] = индекс тайла | null`); пробел и `null`
+  пропускаются. Экстрактор собирает из `texts` слой `hud` с `skipZeroCells: true`.
+- `collision`: сетка `width×height` (тайлы выбранного слоя) с `solid[]` row-major;
+  `solidTiles` — какие индексы тайлов (после `tileBase`) считаются твёрдыми, без списка —
+  любой непустой `word`; `treatEmptyAsSolid` — считать и пустые ячейки твёрдыми.
+- `paletteCycles`: вращение цветов `start..end` палитровой линии с шагом `speedMs`
+  (обратное — `reverse: true`).
+
+Ассет уровня (`workspace/extracted/<game>/levels/<name>.json`, валидируется `levelSchema`
+в `src/core/remake-pack.ts`) хранит: `widthTiles/heightTiles/tileWidth/tileHeight`,
+`tileCount`, `tilesBase64` (4bpp тайлы, 32 байта/тайл), `paletteLines` (hex-цвета),
+`layers[]` (`id`, `role`, `width`, `height`, `words[]`, `offsetX/offsetY`, `tileBase?`,
+`transparentColor0`, `skipZeroCells`, `scroll`), `collision?`, `paletteCycles[]`, `spawn?`.
+Рядом пишется `<name>.png` — превью стартового кадра (камера = `spawn`, время 0).
+
+### Рантайм уровня (7.3)
+
+- `src/remake/level-renderer.ts` — программный детерминированный рендер кадра в RGBA:
+  слои в порядке `background → foreground → hud`, тайлы 8×8 с flips, палитровыми линиями и
+  прозрачным 0; камера умножается на `factor` слоя, добавляются `offset` и `auto * time`,
+  `wrap` зацикливает координаты; `applyPaletteCycles` вращает цвета линий по `timeMs`.
+- `src/remake/level-runtime.ts` — `createLevelRuntime` (viewport/камера/spawn),
+  `advanceLevelRuntime(dt, inputMask)` (время + камера стрелками/WASD, clamp к границам
+  уровня), `renderLevelRuntime`, коллизии `isSolidLevelTile`/`isSolidLevelPixel`/
+  `levelRectCollides`/`moveLevelRect` (пошагово ≤1 px, раздельно по X и Y).
+- В паке: `levels[] = { id, sceneId?, title, width, height, asset }` (размеры в пикселях),
+  `scenes[].levelId` связывает сцену с уровнем (`background` при этом необязателен);
+  палитра уровня добавляется в `palettes[]` как `level_<name>`.
+- В браузере `main.ts` рендерит кадр уровня в offscreen canvas (`putImageData`) и рисует
+  спрайты сцены поверх (`drawSceneSprites`); управление камерой — стрелки/WASD или геймпад.
+
 ## DMA (кратко, для 7.3)
 
 - VDP DMA переносит данные из 68k-памяти/ROM в VRAM/CRAM/VSRAM: регистры 19–20
@@ -141,12 +223,16 @@ JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
 - В браузерном ремейке DMA не эмулируется: экстракторы декодируют данные в
   PNG/JSON-ассеты пака, а рантайм работает только с паком.
 
-## Ограничения 7.2
+## Ограничения 7.2–7.3
 
 - Извлекаются статические кадры (SAT/definitions) и заданные в конфиге анимации;
   анимации, вычисляемые игровым кодом (mappings + скрипты), пока не выводятся
   автоматически — их нужно описать в `animations`.
-- Рантайм рисует спрайты на Canvas 2D без аппаратных лимитов VDP (20 спрайтов/320
-  пикселей на строку), без палитровых циклов и без переключения палитры на лету.
-- Сложные форматы спрайтов конкретной игры (Dune) подключаются через
-  `definitions` и существующие декодеры сжатия; автоопределение формата — нет.
+- Рантайм рисует спрайты и тайловые слои без аппаратных лимитов VDP (20 спрайтов/320
+  пикселей на строку, окно/спрайт-маскинг, растровые HInt-эффекты, приоритет plane по
+  биту 15 не моделируется — порядок задают роль слоя и порядок в `layers[]`).
+- Палитровые циклы применяются к линиям уровня целиком (перерисовка кадра); вспышки
+  экрана/затемнение через CRAM и DMA-анимации не моделируются.
+- Сложные форматы спрайтов/уровней конкретной игры (Dune) подключаются через
+  `definitions`, `metatiles`/`levels` и существующие декодеры сжатия; автоопределение
+  адресов уровней и формата — нет.

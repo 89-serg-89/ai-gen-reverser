@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { validateSceneConfig } from "../src/agents/asset-hunter-agent.js";
 import { validateSpriteConfigs } from "../src/tools/sprite-extractor-tool.js";
+import { validateLevelConfigs } from "../src/tools/level-extractor-tool.js";
 import { parseAddress } from "../src/core/gfx.js";
 import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
@@ -29,6 +30,9 @@ describe("workspace/games-configs: валидация конфигов игр", 
       }
       if (graphics?.sprites !== undefined) {
         expect(() => validateSpriteConfigs(graphics.sprites)).not.toThrow();
+      }
+      if (raw.levels !== undefined) {
+        expect(() => validateLevelConfigs(raw.levels)).not.toThrow();
       }
 
       const sounds = raw.sounds as Record<string, unknown> | undefined;

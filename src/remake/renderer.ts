@@ -62,6 +62,7 @@ export function drawSceneBackground(
   scene: RemakeScene,
   resolveImage: (assetPath: string) => CanvasImageSource | undefined,
 ): SceneDrawResult {
+  if (!scene.background) return { drawn: false };
   const assetPath = scene.background.asset;
   const image = resolveImage(assetPath);
   if (!image) {

@@ -192,7 +192,7 @@
 - Документация: `knowledge/vdp-registers.md` (SAT/спрайты, атлас, конфиг, кратко тайлмапы/скролл/DMA), обновлены `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
 - Тесты: `tests/sprites.test.ts` (SAT/композиция/атлас/схема/инструмент/рантайм/экспорт), CLI smoke `extract-sprites` и валидация `graphics.sprites` в `tests/games-configs.test.ts`
 
-#### Этап 7.3: Уровни, тайлмапы, прокрутка и коллизии (3–5 дней)
+#### ~~Этап 7.3: Уровни, тайлмапы, прокрутка и коллизии~~ (реализовано)
 
 **Что делаем:**
 
@@ -201,6 +201,16 @@
 - Документация `knowledge/vdp-registers.md` (тайлмапы, скролл, окно, DMA).
 
 **Результат:** извлечённый уровень Dune (или синтетической фикстуры) рендерится в рантайме со скроллом/слоями и картой коллизий; PNG-эталон совпадает с ожидаемым.
+
+**Реализовано (7.3):**
+
+- `src/core/levels.ts`: декодирование plane-тайлмапов всеми форматами (`none`, `dune-lzss`, `dune-lzss-list`/`decodeDunePlaneStream`, `kosinski`, `nemesis`, `enigma`), разворачивание метатайлов (`layer.metatiles`), сборка level-ассета (`levelSchema` в `src/core/remake-pack.ts`: тайлы в base64 4bpp, `paletteLines`, слои `background`/`foreground`/`hud` с `scroll {factorX, factorY, autoX, autoY, wrapX, wrapY}`, `tileBase`/`transparentColor0`/`skipZeroCells`, карта коллизий `solid[]`, палитровые циклы, `spawn`) и превью-кадра
+- HUD/шрифты: `hud.font` (`firstChar`/`tileOffset` или явная `table`, `advanceTiles`, `lineHeightTiles`) + `hud.texts` компилируются в экранный слой `role: "hud"` (не зависит от камеры)
+- `LevelExtractorTool` (`extract_levels`) + CLI `extract-levels <rom> [level]` (+ шаг в `extract-all`): запись `extracted/<game>/levels/<name>.{json,png}` через path-guard; валидация `levels` zod-схемой
+- Рантайм: `src/remake/level-renderer.ts` — детерминированный программный рендерер RGBA (слои background→foreground→hud, камера, параллакс, автопрокрутка, wrap, палитровые циклы `applyPaletteCycles`, flips/палитровые линии/прозрачный 0); `src/remake/level-runtime.ts` — `createLevelRuntime`, `advanceLevelRuntime` (ввод/камера/время, clamp к границам), `setLevelCamera`, `renderLevelRuntime`, API коллизий (`isSolidLevelTile`/`isSolidLevelPixel`/`levelRectCollides`/`moveLevelRect` с раздельным разрешением по осям); `main.ts` грузит JSON уровней из пака и рендерит level-сцены (камера стрелками/WASD, спрайты поверх)
+- Пак/экспорт: `scenes[].levelId` (background теперь опционален при levelId), `levels[] = { id, sceneId?, title, width, height, asset }`, `remake` копирует `assets/levels/<name>.json` (+PNG-превью), добавляет палитру `level_<name>` и сцену `kind: "level"` из `levels.<name>` (`sceneId`, `title`, `music`)
+- Документация: `knowledge/vdp-registers.md` (тайлмапы/скролл/уровень/коллизии/HUD), `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
+- Тесты: `tests/levels.test.ts` (синтетическая фикстура: plane/`dune-lzss-list`/метатайлы, HUD, циклы, коллизии, golden SHA-256 кадра, рантайм, экспорт), CLI smoke `extract-levels` в `tests/cli-inspect.test.ts`, валидация `levels` в `tests/games-configs.test.ts`
 
 #### Этап 7.4: Звук ремейка — FM/PSG, SFX и браузерное воспроизведение (4–6 дней)
 

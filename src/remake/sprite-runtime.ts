@@ -216,6 +216,31 @@ function drawSpriteHandle(ctx: RemakeDrawContext, handle: RuntimeSpriteHandle): 
 }
 
 /**
+ * Рисует только спрайты сцены в порядке layer/zIndex (без очистки и фона).
+ * Используется, когда фон уже отрисован (например, кадром тайлового уровня 7.3).
+ */
+export function drawSceneSprites(
+  ctx: RemakeDrawContext,
+  scene: RemakeScene,
+  handles: RuntimeSpriteHandle[],
+): number {
+  const byPlacement = new Map<RemakeSceneSprite, RuntimeSpriteHandle>();
+  for (const handle of handles) byPlacement.set(handle.placement, handle);
+  let spritesDrawn = 0;
+  const drawLayer = (layer: "back" | "front") => {
+    for (const { placement } of sortSceneSprites(scene.sprites, layer)) {
+      const handle = byPlacement.get(placement);
+      if (!handle) continue;
+      drawSpriteHandle(ctx, handle);
+      spritesDrawn++;
+    }
+  };
+  drawLayer("back");
+  drawLayer("front");
+  return spritesDrawn;
+}
+
+/**
  * Рисует сцену целиком: чёрный фон → слой back → фоновая картинка → слой front.
  * Спрайты внутри слоя сортируются по zIndex (стабильно).
  */

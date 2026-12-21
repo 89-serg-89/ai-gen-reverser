@@ -3,18 +3,27 @@
 
 import { bundle } from "virtual:remake-bundle";
 import {
+  parseLevelJson,
   parseRemakePack,
   parseSpriteAtlasJson,
+  type LevelAsset,
   type RemakePack,
   type SpriteAtlas,
 } from "../core/remake-pack.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
+import {
+  advanceLevelRuntime,
+  createLevelRuntime,
+  renderLevelRuntime,
+  type LevelRuntime,
+} from "./level-runtime.js";
 import { createMapAssetStore, findMissingPackAssets, resolveScene } from "./pack-loader.js";
 import { computeIntegerScale, type RemakeDrawContext } from "./renderer.js";
 import {
   advanceSceneSprites,
   createSceneSpriteRuntime,
+  drawSceneSprites,
   drawSceneWithSprites,
 } from "./sprite-runtime.js";
 
@@ -83,11 +92,37 @@ async function boot(): Promise<void> {
   const scene = resolveScene(pack);
 
   const images = new Map<string, HTMLImageElement>();
-  const backgroundUrl = store.resolve(scene.background.asset);
-  if (!backgroundUrl) {
-    throw new Error(`Не найден URL фонового ассета сцены: ${scene.background.asset}`);
+  if (scene.background) {
+    const backgroundUrl = store.resolve(scene.background.asset);
+    if (!backgroundUrl) {
+      throw new Error(`Не найден URL фонового ассета сцены: ${scene.background.asset}`);
+    }
+    images.set(scene.background.asset, await loadImage(backgroundUrl));
   }
-  images.set(scene.background.asset, await loadImage(backgroundUrl));
+
+  // Этап 7.3: JSON-ассеты тайловых уровней (загружаются из пака по data URL).
+  const levelAssets = new Map<string, LevelAsset>();
+  for (const levelEntry of pack.levels) {
+    const levelUrl = store.resolve(levelEntry.asset);
+    if (!levelUrl) throw new Error(`Не найден ассет уровня '${levelEntry.id}'`);
+    const parsedLevel = parseLevelJson(await loadTextAsset(levelUrl));
+    if (parsedLevel.id !== levelEntry.id) {
+      throw new Error(`Ассет уровня '${levelEntry.id}' содержит id '${parsedLevel.id}'`);
+    }
+    levelAssets.set(levelEntry.id, parsedLevel);
+  }
+  let levelRuntime: LevelRuntime | null = null;
+  if (scene.levelId) {
+    const levelAsset = levelAssets.get(scene.levelId);
+    if (!levelAsset) throw new Error(`Уровень сцены '${scene.levelId}' не найден в паке`);
+    levelRuntime = createLevelRuntime(levelAsset, {
+      viewport: { width: pack.viewport.width, height: pack.viewport.height },
+    });
+  }
+  const levelCanvas = document.createElement("canvas");
+  levelCanvas.width = pack.viewport.width;
+  levelCanvas.height = pack.viewport.height;
+  const levelContext = levelCanvas.getContext("2d");
 
   const spriteAtlases = new Map<string, SpriteAtlas>();
   const spriteImages = new Map<string, HTMLImageElement>();
@@ -149,21 +184,41 @@ async function boot(): Promise<void> {
     const activePad = Array.from(pads).find((pad) => pad !== null && pad.connected) ?? null;
     gamepad.setMask(gamepadMask(activePad));
 
+    const inputMask = keyboard.mask | gamepad.mask;
     loop.advance(deltaSeconds, (dt) => {
       // 7.2: анимации спрайтов сцены продвигаются детерминированно на фиксированном шаге.
       advanceSceneSprites(spriteRuntime.handles, dt * 1000);
+      // 7.3: время/камера/автопрокрутка/палитровые циклы уровня.
+      if (levelRuntime) advanceLevelRuntime(levelRuntime, dt, inputMask);
     });
 
-    drawSceneWithSprites(
-      drawContext,
-      pack,
-      scene,
-      (assetPath) => images.get(assetPath),
-      spriteRuntime.handles,
-    );
+    if (levelRuntime) {
+      const frame = renderLevelRuntime(levelRuntime);
+      if (levelContext) {
+        const imageData = levelContext.createImageData(frame.width, frame.height);
+        imageData.data.set(frame.data);
+        levelContext.putImageData(imageData, 0, 0);
+        drawContext.imageSmoothingEnabled = false;
+        drawContext.drawImage(levelCanvas as unknown as CanvasImageSource, 0, 0, pack.viewport.width, pack.viewport.height);
+      }
+      drawSceneSprites(drawContext, scene, spriteRuntime.handles);
+    } else {
+      drawSceneWithSprites(
+        drawContext,
+        pack,
+        scene,
+        (assetPath) => images.get(assetPath),
+        spriteRuntime.handles,
+      );
+    }
 
     const pressed = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
-    const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind}) · Sprites: ${
+    const levelStatus = levelRuntime
+      ? ` · Level: ${levelRuntime.level.id} camera ${Math.round(levelRuntime.camera.x)},${Math.round(
+          levelRuntime.camera.y,
+        )}`
+      : "";
+    const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind})${levelStatus} · Sprites: ${
       spriteRuntime.handles.length
     } · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"

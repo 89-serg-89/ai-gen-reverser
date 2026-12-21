@@ -197,7 +197,7 @@ describe("remake-pack: zod-схема Remake Pack (Этап 7.1)", () => {
     const pack = parseRemakePack(fullPack({ viewport: { width: 400, height: 300 } }));
     expect(pack.title).toBeUndefined();
     expect(pack.scenes).toHaveLength(1);
-    expect(pack.scenes[0].background.asset).toBe("assets/graphics/title.png");
+    expect(pack.scenes[0].background!.asset).toBe("assets/graphics/title.png");
     expect(pack.scenes[0].music).toBe("mainTheme");
     expect(pack.palettes[0].lines[0]).toEqual(["#000000", "#FFFFFF"]);
     expect(pack.audio.tracks[0].durationSeconds).toBe(12);
@@ -445,7 +445,7 @@ describe("remake runtime: фиксированный шаг, ввод и рен�
     };
     const fakeImage = { width: 320, height: 224 } as unknown as CanvasImageSource;
     const result = drawScene(ctx, pack, scene, (assetPath) =>
-      assetPath === scene.background.asset ? fakeImage : undefined,
+      assetPath === scene.background!.asset ? fakeImage : undefined,
     );
     expect(result).toEqual({ drawn: true });
     expect(ctx.imageSmoothingEnabled).toBe(false);
@@ -454,7 +454,7 @@ describe("remake runtime: фиксированный шаг, ввод и рен�
     expect(calls[1]).toEqual({ op: "drawImage", args: [fakeImage, 0, 0, 320, 224] });
 
     const missing = drawScene(ctx, pack, scene, () => undefined);
-    expect(missing).toEqual({ drawn: false, missingAsset: scene.background.asset });
+    expect(missing).toEqual({ drawn: false, missingAsset: scene.background!.asset });
   });
 });
 

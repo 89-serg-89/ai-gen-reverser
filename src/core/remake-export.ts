@@ -10,11 +10,14 @@ import {
   DEFAULT_REMAKE_VIEWPORT,
   REMAKE_PACK_SCHEMA_VERSION,
   isSafeRemakeAssetPath,
+  parseLevel,
   parseRemakePack,
   parseSpriteAtlas,
   remakeCallGraphSchema,
+  type LevelAsset,
   type RemakeAsset,
   type RemakeAudio,
+  type RemakeLevel,
   type RemakeLogic,
   type RemakePack,
   type RemakePalette,
@@ -547,6 +550,135 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     });
   }
 
+  // 3.6. Тайловые уровни (Этап 7.3): extracted/<game>/levels/<name>.{json,png}
+  //      и сцены kind="level" из levels.<name>, плюс палитра уровня в palettes[].
+  const levels: RemakeLevel[] = [];
+  const levelsDirAbs = path.join(gameDirAbs, "levels");
+  const configuredLevels =
+    config?.levels && typeof config.levels === "object" ? config.levels : undefined;
+  const configuredLevelNames = configuredLevels ? Object.keys(configuredLevels) : [];
+  const discoveredLevelNames: string[] = [];
+  if (fs.existsSync(levelsDirAbs) && fs.statSync(levelsDirAbs).isDirectory()) {
+    try {
+      for (const entry of fs.readdirSync(levelsDirAbs, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        discoveredLevelNames.push(entry.name.slice(0, -".json".length));
+      }
+    } catch {
+      // Нерегулярный/недоступный каталог — пропускаем сканирование.
+    }
+    discoveredLevelNames.sort((a, b) => a.localeCompare(b));
+  }
+  const levelNames = [...new Set([...configuredLevelNames, ...discoveredLevelNames])];
+  for (const levelName of levelNames) {
+    if (!identifierPattern.test(levelName)) {
+      warnings.push(`levels '${levelName}': invalid level id and was skipped`);
+      continue;
+    }
+    const metadataRel = `extracted/${game}/levels/${levelName}.json`;
+    const metadataBuffer = await readExtractedSource(metadataRel, `level '${levelName}' metadata`);
+    if (!metadataBuffer) {
+      if (configuredLevelNames.includes(levelName)) {
+        warnings.push(
+          `levels '${levelName}': level metadata not found (run extract-levels first); level skipped`,
+        );
+      }
+      continue;
+    }
+    let levelAsset: LevelAsset;
+    try {
+      levelAsset = parseLevel(JSON.parse(metadataBuffer.toString("utf-8")));
+    } catch (error) {
+      warnings.push(
+        `level '${levelName}': invalid level metadata (${error instanceof Error ? error.message : String(error)}); skipped`,
+      );
+      continue;
+    }
+    if (levelAsset.id !== levelName) {
+      warnings.push(
+        `level '${levelName}': metadata id '${levelAsset.id}' does not match file name; skipped`,
+      );
+      continue;
+    }
+    const copiedJson = await copyAsset(
+      metadataRel,
+      "levels",
+      "level",
+      "application/json",
+      `level.${levelName}.metadata`,
+      `${levelName}.json`,
+    );
+    if (!copiedJson) continue;
+
+    const previewRel = `extracted/${game}/levels/${levelName}.png`;
+    if (fs.existsSync(path.join(gameDirAbs, "levels", `${levelName}.png`))) {
+      await copyAsset(
+        previewRel,
+        "levels",
+        "level",
+        "image/png",
+        `level.${levelName}.preview`,
+        `${levelName}.png`,
+      );
+    }
+
+    const levelConfig = configuredLevels?.[levelName];
+    const paletteId = `level_${levelName}`;
+    if (!palettes.some((palette) => palette.id === paletteId)) {
+      palettes.push({ id: paletteId, lines: levelAsset.paletteLines });
+    }
+
+    let sceneIdForLevel: string | undefined;
+    const requestedSceneId = levelConfig?.sceneId ?? paletteId;
+    const requestedSceneTitle = levelConfig?.title ?? levelAsset.title ?? levelName;
+    if (!identifierPattern.test(requestedSceneId)) {
+      warnings.push(
+        `levels '${levelName}': invalid sceneId '${requestedSceneId}'; level scene was not created`,
+      );
+    } else {
+      const existingScene = scenes.find((scene) => scene.id === requestedSceneId);
+      if (existingScene) {
+        if (existingScene.levelId === levelName) {
+          sceneIdForLevel = requestedSceneId;
+        } else {
+          warnings.push(
+            `levels '${levelName}': scene id '${requestedSceneId}' already exists; level scene was not created`,
+          );
+        }
+      } else {
+        const scene: RemakeScene = {
+          id: requestedSceneId,
+          kind: "level",
+          title: requestedSceneTitle,
+          levelId: levelName,
+          paletteId,
+          sprites: [],
+        };
+        const requestedMusic = levelConfig?.music;
+        if (requestedMusic !== undefined) {
+          if (audio.tracks.some((track) => track.id === requestedMusic)) {
+            scene.music = requestedMusic;
+          } else {
+            warnings.push(
+              `levels '${levelName}': music '${requestedMusic}' not found in extracted tracks; ignored`,
+            );
+          }
+        }
+        scenes.push(scene);
+        sceneIdForLevel = requestedSceneId;
+      }
+    }
+
+    levels.push({
+      id: levelName,
+      ...(sceneIdForLevel !== undefined ? { sceneId: sceneIdForLevel } : {}),
+      title: requestedSceneTitle,
+      width: levelAsset.widthTiles * levelAsset.tileWidth,
+      height: levelAsset.heightTiles * levelAsset.tileHeight,
+      asset: copiedJson.path,
+    });
+  }
+
   const sceneSpritePlacements = config?.remake?.sceneSprites;
   if (sceneSpritePlacements !== undefined) {
     if (!Array.isArray(sceneSpritePlacements)) {
@@ -656,7 +788,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     tilesets: [],
     sprites,
     scenes,
-    levels: [],
+    levels,
     audio,
     logic,
     assets,

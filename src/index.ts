@@ -10,6 +10,7 @@ import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
 import { SpriteExtractorTool } from "./tools/sprite-extractor-tool.js";
+import { LevelExtractorTool } from "./tools/level-extractor-tool.js";
 import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
@@ -36,6 +37,7 @@ const KNOWN_COMMANDS = new Set([
   "inspect",
   "extract-graphics",
   "extract-sprites",
+  "extract-levels",
   "extract-sounds",
   "extract-midi",
   "extract-music",
@@ -60,6 +62,8 @@ Usage:
   node dist/index.js extract-graphics <rom-path>
   node dist/index.js extract-sprites <rom-path> [sprite-name]
     (Этап 7.2: спрайты graphics.sprites из конфига → PNG-атлас + JSON в extracted/<game>/graphics/sprites/)
+  node dist/index.js extract-levels <rom-path> [level-name]
+    (Этап 7.3: тайловые уровни levels из конфига → JSON + PNG-превью в extracted/<game>/levels/)
   node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
     (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
   node dist/index.js extract-sounds <rom-path>
@@ -133,6 +137,30 @@ function printSpriteExtraction(data: {
   }
 }
 
+function printLevelExtraction(data: {
+  levels: Array<{
+    name: string;
+    jsonPath: string;
+    pngPath: string;
+    width: number;
+    height: number;
+    layerCount: number;
+    tileCount: number;
+    hasCollision: boolean;
+    paletteCycles: number;
+  }>;
+}): void {
+  for (const level of data.levels) {
+    console.log(`Level saved: workspace/${formatWorkspacePath(level.jsonPath)}`);
+    console.log(`Level preview: workspace/${formatWorkspacePath(level.pngPath)}`);
+    console.log(
+      `Level '${level.name}': ${level.width}x${level.height}px, ${level.layerCount} layer(s), ${level.tileCount} tile(s), collision: ${
+        level.hasCollision ? "yes" : "no"
+      }, palette cycles: ${level.paletteCycles}`,
+    );
+  }
+}
+
 function printRemakeExport(result: RemakeExportResult): void {
   const pack = result.pack;
   console.log(`Remake pack: workspace/${formatWorkspacePath(result.absolutePackPath)}`);
@@ -143,7 +171,7 @@ function printRemakeExport(result: RemakeExportResult): void {
     }`,
   );
   console.log(
-    `Palettes: ${pack.palettes.length}, sprites: ${pack.sprites.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`,
+    `Palettes: ${pack.palettes.length}, sprites: ${pack.sprites.length}, levels: ${pack.levels.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`,
   );
   console.log(`Assets: ${pack.assets.length}`);
   for (const warning of result.warnings) console.log(`Warning: ${warning}`);
@@ -448,6 +476,31 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       printSpriteExtraction(result.data as Parameters<typeof printSpriteExtraction>[0]);
+      break;
+    }
+    case "extract-levels": {
+      messageBus.log("Main", "info", "Running level extraction...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      const levelConfigs = context.gameConfig?.levels;
+      if (!levelConfigs || Object.keys(levelConfigs).length === 0) {
+        console.error(`Error: levels is not defined in workspace/games-configs/${game}.json`);
+        process.exit(1);
+      }
+      const levelName = process.argv[4];
+      const toolArgs: Record<string, unknown> = {
+        romPath,
+        levels: levelConfigs,
+        game,
+      };
+      if (levelName) toolArgs.level = levelName;
+      const result = await new LevelExtractorTool().execute(toolArgs);
+      if (!result.success) {
+        console.error(`Level extraction failed: ${result.error}`);
+        process.exit(1);
+      }
+      printLevelExtraction(result.data as Parameters<typeof printLevelExtraction>[0]);
       break;
     }
     case "extract-sounds": {
@@ -793,6 +846,23 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Sprites: graphics.sprites is not defined; skipped");
+        }
+
+        const levelConfigs = context.gameConfig?.levels;
+        if (levelConfigs && Object.keys(levelConfigs).length > 0) {
+          const levelResult = await new LevelExtractorTool().execute({
+            romPath,
+            levels: levelConfigs,
+            game,
+          });
+          if (!levelResult.success) {
+            failed = true;
+            console.error(`Levels failed: ${levelResult.error}`);
+          } else {
+            printLevelExtraction(levelResult.data as Parameters<typeof printLevelExtraction>[0]);
+          }
+        } else {
+          console.log("Levels: levels is not defined; skipped");
         }
 
         try {

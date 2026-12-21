@@ -220,6 +220,73 @@ describe("CLI smoke: inspect", () => {
     expect(missingConfig.stderr).toMatch(/graphics\.sprites is not defined/);
   });
 
+  it("extract-levels извлекает JSON + PNG-превью уровня по levels конфига (Этап 7.3)", () => {
+    const rom = fs.readFileSync(ws.romPath);
+    const tiles = Buffer.alloc(2 * 32);
+    tiles.fill(0x11, 0, 32);
+    tiles.fill(0x22, 32, 64);
+    tiles.copy(rom, 0x4000);
+    for (let i = 0; i < 32; i++) rom.writeUInt16BE(0, 0x5000 + i * 2);
+    rom.writeUInt16BE(0x000e, 0x5000 + 2);
+    rom.writeUInt16BE(0x00e0, 0x5000 + 4);
+    // Plane 2x2: tile0, tile1, tile1, tile0.
+    for (const [index, word] of [0, 1, 1, 0].entries()) {
+      rom.writeUInt16BE(word, 0x6000 + index * 2);
+    }
+    fs.writeFileSync(ws.romPath, rom);
+
+    const configDir = path.join(ws.root, "games-configs");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "level-test.json"),
+      JSON.stringify({
+        id: "level-test",
+        name: "Level CLI Test",
+        romFile: "test.gen",
+        soundDriver: "GEMS",
+        knownCompression: ["none"],
+        levels: {
+          room: {
+            sceneId: "room_scene",
+            title: "Room",
+            tiles: { address: "0x4000", format: "none", count: 2 },
+            paletteSegments: [{ address: "0x5000", paletteCount: 1 }],
+            layers: [
+              { id: "background", plane: { address: "0x6000", format: "none", width: 2, height: 2 } },
+            ],
+            collision: { layer: "background" },
+          },
+        },
+      }),
+    );
+
+    const run = spawnSync(process.execPath, [distEntry, "extract-levels", ws.romPath, "room"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("Level saved: workspace/extracted/level-test/levels/room.json");
+    expect(run.stdout).toContain("Level preview: workspace/extracted/level-test/levels/room.png");
+    expect(run.stdout).toContain("Level 'room': 16x16px, 1 layer(s), 2 tile(s), collision: yes, palette cycles: 0");
+    const jsonPath = path.join(ws.root, "extracted", "level-test", "levels", "room.json");
+    const pngPath = path.join(ws.root, "extracted", "level-test", "levels", "room.png");
+    expect(fs.existsSync(jsonPath)).toBe(true);
+    expect(fs.existsSync(pngPath)).toBe(true);
+    const level = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
+    expect(level.id).toBe("room");
+    expect(level.collision.solid).toEqual([false, true, true, false]);
+
+    fs.rmSync(path.join(configDir, "level-test.json"));
+    const missingConfig = spawnSync(process.execPath, [distEntry, "extract-levels", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(missingConfig.status).toBe(1);
+    expect(missingConfig.stderr).toMatch(/levels is not defined/);
+  });
+
   it("search-knowledge ищет по базе знаний без ROM и требует запрос", () => {
     const found = spawnSync(process.execPath, [distEntry, "search-knowledge", "GEMS", "music", "bank"], {
       cwd: repoRoot,

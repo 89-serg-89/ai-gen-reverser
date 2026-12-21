@@ -241,6 +241,96 @@ export interface RemakeSceneSpriteConfig {
   playing?: boolean;
 }
 
+/** Этап 7.3: метатайлы слоя (plane-слова — индексы метатайлов, разворачиваются в сетку тайлов). */
+export interface LevelMetatileConfig {
+  widthTiles: number;
+  heightTiles: number;
+  /** Поток определений метатайлов (word-сетка widthTiles*heightTiles на метатайл, как plane). */
+  address: string | number;
+  format?: GraphicDataFormat;
+  count?: number;
+}
+
+export interface LevelLayerConfig {
+  id: string;
+  role?: "background" | "foreground" | "hud";
+  plane: PlaneConfig;
+  metatiles?: LevelMetatileConfig;
+  scroll?: {
+    factorX?: number;
+    factorY?: number;
+    autoX?: number;
+    autoY?: number;
+    wrapX?: boolean;
+    wrapY?: boolean;
+  };
+}
+
+export interface LevelCollisionConfig {
+  layer?: string;
+  /** Индексы твёрдых тайлов (после вычитания tileBase); без списка твёрдым считается любой ненулевой tile. */
+  solidTiles?: number[];
+  treatEmptyAsSolid?: boolean;
+}
+
+export interface LevelPaletteCycleConfig {
+  paletteLine: number;
+  start: number;
+  end: number;
+  speedMs?: number;
+  reverse?: boolean;
+}
+
+export interface LevelHudFontConfig {
+  /** Код первого символа (по умолчанию 32 — пробел). */
+  firstChar?: number;
+  /** Индекс тайла для первого символа; для символа c — tileOffset + (c - firstChar). */
+  tileOffset?: number;
+  /** Явная таблица: таблица[code - firstChar] = индекс тайла или null (пропуск). */
+  table?: Array<number | null>;
+  /** Шаг между символами в тайлах (по умолчанию 1). */
+  advanceTiles?: number;
+  /** Высота строки в тайлах (по умолчанию 1). */
+  lineHeightTiles?: number;
+}
+
+export interface LevelHudTextConfig {
+  text: string;
+  /** Экранные координаты в тайлах (левый верхний угол). */
+  x: number;
+  y: number;
+  paletteLine?: number;
+}
+
+export interface LevelHudConfig {
+  /** Размер HUD-слоя в тайлах (по умолчанию 40x28). */
+  widthTiles?: number;
+  heightTiles?: number;
+  font: LevelHudFontConfig;
+  texts?: LevelHudTextConfig[];
+  id?: string;
+}
+
+/** Этап 7.3: описание тайлового уровня в levels.<name>. */
+export interface LevelConfig {
+  sceneId?: string;
+  title?: string;
+  music?: string;
+  tiles: TileSourceConfig;
+  paletteSegments: PaletteSegmentConfig[];
+  layers: LevelLayerConfig[];
+  collision?: LevelCollisionConfig;
+  paletteCycles?: LevelPaletteCycleConfig[];
+  hud?: LevelHudConfig;
+  spawn?: { x: number; y: number };
+  /** Размер HUD/превью по умолчанию в тайлах (40x28). */
+  viewport?: { widthTiles?: number; heightTiles?: number };
+}
+
+export interface GameLevelsConfig {
+  [name: string]: LevelConfig;
+}
+
 export interface GameRemakeConfig {
   /** Название ремейка (по умолчанию name из конфига игры). */
   title?: string;
@@ -265,6 +355,8 @@ export interface GameConfig {
   graphics?: GameGraphicsConfig;
   sounds?: GameSoundConfig;
   logic?: GameLogicConfig;
+  /** Этап 7.3: именованные тайловые уровни (слои, коллизии, палитровые циклы, HUD). */
+  levels?: GameLevelsConfig;
   /** Этап 7.1: параметры экспорта Remake Pack и браузерного ремейка. */
   remake?: GameRemakeConfig;
   notes?: string;

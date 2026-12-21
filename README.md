@@ -139,6 +139,7 @@
 | `TileDecoderTool`         | реализован       | Декодирование тайлов/plane-слоёв в PNG (Dune LZSS, Kosinski, Nemesis, Enigma) |
 | `PaletteExtractorTool`    | реализован       | Извлечение палитры CRAM в JSON                                   |
 | `SpriteExtractorTool`     | реализован (7.2) | Спрайты Genesis (SAT/definitions) → PNG-атлас + JSON (frames/animations) |
+| `LevelExtractorTool`      | реализован (7.3) | Тайловые уровни (plane-тайлмапы, метатайлы, коллизии, палитровые циклы, HUD/шрифты) → JSON + PNG-превью |
 | `SoundDriverDetectorTool` | реализован (4.1) | Определение звукового драйвера (GEMS/SMPS/custom)               |
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
 | `LogicConverterTool`      | реализован (5.1) | Детерминированный перевод функции M68k (r2) в TypeScript-модуль  |
@@ -224,7 +225,7 @@ docker-compose run --rm ai-reverser analyze-logic "./workspace/roms/dune/Dune - 
 # Полный пайплайн: графика + звук + логика → report.md и manifest.json (Этап 5.3)
 docker-compose run --rm ai-reverser full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
-# ВСЯ распаковка одной командой: full-reverse + спрайты graphics.sprites + экспорт Remake Pack
+# ВСЯ распаковка одной командой: full-reverse + спрайты graphics.sprites + уровни levels + экспорт Remake Pack
 docker-compose run --rm ai-reverser extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
 # Поиск по базе знаний knowledge/ (Этап 6.2; RAG, без LLM и ROM)
@@ -238,6 +239,9 @@ docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0
 
 # Спрайты из graphics.sprites конфига в PNG-атлас + JSON (Этап 7.2)
 docker-compose run --rm ai-reverser extract-sprites "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Тайловые уровни из levels конфига в JSON + PNG-превью (Этап 7.3; если секция levels задана)
+docker-compose run --rm ai-reverser extract-levels "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 
 # Remake Pack из уже извлечённых ассетов (Этап 7.1; после full-reverse; ROM/LLM не нужны)
 docker-compose run --rm ai-reverser remake dune
@@ -265,6 +269,7 @@ workspace/extracted/dune/
 │   ├── title_screen.png # Заглавный экран
 │   ├── palette.json # Палитра
 │   └── sprites/ # Этап 7.2: <name>.png + <name>.json (спрайт-атласы)
+├── levels/ # Этап 7.3: <name>.json (тайлы/слои/коллизии/циклы/HUD) + <name>.png превью
 ├── sounds/
 │   ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
 │   └── main_theme.mid # MIDI главной темы (Этап 4.2)
@@ -284,7 +289,7 @@ workspace/extracted/dune/
 - `m68k-to-ts.md` — соглашения детерминированного перевода M68k → TypeScript, поддерживаемые инструкции/шаблоны и ограничения (реализовано, Этап 5.1)
 - `logic-patterns.md` — шаблоны игровой логики Genesis, сигнатуры `src/core/logic.ts`, формат `logic.functions`, LLM-контракт `LogicAnalyzerAgent` и `TeamLeadAgent` (реализовано, Этапы 5.2–5.3)
 - `genesis-memory-map.md` — карта памяти Sega Genesis (реализовано)
-- `vdp-registers.md` — регистры видеочипа VDP: SAT/спрайты, палитровые линии, формат спрайт-атласа, конфиг `graphics.sprites`, кратко тайлмапы/скролл/DMA (реализовано, Этап 7.2)
+- `vdp-registers.md` — регистры видеочипа VDP: SAT/спрайты, палитровые линии, формат спрайт-атласа, конфиг `graphics.sprites`, тайлмапы/скролл/параллакс, палитровые циклы, HUD/шрифты, карты коллизий и формат уровня (реализовано, Этапы 7.2–7.3)
 - `compression-algorithms.md` — алгоритмы сжатия Kosinski, Nemesis, Enigma: форматы потоков, конфигурация `graphics.titleScreen`, ограничения декодеров (реализовано, Этап 6)
 - `sound-drivers.md` — форматы GEMS, SMPS, Z80, детекция драйвера, формат музыкальных банков/треков Dune для MIDI и SoundHunterAgent (реализовано, Этапы 4.1–4.3)
 - `emulator.md` — M68k-эмулятор для валидации гипотез: запуск, адресное пространство, результат, поддерживаемые инструкции, ограничения и типовые сценарии (реализовано, Этап 6.3)
