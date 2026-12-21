@@ -212,7 +212,7 @@
 - Документация: `knowledge/vdp-registers.md` (тайлмапы/скролл/уровень/коллизии/HUD), `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
 - Тесты: `tests/levels.test.ts` (синтетическая фикстура: plane/`dune-lzss-list`/метатайлы, HUD, циклы, коллизии, golden SHA-256 кадра, рантайм, экспорт), CLI smoke `extract-levels` в `tests/cli-inspect.test.ts`, валидация `levels` в `tests/games-configs.test.ts`
 
-#### Этап 7.4: Звук ремейка — FM/PSG, SFX и браузерное воспроизведение (4–6 дней)
+#### ~~Этап 7.4: Звук ремейка — FM/PSG, SFX и браузерное воспроизведение~~ (реализовано)
 
 **Что делаем:**
 
@@ -221,6 +221,18 @@
 - Рантайм-менеджер аудио: музыка с циклами и сменой треков, SFX по событиям, громкость/пауза; тесты парсинга и детерминированного рендера (эталонные чанки/хэши).
 
 **Результат:** главная тема и хотя бы один SFX звучат в браузере без MIDI-плеера и внешних ассетов, с сохранением FM-тембра.
+
+**Реализовано (7.4):**
+
+- `src/core/midi.ts`: `parseGemsSongDetailed` (pan `0x6A`, SFX-триггеры `0x62`, frame-clock `0x6D` треки, `gemsTickToSeconds` по карте темпов) без изменения существующего MIDI-экспорта
+- `src/core/sound-bank.ts`: браузерно-безопасная zod-схема `SoundBank` (`schemaVersion: 1`, `patchSets[]`: FM-патчи YM2612 (`lfo`, `feedbackAlgorithm`, `panFms`, 4 оператора `dtMul/tl/ksAr/amD1r/d2r/d1lRr`), PSG tone/noise, DAC-патчи, PSG-записи, 8-bit PCM-сэмплы; `songs[]`: музыка/SFX, frame-clock, tempoEvents, tracks, notes с секундами/pan/instrument) + `parseSoundBank`/`validateSoundBank`
+- `src/core/audio-extract.ts`: разбор GEMS patch table (`0x27`-записи), PSG-таблицы (`0x20`), DAC-таблицы (12-байтные записи + PCM), сборка единого SoundBank из `sounds.patches`/`sounds.music`/`sounds.sfx`; `renderSoundBankSongToWav`
+- `src/core/audio-synth.ts`: детерминированный компактный синтезатор YM2612 (4-op FM, алгоритмы/feedback/огибающие/TL) + SN76489 PSG (tone/noise) + DAC-сэмплы; инкрементальный `SongSynthesizer` и `encodeWavPcm16` (браузерно-безопасен)
+- Конфиг: `sounds.patches.<set> { fmTableAddress, psgTableAddress?, pcmTableAddress? }`, `sounds.sfx.<key> { bankAddress, songId, durationTicks?, patches?, loop? }`, `sounds.music.<key>.patches?`; для Dune добавлены наборы `title`/`mission` и SFX `titleCue`/`missionSelect`
+- CLI `extract-audio <rom> [track-or-sfx]` (и `npm run extract-audio`): SoundBank JSON → `extracted/<game>/sounds/sound_bank.json`, WAV-рендер треков → `sounds/rendered/<key>.wav`; `SoundHunterAgent` пишет SoundBank JSON и возвращает `soundBankPath`/`sfx`/`patchSets`
+- Ремейк-пак/рантайм: `audio.soundBank?` + `audio.sfx[]`/`audio.patches[]` со ссылкой на SoundBank-ассет, `remake` копирует `sound_bank.json` в `assets/sounds/`; `src/remake/audio-runtime.ts` — `AudioEngine` (музыка с циклом/сменой/паузой, SFX по событиям, громкость) + браузерный адаптер `attachBrowserAudioOutput` (WebAudio ScriptProcessor); `main.ts` играет музыку сцены, SFX клавишами 1..N, пауза P
+- Документация: `knowledge/sound-drivers.md` (формат патчей/DAC/SFX и SoundBank), `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
+- Тесты: `tests/audio.test.ts` (патчи/таблицы/SoundBank/60Hz SFX/детерминизм рендера/WAV/AudioEngine/экспорт), CLI smoke `extract-audio` в `tests/cli-sound.test.ts`
 
 #### Этап 7.5: Логика как исполняемая модель и данные игры (5–7 дней)
 

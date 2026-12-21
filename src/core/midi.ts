@@ -715,3 +715,416 @@ export function convertGemsSongToMidi(
   const midi = buildMidiFromGemsSong(song, { title: options.title });
   return { midi, song };
 }
+
+
+/** Этап 7.4: детализированные события песни (для SoundBank/синтезатора). */
+export interface GemsDetailedNote {
+  track: number;
+  startTick: number;
+  endTick: number;
+  pitch: number;
+  velocity: number;
+  instrument: number | null;
+  pan: number;
+  frameClock: boolean;
+}
+
+export interface GemsDetailedTrack {
+  index: number;
+  startAddress: number;
+  startAddressHex: string;
+  notes: GemsDetailedNote[];
+  programChanges: GemsProgramChange[];
+  sfxTriggers: Array<{ tick: number; value: number }>;
+  stoppedAtTick?: number;
+  usesFrameClock: boolean;
+}
+
+export interface GemsDetailedSong {
+  bankAddress: number;
+  bankAddressHex: string;
+  songId: number;
+  headerAddress: number;
+  headerAddressHex: string;
+  trackCount: number;
+  durationTicks: number;
+  frameClock: boolean;
+  tracks: GemsDetailedTrack[];
+  tempoEvents: GemsTempoEvent[];
+  noteCount: number;
+}
+
+/**
+ * Расширенный парсер GEMS-песни: сохраняет pan, SFX-триггеры (0x62),
+ * frame-clock (0x6D) и сырые тики нот. MIDI-экспорт по-прежнему использует parseGemsSong.
+ */
+export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions): GemsDetailedSong {
+  const { bankAddress, songId } = options;
+  const durationTicks = options.durationTicks ?? DEFAULT_MIDI_DURATION_TICKS;
+  const maxSteps = options.maxSteps ?? 500_000;
+
+  if (!Number.isInteger(bankAddress) || bankAddress < 0 || bankAddress >= rom.length) {
+    throw new Error(`bankAddress out of bounds: 0x${bankAddress.toString(16)} (ROM size: ${rom.length})`);
+  }
+  if (!Number.isInteger(songId) || songId < 0) {
+    throw new Error(`songId must be a non-negative integer (got ${String(songId)})`);
+  }
+  if (!Number.isInteger(durationTicks) || durationTicks < 1 || durationTicks > 1_000_000) {
+    throw new Error(`durationTicks must be an integer in 1..1000000 (got ${String(durationTicks)})`);
+  }
+  if (!Number.isInteger(maxSteps) || maxSteps < 100) {
+    throw new Error(`maxSteps must be an integer >= 100 (got ${String(maxSteps)})`);
+  }
+
+  const tableOffset = bankAddress + songId * 2;
+  ensureRange(rom, tableOffset, 2, `song table entry ${songId}`);
+  const headerOffset = rom.readUInt16LE(tableOffset);
+  const headerAddress = bankAddress + headerOffset;
+  ensureRange(rom, headerAddress, 1, `song ${songId} header`);
+  const trackCount = rom[headerAddress];
+  if (trackCount === 0) {
+    throw new Error(`song ${songId} is empty (track count 0 at ${hexAddress(headerAddress)})`);
+  }
+  if (trackCount > GEMS_MAX_TRACKS) {
+    throw new Error(
+      `song ${songId} has invalid track count ${trackCount} at ${hexAddress(headerAddress)} (max ${GEMS_MAX_TRACKS})`,
+    );
+  }
+  ensureRange(rom, headerAddress + 1, trackCount * 2, `song ${songId} track table`);
+  const trackAddresses: number[] = [];
+  for (let i = 0; i < trackCount; i++) {
+    const offset = rom.readUInt16LE(headerAddress + 1 + i * 2);
+    const trackAddress = bankAddress + offset;
+    if (trackAddress < 0 || trackAddress >= rom.length) {
+      throw new Error(
+        `song ${songId} track ${i} address out of bounds: ${hexAddress(trackAddress)} (ROM size: ${rom.length})`,
+      );
+    }
+    trackAddresses.push(trackAddress);
+  }
+
+  const sharedTable = new Uint8Array(256);
+  interface DetailedTrackState {
+    index: number;
+    startAddress: number;
+    pos: number;
+    time: number;
+    delay: number;
+    gate: number;
+    instrument: number | null;
+    channelVolume: number;
+    pan: number;
+    steps: number;
+    stoppedAtTick?: number;
+    usesFrameClock: boolean;
+    done: boolean;
+    loops: Array<{ count: number; pos: number }>;
+    rawNotes: Array<Omit<GemsDetailedNote, "velocity" | "frameClock">>;
+    programChanges: GemsProgramChange[];
+    sfxTriggers: Array<{ tick: number; value: number }>;
+    tempoEvents: Array<{ tick: number; value: number }>;
+    globalVolumeEvents: Array<{ tick: number; value: number }>;
+  }
+  const states: DetailedTrackState[] = trackAddresses.map((address, index) => ({
+    index,
+    startAddress: address,
+    pos: address,
+    time: 0,
+    delay: 0,
+    gate: 0,
+    instrument: null,
+    channelVolume: 0,
+    pan: 0x40,
+    steps: 0,
+    usesFrameClock: false,
+    done: false,
+    loops: [],
+    rawNotes: [],
+    programChanges: [],
+    sfxTriggers: [],
+    tempoEvents: [],
+    globalVolumeEvents: [],
+  }));
+
+  const readByte = (state: DetailedTrackState): number => {
+    if (state.pos < 0 || state.pos >= rom.length) {
+      throw new Error(
+        `song ${songId} track ${state.index} pointer out of bounds: ${hexAddress(state.pos)} (ROM size: ${rom.length})`,
+      );
+    }
+    const byte = rom[state.pos];
+    state.pos += 1;
+    return byte;
+  };
+
+  const processToken = (state: DetailedTrackState): void => {
+    state.steps += 1;
+    if (state.steps > maxSteps) {
+      throw new Error(
+        `song ${songId} track ${state.index} exceeded maxSteps=${maxSteps} (possible zero-delay loop) at tick ${state.time}`,
+      );
+    }
+    const token = readByte(state);
+    if (token < 0x60) {
+      const noteLength = state.gate > 0 ? state.gate : state.delay > 0 ? state.delay : 1;
+      state.rawNotes.push({
+        track: state.index,
+        startTick: state.time,
+        endTick: state.time + noteLength,
+        pitch: clamp(token + GEMS_NOTE_PITCH_OFFSET, 0, 127),
+        instrument: state.instrument,
+        pan: state.pan,
+      });
+      state.time += state.delay;
+      return;
+    }
+    if (token < 0x80) {
+      const command = token - 0x60;
+      switch (command) {
+        case 0:
+          state.stoppedAtTick = state.time;
+          state.time = durationTicks;
+          state.done = true;
+          return;
+        case 1: {
+          const value = readByte(state);
+          state.instrument = value;
+          state.programChanges.push({ tick: state.time, instrument: value });
+          state.time += state.delay;
+          return;
+        }
+        case 2: {
+          const value = readByte(state);
+          state.sfxTriggers.push({ tick: state.time, value });
+          state.time += state.delay;
+          return;
+        }
+        case 10: {
+          const value = readByte(state);
+          state.pan = value;
+          state.time += state.delay;
+          return;
+        }
+        case 6:
+        case 7:
+        case 9:
+        case 11:
+        case 14:
+          readByte(state);
+          state.time += state.delay;
+          return;
+        case 3:
+          state.time += state.delay;
+          return;
+        case 4: {
+          const count = readByte(state);
+          state.loops.push({ count, pos: state.pos });
+          return;
+        }
+        case 5: {
+          const entry = state.loops[state.loops.length - 1];
+          if (!entry) {
+            state.time += state.delay;
+            return;
+          }
+          if (entry.count === 0x7f) {
+            state.pos = entry.pos;
+            return;
+          }
+          entry.count -= 1;
+          if (entry.count <= 0) {
+            state.loops.pop();
+            return;
+          }
+          state.pos = entry.pos;
+          return;
+        }
+        case 8: {
+          const value = readByte(state);
+          state.tempoEvents.push({ tick: state.time, value });
+          state.time += state.delay;
+          return;
+        }
+        case 12:
+          readByte(state);
+          readByte(state);
+          state.time += state.delay;
+          return;
+        case 13:
+          state.usesFrameClock = true;
+          state.time += state.delay;
+          return;
+        case 15: {
+          const lo = readByte(state);
+          const hi = readByte(state);
+          const signed = (lo | (hi << 8)) << 16 >> 16;
+          state.pos += signed;
+          return;
+        }
+        case 16: {
+          const index = readByte(state);
+          const value = readByte(state);
+          sharedTable[index & 0xff] = value & 0xff;
+          state.time += state.delay;
+          return;
+        }
+        case 17: {
+          const index = readByte(state);
+          const op = readByte(state);
+          const value = readByte(state);
+          const jumpOffset = readByte(state);
+          const current = sharedTable[index & 0xff];
+          let take: boolean;
+          switch (op) {
+            case 1:
+              take = value === current;
+              break;
+            case 2:
+              take = value >= current;
+              break;
+            case 3:
+              take = value > current;
+              break;
+            case 4:
+              take = value <= current;
+              break;
+            case 5:
+              take = value < current;
+              break;
+            case 6:
+              take = value !== current;
+              break;
+            default:
+              take = false;
+          }
+          if (take) state.pos += jumpOffset;
+          return;
+        }
+        case 18: {
+          const selector = readByte(state);
+          const value = readByte(state);
+          if (selector === 4) {
+            state.globalVolumeEvents.push({ tick: state.time, value });
+          } else if (selector === 5) {
+            state.channelVolume = value;
+          }
+          state.time += state.delay;
+          return;
+        }
+        default:
+          return;
+      }
+    }
+    if (token < 0xc0) {
+      let value = token & 0x3f;
+      while (state.pos < rom.length && rom[state.pos] >= 0x80 && rom[state.pos] <= 0xbf) {
+        const next = readByte(state);
+        value = value * 64 + (next & 0x3f);
+      }
+      state.gate = value;
+      return;
+    }
+    let value = token & 0x3f;
+    while (state.pos < rom.length && rom[state.pos] >= 0xc0 && rom[state.pos] <= 0xff) {
+      const next = readByte(state);
+      value = value * 64 + (next & 0x3f);
+    }
+    state.delay = value;
+  };
+
+  while (true) {
+    let currentTick = Infinity;
+    for (const state of states) {
+      if (state.done) continue;
+      if (state.time < durationTicks && state.time < currentTick) currentTick = state.time;
+    }
+    if (!Number.isFinite(currentTick)) break;
+    for (const state of states) {
+      if (state.done || state.time !== currentTick) continue;
+      while (!state.done && state.time === currentTick && state.time < durationTicks) {
+        processToken(state);
+      }
+    }
+  }
+
+  const tempoByTick = new Map<number, number>();
+  for (const state of states) {
+    for (const event of state.tempoEvents) {
+      if (event.tick < durationTicks) tempoByTick.set(event.tick, event.value);
+    }
+  }
+  if (!tempoByTick.has(0)) tempoByTick.set(0, GEMS_DEFAULT_TEMPO_VALUE);
+  const tempoEvents: GemsTempoEvent[] = [];
+  let lastTempoValue: number | undefined;
+  for (const tick of [...tempoByTick.keys()].sort((a, b) => a - b)) {
+    const value = tempoByTick.get(tick)!;
+    if (lastTempoValue !== undefined && value === lastTempoValue) continue;
+    tempoEvents.push(tempoEventFromValue(tick, value));
+    lastTempoValue = value;
+  }
+
+  const globalVolumeByTick = new Map<number, number>();
+  for (const state of states) {
+    for (const event of state.globalVolumeEvents) {
+      if (event.tick <= durationTicks) globalVolumeByTick.set(event.tick, event.value);
+    }
+  }
+  const globalVolumeTicks = [...globalVolumeByTick.keys()].sort((a, b) => a - b);
+  const globalVolumeAt = (tick: number): number => {
+    let value = GEMS_DEFAULT_GLOBAL_VOLUME;
+    for (const eventTick of globalVolumeTicks) {
+      if (eventTick > tick) break;
+      value = globalVolumeByTick.get(eventTick)!;
+    }
+    return value;
+  };
+
+  const tracks: GemsDetailedTrack[] = states.map((state) => ({
+    index: state.index,
+    startAddress: state.startAddress,
+    startAddressHex: hexAddress(state.startAddress),
+    notes: state.rawNotes.map((note) => ({
+      ...note,
+      velocity: clamp(state.channelVolume + globalVolumeAt(note.startTick), 1, 127),
+      frameClock: state.usesFrameClock,
+    })),
+    programChanges: state.programChanges,
+    sfxTriggers: state.sfxTriggers,
+    stoppedAtTick: state.stoppedAtTick,
+    usesFrameClock: state.usesFrameClock,
+  }));
+  const noteCount = tracks.reduce((sum, track) => sum + track.notes.length, 0);
+  return {
+    bankAddress,
+    bankAddressHex: hexAddress(bankAddress),
+    songId,
+    headerAddress,
+    headerAddressHex: hexAddress(headerAddress),
+    trackCount,
+    durationTicks,
+    frameClock: tracks.some((track) => track.usesFrameClock),
+    tracks,
+    tempoEvents,
+    noteCount,
+  };
+}
+
+/** Переводит тик драйвера в секунды по карте темпов (60Hz VBLANK). */
+export function gemsTickToSeconds(tick: number, tempoEvents: GemsTempoEvent[]): number {
+  if (tick <= 0) return 0;
+  let seconds = 0;
+  let previousTick = 0;
+  let increment = tempoIncrementFromValue(GEMS_DEFAULT_TEMPO_VALUE);
+  for (const event of tempoEvents) {
+    if (event.tick >= tick) break;
+    if (event.tick > previousTick) {
+      seconds += (event.tick - previousTick) * (256 / (GEMS_VBLANK_HZ * increment));
+      previousTick = event.tick;
+    }
+    increment = event.tempoIncrement;
+  }
+  if (tick > previousTick) {
+    seconds += (tick - previousTick) * (256 / (GEMS_VBLANK_HZ * increment));
+  }
+  return seconds;
+}

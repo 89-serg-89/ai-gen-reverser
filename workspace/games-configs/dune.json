@@ -102,12 +102,41 @@
       "address": "0x002952",
       "size": 6282
     },
+    "patches": {
+      "title": {
+        "fmTableAddress": "0x0D02AE",
+        "psgTableAddress": "0x0D0251",
+        "pcmTableAddress": "0x0C8160"
+      },
+      "mission": {
+        "fmTableAddress": "0x0FE2B6",
+        "psgTableAddress": "0x0FE185",
+        "pcmTableAddress": "0x0D06BF"
+      }
+    },
     "music": {
       "mainTheme": {
         "title": "Dune Main Theme",
         "bankAddress": "0x0CF970",
         "songId": 0,
-        "durationTicks": 3072
+        "durationTicks": 3072,
+        "patches": "title"
+      }
+    },
+    "sfx": {
+      "titleCue": {
+        "title": "Dune Title Cue",
+        "bankAddress": "0x0CF970",
+        "songId": 10,
+        "durationTicks": 120,
+        "patches": "title"
+      },
+      "missionSelect": {
+        "title": "Dune Mission Select SFX",
+        "bankAddress": "0x0F6363",
+        "songId": 20,
+        "durationTicks": 120,
+        "patches": "mission"
       }
     }
   },

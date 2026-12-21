@@ -56,6 +56,20 @@
         color: #9aa3b2;
         text-align: center;
       }
+      #audio-button {
+        display: none;
+        padding: 6px 12px;
+        border: 1px solid #2f7a5c;
+        border-radius: 6px;
+        background: #173326;
+        color: #b9f5d8;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #audio-button:hover {
+        background: #1f4634;
+      }
       #error {
         display: none;
         max-width: 640px;
@@ -73,6 +87,7 @@
     <h1 id="heading">Remake Runtime</h1>
     <div id="stage"><canvas id="screen" width="320" height="224"></canvas></div>
     <div id="status">Загрузка пака...</div>
+    <button id="audio-button" type="button">🔇 Включить звук</button>
     <div id="error" role="alert"></div>
     <!-- RUNTIME_SCRIPT -->
   </body>

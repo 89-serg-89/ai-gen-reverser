@@ -14,6 +14,7 @@
     "extract-sounds": "node dist/index.js extract-sounds",
     "extract-midi": "node dist/index.js extract-midi",
     "extract-music": "node dist/index.js extract-music",
+    "extract-audio": "node dist/index.js extract-audio",
     "analyze-function": "node dist/index.js analyze-function",
     "analyze-logic": "node dist/index.js analyze-logic",
     "full-reverse": "node dist/index.js full-reverse",

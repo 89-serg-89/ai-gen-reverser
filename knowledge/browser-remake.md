@@ -33,7 +33,7 @@ node scripts/build-web.mjs sonic
 | `sprites` | `[{ id, asset (PNG), metadata (JSON атласа), width, height, animations[], paletteId? }]` (7.2) | — |
 | `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music?, sprites: [...] }`; `sprites[]` — размещения анимированных спрайтов (7.2) | меню/уровни/катсцены |
 | `levels` | `[{ id, sceneId?, title, width, height, asset }]` (7.3: JSON-ассет уровня: тайлы, слои, коллизии, палитровые циклы, HUD) | — |
-| `audio` | `{ tracks: [{ id, asset, format: "midi", ... }], sfx: [], patches: [] }` | YM2612/PSG/SFX (7.4) |
+| `audio` | `{ tracks: [{ id, asset, format: "midi"\|"wav"\|"soundbank", ... }], sfx: [{ id, asset, format? }], patches: [{ id, asset, format? }], soundBank?: asset }`; `soundBank` — ассет `assets/sounds/sound_bank.json` (7.4), `sfx`/`patches` ссылаются на него | — |
 | `logic` | функции из `manifest.logic.functions` + `callGraph?` | исполняемая модель (7.5) |
 | `assets` | `[{ path, kind, mediaType, bytes, sha256 }]` | все бинарные/текстовые ассеты пака |
 | `warnings` | предупреждения экспорта/манифеста | — |
@@ -115,7 +115,27 @@ node scripts/build-web.mjs sonic
   камера за игроком, физика и игровой цикл — 7.5–7.6.
 - Анимации спрайтов/уровня задаются в конфиге, автоматическое восстановление из кода не
   реализовано; переключение анимаций логикой — 7.5–7.6.
-- Звук в рантайме пока не воспроизводится (MIDI-файл только включён в пак как ассет); FM/PSG-синтез — 7.4.
+- Звук (7.4): в пак встраивается SoundBank JSON; браузерный рантайм синтезирует YM2612 4-op FM + SN76489 PSG + DAC-сэмплы через `AudioEngine`/`SongSynthesizer` (WebAudio ScriptProcessor). MIDI/WAV-ассеты остаются в паке для совместимости/внешних плееров; точное соответствие аппаратному YM2612 (LFO/SSG-EG/точные тайминги Z80) не моделируется, PSG-патчи Dune аппроксимированы (tone/noise + огибающая).
 - Логика включена в пак как исходники TS и граф вызовов без исполнения в рантайме — 7.5–7.6.
 - Игровой слой (меню/миссия/победа/поражение) и headless-регрессии — 7.6–7.7; экспорт одной командой — 7.8.
 - Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites`/`levels` в конфиг, выполнить `extract-sprites`/`extract-levels <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.
+
+## Звук ремейка (Этап 7.4): SoundBank, FM/PSG-синтез, SFX
+
+- Конфиг: `sounds.patches.<set> { fmTableAddress, psgTableAddress?, pcmTableAddress? }`,
+  `sounds.music.<key>.patches?`, `sounds.sfx.<key> { title?, bankAddress, songId, durationTicks?, patches?, loop? }`.
+  Подробности формата GEMS-патчей/DAC/SFX — в `knowledge/sound-drivers.md` (раздел 9).
+- `node dist/index.js extract-audio <rom> [track-or-sfx]` (`npm run extract-audio`) собирает
+  `extracted/<game>/sounds/sound_bank.json` (единый `SoundBank`: патчи FM/PSG/DAC, PCM-сэмплы,
+  музыка и SFX с нотами в секундах) и рендерит WAV в `extracted/<game>/sounds/rendered/*.wav`.
+- Экспорт `remake <game>` копирует `sound_bank.json` в `assets/sounds/`, заполняет
+  `audio.soundBank`, `audio.sfx[]` и `audio.patches[]`; сцена выбирает музыку через `scene.music`
+  (id песни SoundBank). MIDI-треки остаются в `audio.tracks[]`.
+- Рантайм (`src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл/смена/пауза),
+  SFX по событиям и громкостью; `attachBrowserAudioOutput` подключает его к WebAudio
+  (`ScriptProcessorNode`, `resume()` по первому жесту). `src/core/audio-synth.ts` — общий
+  детерминированный синтезатор для Node-WAV и браузера: FM-алгоритмы 0..7, feedback, DT/MUL,
+  TL и огибающие операторов, PSG tone/noise, DAC-сэмплы. В `main.ts` музыка сцены запускается
+  автоматически, SFX — клавишами `1..N`, пауза — `P`.
+- Ограничения: синтезатор — компактная детерминированная модель, а не побитовая эмуляция
+  YM2612/Z80 (LFO/SSG-EG/точные частотные таблицы и PSG-огибающие Dune аппроксимированы).

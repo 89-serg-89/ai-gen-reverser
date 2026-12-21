@@ -101,6 +101,80 @@ describe("CLI smoke: extract-midi / extract-sounds", () => {
     expect(fs.existsSync(path.join(ws.root, "roms", "evil.mid"))).toBe(false);
   });
 
+  it("extract-audio пишет SoundBank JSON и WAV-рендер", () => {
+    const rom = fs.readFileSync(ws.romPath);
+    // FM patch table (1 запись: тип 0, 0x27 байт), PSG table (1 запись), DAC table (1 сэмпл).
+    const patchBase = 0x5000;
+    const rec = Buffer.alloc(0x27);
+    rec[0] = 0;
+    rec[1] = 0x0f;
+    rec[2] = 0x00;
+    rec[3] = 0x30;
+    rec[4] = 0xc0;
+    for (let op = 0; op < 4; op++) {
+      const base = 5 + op * 6;
+      rec[base] = 1;
+      rec[base + 1] = 0x10 + op;
+      rec[base + 2] = 0x1f;
+      rec[base + 3] = 0x0f;
+      rec[base + 4] = 1;
+      rec[base + 5] = 0x0f;
+    }
+    // 6 записей: синтетический трек использует instrument 5.
+    rom.writeUInt16LE(12, patchBase);
+    for (let i = 0; i < 6; i++) {
+      rom.writeUInt16LE(12 + i * 0x27, patchBase + i * 2);
+      rec.copy(rom, patchBase + 12 + i * 0x27);
+    }
+    const psgBase = 0x5200;
+    rom.writeUInt16LE(2, psgBase);
+    rom.writeUInt16LE(2, psgBase + 2);
+    Buffer.from([0, 0, 5, 0x0c, 0xfe, 5]).copy(rom, psgBase + 2);
+    const dacBase = 0x5300;
+    rom[dacBase] = 0x45;
+    rom.writeUInt32LE(12, dacBase + 1);
+    rom.writeUInt32LE(16, dacBase + 6);
+    for (let i = 0; i < 16; i++) rom[dacBase + 12 + i] = 128 + i;
+    fs.writeFileSync(ws.romPath, rom);
+
+    const configPath = path.join(ws.root, "games-configs", "test-game.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    config.sounds.patches = {
+      main: { fmTableAddress: "0x5000", psgTableAddress: "0x5200", pcmTableAddress: "0x5300" },
+    };
+    config.sounds.music.mainTheme.patches = "main";
+    config.sounds.music.mainTheme.songId = 0;
+    config.sounds.sfx = {
+      testSfx: { bankAddress: "0x7000", songId: 0, durationTicks: 100, patches: "main" },
+    };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    const run = spawnSync(process.execPath, [distEntry, "extract-audio", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(0);
+    const bankPath = path.join(ws.root, "extracted", "test-game", "sounds", "sound_bank.json");
+    expect(fs.existsSync(bankPath)).toBe(true);
+    const bank = JSON.parse(fs.readFileSync(bankPath, "utf-8"));
+    expect(bank.patchSets[0].patches).toHaveLength(6);
+    expect(bank.songs.map((song: { id: string }) => song.id)).toEqual(["mainTheme", "testSfx"]);
+    for (const name of ["main_theme.wav", "test_sfx.wav"]) {
+      const wavPath = path.join(ws.root, "extracted", "test-game", "sounds", "rendered", name);
+      expect(fs.existsSync(wavPath)).toBe(true);
+      expect(fs.readFileSync(wavPath).subarray(0, 4).toString("ascii")).toBe("RIFF");
+    }
+    const single = spawnSync(process.execPath, [distEntry, "extract-audio", ws.romPath, "testSfx"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(single.status).toBe(0);
+    const filtered = JSON.parse(fs.readFileSync(bankPath, "utf-8"));
+    expect(filtered.songs.map((song: { id: string }) => song.id)).toEqual(["testSfx"]);
+  });
+
   it("extract-sounds при конфликте подсказки отдаёт структурное семейство ROM и hintConflict", () => {
     const configPath = path.join(ws.root, "games-configs", "test-game.json");
     const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));

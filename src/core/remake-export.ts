@@ -26,6 +26,7 @@ import {
   type RemakeSprite,
   type SpriteAtlas,
 } from "./remake-pack.js";
+import { validateSoundBank } from "./sound-bank.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "../tools/path-guard.js";
 
 export interface RemakeExportOptions {
@@ -445,6 +446,52 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       format: "midi",
       ...(typeof track.durationSeconds === "number" ? { durationSeconds: track.durationSeconds } : {}),
     });
+  }
+
+  // Этап 7.4: SoundBank JSON (FM/PSG/PCM-патчи, ноты, SFX) для браузерного синтезатора.
+  {
+    const soundBankRel = `extracted/${game}/sounds/sound_bank.json`;
+    const soundBankBuffer = await readExtractedSource(soundBankRel, "sounds.sound_bank");
+    if (soundBankBuffer) {
+      let parsedJson: unknown;
+      let valid = false;
+      try {
+        parsedJson = JSON.parse(soundBankBuffer.toString("utf-8"));
+        const checked = validateSoundBank(parsedJson);
+        if (checked.success) {
+          valid = true;
+          audio.soundBank = "assets/sounds/sound_bank.json";
+          for (const song of checked.bank.songs) {
+            if (song.kind === "sfx") {
+              audio.sfx.push({ id: song.id, asset: "assets/sounds/sound_bank.json", format: "soundbank" });
+            }
+          }
+          for (const patchSet of checked.bank.patchSets) {
+            audio.patches.push({ id: patchSet.id, asset: "assets/sounds/sound_bank.json", format: "soundbank" });
+          }
+        } else {
+          warnings.push(`sounds.sound_bank: invalid SoundBank (${checked.errors.join("; ")})`);
+        }
+      } catch (error) {
+        warnings.push(
+          `sounds.sound_bank: failed to parse JSON (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+      if (valid) {
+        const copied = await copyAsset(
+          soundBankRel,
+          "sounds",
+          "audio",
+          "application/json",
+          "sounds.sound_bank",
+        );
+        if (!copied) {
+          delete audio.soundBank;
+          audio.sfx = audio.sfx.filter((event) => event.format !== "soundbank");
+          audio.patches = audio.patches.filter((event) => event.format !== "soundbank");
+        }
+      }
+    }
   }
 
   // Привязка музыки к заглавному экрану.

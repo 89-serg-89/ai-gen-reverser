@@ -20,9 +20,10 @@ import { TeamLeadAgent } from "./agents/team-lead-agent.js";
 import { FullReverseAgent, type FullReverseResult } from "./agents/full-reverse-agent.js";
 import { createOptionalLLM } from "./core/llm-provider.js";
 import { formatKnowledgeMatches, searchKnowledge } from "./core/knowledge.js";
-import { getWorkspaceRoot } from "./tools/path-guard.js";
+import { getWorkspaceRoot, resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./tools/path-guard.js";
 import { toSnakeCase } from "./core/text.js";
 import { parseAddress } from "./core/gfx.js";
+import { buildSoundBankFromConfig, renderSoundBankSongToWav } from "./core/audio-extract.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
@@ -41,6 +42,7 @@ const KNOWN_COMMANDS = new Set([
   "extract-sounds",
   "extract-midi",
   "extract-music",
+  "extract-audio",
   "analyze-logic",
   "full-reverse",
   "extract-all",
@@ -72,6 +74,8 @@ Usage:
     (Этап 4.2: MIDI из sounds.music.<track-name> конфига; по умолчанию mainTheme -> main_theme.mid)
   node dist/index.js extract-music <rom-path> [track-name]
     (Этап 4.3: SoundHunterAgent — все треки sounds.music или LLM-поиск банка/трека)
+  node dist/index.js extract-audio <rom-path> [track-or-sfx-name]
+    (Этап 7.4: FM/PSG/PCM-патчи + SFX/60Hz-треки → SoundBank JSON и WAV-рендер в extracted/<game>/sounds/)
   node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
     (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
   node dist/index.js analyze-logic <rom-path> [function-name]
@@ -623,8 +627,111 @@ async function main(): Promise<void> {
             `Track '${track.key}': ${track.trackCount} tracks, ${track.noteCount} notes, ${track.durationSeconds}s (${track.tempoEventCount} tempo events, source: ${result.source})`,
           );
         }
+        if (result.soundBankPath) {
+          console.log(`SoundBank saved: workspace/${formatWorkspacePath(result.soundBankPath)}`);
+          if (result.sfx) {
+            for (const sfx of result.sfx) {
+              console.log(
+                `SFX '${sfx.key}': ${sfx.noteCount} notes, ${sfx.durationSeconds}s${sfx.frameClock ? " (60Hz frame clock)" : ""}`,
+              );
+            }
+          }
+        }
       } catch (error) {
         console.error(`Music extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      break;
+    }
+    case "extract-audio": {
+      messageBus.log("Main", "info", "Extracting SoundBank (patches/SFX) and rendering WAV...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      if (!game) {
+        console.error("Error: current game is not resolved");
+        process.exit(1);
+      }
+      const gameConfig = context.gameConfig;
+      if (!gameConfig?.sounds?.patches || Object.keys(gameConfig.sounds.patches).length === 0) {
+        console.error(
+          `Error: game '${game}' has no sounds.patches in games-configs/<game>.json. Add sounds.patches.<set> { fmTableAddress, psgTableAddress?, pcmTableAddress? }.`,
+        );
+        process.exit(1);
+      }
+      const filterKey = process.argv[4];
+      try {
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        const musicKey =
+          filterKey && gameConfig.sounds.music && Object.hasOwn(gameConfig.sounds.music, filterKey)
+            ? filterKey
+            : undefined;
+        const sfxKey =
+          filterKey && gameConfig.sounds.sfx && Object.hasOwn(gameConfig.sounds.sfx, filterKey)
+            ? filterKey
+            : undefined;
+        if (filterKey && !musicKey && !sfxKey) {
+          throw new Error(`Track or SFX '${filterKey}' is not defined in sounds.music/sounds.sfx`);
+        }
+        const built = buildSoundBankFromConfig({
+          rom,
+          game,
+          sounds: gameConfig.sounds,
+          musicKey,
+          sfxKey,
+          includeMusic: filterKey ? musicKey !== undefined : true,
+          includeSfx: filterKey ? sfxKey !== undefined : true,
+          parseAddress,
+        });
+        const bank = built.bank;
+        const bankRel = `extracted/${game}/sounds/sound_bank.json`;
+        const bankAbs = await resolveExtractedOutputPath(bankRel);
+        fs.mkdirSync(path.dirname(bankAbs), { recursive: true });
+        fs.writeFileSync(bankAbs, `${JSON.stringify(bank, null, 2)}\n`, "utf-8");
+        console.log(`SoundBank saved: workspace/${formatWorkspacePath(bankAbs)}`);
+        for (const patchSet of bank.patchSets) {
+          const fm = patchSet.patches.filter((patch) => patch.kind === "fm").length;
+          const psg = patchSet.patches.filter((patch) => patch.kind === "psg").length;
+          const dac = patchSet.patches.filter((patch) => patch.kind === "dac").length;
+          console.log(
+            `Patch set '${patchSet.id}': ${patchSet.patches.length} patches (FM ${fm}, PSG ${psg}, DAC ${dac}), DAC samples: ${patchSet.dacSamples?.length ?? 0}`,
+          );
+        }
+        for (const song of bank.songs) {
+          const wavRel = `extracted/${game}/sounds/rendered/${toSnakeCase(song.id) || "song"}.wav`;
+          const wavAbs = await resolveExtractedOutputPath(wavRel);
+          fs.mkdirSync(path.dirname(wavAbs), { recursive: true });
+          const rendered = renderSoundBankSongToWav(bank, song.id, { sampleRate: 22050 });
+          fs.writeFileSync(wavAbs, rendered.wav);
+          sharedContext.addExtractedAsset({
+            type: "sound",
+            format: "wav",
+            path: wavRel,
+            metadata: {
+              kind: song.kind,
+              key: song.id,
+              durationSeconds: song.durationSeconds,
+              sampleRate: rendered.sampleRate,
+              bytes: rendered.wav.length,
+            },
+          });
+          console.log(
+            `Song '${song.id}' (${song.kind}): ${song.notes.length} notes, ${song.durationSeconds}s, WAV ${rendered.wav.length} bytes -> workspace/${formatWorkspacePath(wavAbs)}`,
+          );
+        }
+        sharedContext.addExtractedAsset({
+          type: "sound",
+          format: "soundbank",
+          path: bankRel,
+          metadata: {
+            kind: "soundBank",
+            patchSets: bank.patchSets.map((set) => set.id),
+            songs: bank.songs.length,
+          },
+        });
+      } catch (error) {
+        console.error(`Audio extraction failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
       break;

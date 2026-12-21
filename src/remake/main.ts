@@ -18,6 +18,13 @@ import {
   renderLevelRuntime,
   type LevelRuntime,
 } from "./level-runtime.js";
+import { parseSoundBankJson, type SoundBank } from "../core/sound-bank.js";
+import {
+  attachBrowserAudioOutput,
+  AudioEngine,
+  createBrowserAudioContext,
+  type BrowserAudioOutput,
+} from "./audio-runtime.js";
 import { createMapAssetStore, findMissingPackAssets, resolveScene } from "./pack-loader.js";
 import { computeIntegerScale, type RemakeDrawContext } from "./renderer.js";
 import {
@@ -148,6 +155,94 @@ async function boot(): Promise<void> {
     console.warn(`Отсутствуют спрайты сцены: ${spriteRuntime.missing.join(", ")}`);
   }
 
+  // Этап 7.4: SoundBank + браузерный FM/PSG-синтезатор и аудио-менеджер.
+  let soundBank: SoundBank | null = null;
+  if (pack.audio.soundBank) {
+    const bankUrl = store.resolve(pack.audio.soundBank);
+    if (!bankUrl) throw new Error(`Не найден ассет SoundBank: ${pack.audio.soundBank}`);
+    soundBank = parseSoundBankJson(await loadTextAsset(bankUrl));
+  }
+  let audioContext: AudioContext | null = null;
+  if (soundBank) {
+    try {
+      audioContext = createBrowserAudioContext();
+    } catch (error) {
+      console.warn("WebAudio недоступен:", error);
+    }
+  }
+  const audioEngine = soundBank
+    ? new AudioEngine(soundBank, audioContext ? { sampleRate: audioContext.sampleRate } : {})
+    : null;
+  let audioOutput: BrowserAudioOutput | null = null;
+  if (audioEngine) {
+    try {
+      audioOutput = await attachBrowserAudioOutput(
+        audioEngine,
+        audioContext ? { context: audioContext } : {},
+      );
+    } catch (error) {
+      console.warn("Аудио недоступно:", error);
+    }
+  }
+  const audioButton = document.getElementById("audio-button") as HTMLButtonElement | null;
+  const updateAudioButton = () => {
+    if (!audioButton) return;
+    if (!audioOutput || !audioEngine) {
+      audioButton.style.display = "none";
+      return;
+    }
+    audioButton.style.display = "inline-block";
+    const state = audioEngine.state().masterVolume;
+    if (audioOutput.context.state !== "running") {
+      audioButton.textContent = "🔇 Включить звук";
+    } else if (state <= 0) {
+      audioButton.textContent = "🔇 Звук выключен";
+    } else {
+      audioButton.textContent = "🔊 Звук включён";
+    }
+  };
+  updateAudioButton();
+  const resumeAudio = async () => {
+    if (!audioOutput || !audioEngine) return;
+    try {
+      await audioOutput.resume();
+      if (audioEngine.state().masterVolume <= 0) audioEngine.setMasterVolume(1);
+    } catch (error) {
+      console.warn("Не удалось запустить аудио:", error);
+    }
+    updateAudioButton();
+  };
+  if (audioButton) {
+    audioButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!audioOutput || !audioEngine) return;
+      if (audioOutput.context.state === "running" && audioEngine.state().masterVolume > 0) {
+        audioEngine.setMasterVolume(0);
+        updateAudioButton();
+      } else {
+        void resumeAudio();
+      }
+    });
+  }
+  window.addEventListener("pointerdown", () => void resumeAudio());
+  window.addEventListener("keydown", () => void resumeAudio());
+  if (audioEngine && scene.music) {
+    audioEngine.playMusic(scene.music);
+  }
+  // Пытаемся запустить звук сразу (сработает, если браузер разрешает автозапуск).
+  // Если политика автозапуска блокирует AudioContext, звук включится по первому жесту/кнопке.
+  void resumeAudio();
+  const sfxIds = pack.audio.sfx.map((event) => event.id);
+  window.addEventListener("keydown", (event) => {
+    if (!audioEngine) return;
+    const digit = Number.parseInt(event.key, 10);
+    if (Number.isInteger(digit) && digit >= 1 && digit <= sfxIds.length) {
+      audioEngine.playSfx(sfxIds[digit - 1]);
+    } else if (event.code === "KeyP") {
+      audioEngine.togglePause();
+    }
+  });
+
   canvas.width = pack.viewport.width;
   canvas.height = pack.viewport.height;
   const context = canvas.getContext("2d");
@@ -218,11 +313,17 @@ async function boot(): Promise<void> {
           levelRuntime.camera.y,
         )}`
       : "";
+    const audioState = audioEngine?.state();
+    const audioStatus = audioState
+      ? ` · Audio: ${audioState.musicSongId ?? "—"}${audioState.musicPaused ? " (paused)" : ""}${
+          audioOutput ? ` [${audioOutput.context.state}]` : ""
+        }${sfxIds.length > 0 ? ` · SFX: 1-${sfxIds.length}` : ""}`
+      : "";
     const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind})${levelStatus} · Sprites: ${
       spriteRuntime.handles.length
     } · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"
-    }`;
+    }${audioStatus}`;
     if (status !== lastStatus) {
       statusElement.textContent = status;
       lastStatus = status;

@@ -46,6 +46,7 @@ const assetMediaTypeSchema = z.enum([
   "image/png",
   "application/json",
   "audio/midi",
+  "audio/wav",
   "text/plain",
   "application/octet-stream",
 ]);
@@ -356,7 +357,7 @@ export const remakeAudioTrackSchema = z.object({
   id: identifierSchema,
   title: z.string().min(1).optional(),
   asset: assetPathSchema,
-  format: z.enum(["midi"]),
+  format: z.enum(["midi", "wav", "soundbank"]),
   durationSeconds: z.number().nonnegative().optional(),
   loop: z.boolean().optional(),
 });
@@ -371,6 +372,8 @@ export const remakeAudioSchema = z.object({
   tracks: z.array(remakeAudioTrackSchema).default([]),
   sfx: z.array(remakeAudioEventSchema).default([]),
   patches: z.array(remakeAudioEventSchema).default([]),
+  /** Этап 7.4: JSON SoundBank (патчи, ноты, SFX, PCM) для браузерного синтезатора. */
+  soundBank: assetPathSchema.optional(),
 });
 
 export const remakeLogicFunctionSchema = z.object({
@@ -455,6 +458,7 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   assertUniqueIds(pack.levels.map((level) => level.id), "level id", issues, "levels");
   assertUniqueIds(pack.audio.tracks.map((track) => track.id), "audio track id", issues, "audio.tracks");
   assertUniqueIds(pack.audio.sfx.map((event) => event.id), "audio sfx id", issues, "audio.sfx");
+  assertUniqueIds(pack.audio.patches.map((event) => event.id), "audio patch id", issues, "audio.patches");
 
   const assetPaths = new Set(pack.assets.map((asset) => asset.path));
   const paletteIds = new Set(pack.palettes.map((palette) => palette.id));
@@ -529,6 +533,7 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.audio.tracks.forEach((track, index) => requireAsset(track.asset, `audio.tracks[${index}].asset`));
   pack.audio.sfx.forEach((event, index) => requireAsset(event.asset, `audio.sfx[${index}].asset`));
   pack.audio.patches.forEach((event, index) => requireAsset(event.asset, `audio.patches[${index}].asset`));
+  requireAsset(pack.audio.soundBank, "audio.soundBank");
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
 
   for (const issue of issues) {

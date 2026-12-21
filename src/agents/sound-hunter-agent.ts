@@ -12,6 +12,7 @@ import {
   assertMeaningfulGemsSong,
   convertGemsSongToMidi,
 } from "../core/midi.js";
+import { buildSoundBankFromConfig } from "../core/audio-extract.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { MUSIC_TRACKS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { buildKnowledgePromptSection } from "../core/knowledge.js";
@@ -57,11 +58,26 @@ export interface ExtractedMusicTrack {
   durationSeconds: number;
 }
 
+export interface ExtractedSfxTrack {
+  key: string;
+  title?: string;
+  bankAddress: string;
+  songId: number;
+  durationSeconds: number;
+  noteCount: number;
+  frameClock: boolean;
+}
+
 export interface SoundExtractionResult {
   game: string;
   /** Откуда взята конфигурация треков: детерминированно из game-config или найдена LLM. */
   source: "config" | "llm";
   tracks: ExtractedMusicTrack[];
+  /** Этап 7.4: путь к SoundBank JSON (если в конфиге заданы sounds.patches). */
+  soundBankPath?: string;
+  /** Этап 7.4: извлечённые SFX/60Hz-треки из sounds.sfx. */
+  sfx?: ExtractedSfxTrack[];
+  patchSets?: string[];
 }
 
 const addressSchema = z.union([
@@ -247,6 +263,65 @@ export class SoundHunterAgent {
 
     const tracks = await this.convertTracks(romPath, game, entries);
     const result: SoundExtractionResult = { game, source, tracks };
+
+    // Этап 7.4: SoundBank JSON (FM/PSG/PCM-патчи, SFX, 60Hz-треки) — только если
+    // в конфиге заданы sounds.patches (обратная совместимость со старыми конфигами).
+    const patchConfigs = gameConfig?.sounds?.patches;
+    if (patchConfigs && Object.keys(patchConfigs).length > 0) {
+      const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const soundsForBank = {
+        ...gameConfig!.sounds,
+        ...(configuredTracks ? { music: configuredTracks } : {}),
+      };
+      let built;
+      try {
+        built = buildSoundBankFromConfig({
+          rom,
+          game,
+          sounds: soundsForBank,
+          musicKey: source === "config" ? trackKey : undefined,
+          includeMusic: source === "config",
+          includeSfx: true,
+          parseAddress,
+        });
+      } catch (error) {
+        throw new Error(
+          `Failed to build SoundBank for game '${game}': ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const outputPath = `extracted/${game}/sounds/sound_bank.json`;
+      const absOut = await resolveExtractedOutputPath(outputPath);
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+      fs.writeFileSync(absOut, `${JSON.stringify(built.bank, null, 2)}\n`, "utf-8");
+      const relPath = path.relative(workspaceRoot, absOut).split(path.sep).join("/");
+      result.soundBankPath = relPath;
+      result.patchSets = built.bank.patchSets.map((set) => set.id);
+      result.sfx = built.bank.songs
+        .filter((song) => song.kind === "sfx")
+        .map((song) => ({
+          key: song.id,
+          title: song.title,
+          bankAddress: song.bankAddress ?? "",
+          songId: song.songId ?? 0,
+          durationSeconds: song.durationSeconds,
+          noteCount: song.notes.length,
+          frameClock: song.frameClock,
+        }));
+      sharedContext.addExtractedAsset({
+        type: "sound",
+        format: "soundbank",
+        path: relPath,
+        metadata: {
+          kind: "soundBank",
+          patchSets: result.patchSets,
+          songs: built.bank.songs.length,
+          sfx: result.sfx.length,
+        },
+      });
+      messageBus.log(this.name, "info", `SoundBank saved: ${absOut}`);
+    }
+
     messageBus.log(
       this.name,
       "info",

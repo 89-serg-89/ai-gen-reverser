@@ -202,6 +202,29 @@ export interface MusicTrackConfig {
   songId: number;
   /** Сколько тиков драйвера экспортировать (по умолчанию 3072). */
   durationTicks?: number;
+  /** Ключ набора патчей sounds.patches (FM/PSG/PCM), используемого треком. */
+  patches?: string;
+}
+
+/** Этап 7.4: банк FM/PSG/PCM-патчей GEMS (таблицы-смещения в ROM). */
+export interface SoundPatchBankConfig {
+  /** Таблица FM/PSG/DAC-инструментов (GEMS patch table: offset-таблица + 0x27-записи). */
+  fmTableAddress: string | number;
+  /** Таблица PSG-инструментов (offset-таблица + 0x20-записи). */
+  psgTableAddress?: string | number;
+  /** Таблица DAC/PCM-сэмплов (12-байтные записи + 8-bit PCM). */
+  pcmTableAddress?: string | number;
+}
+
+/** Этап 7.4: SFX/60Hz effect-clock трек из GEMS-банка песен. */
+export interface SoundSfxConfig {
+  title?: string;
+  bankAddress: string | number;
+  songId: number;
+  /** Длительность в тиках/кадрах (по умолчанию 600; для 0x6D — кадры 60Hz). */
+  durationTicks?: number;
+  patches?: string;
+  loop?: boolean;
 }
 
 export interface GameSoundConfig {
@@ -209,6 +232,10 @@ export interface GameSoundConfig {
   z80Driver?: SoundDriverImageConfig;
   /** Именованные музыкальные треки для MidiConverterTool (ключ — имя трека). */
   music?: Record<string, MusicTrackConfig>;
+  /** Этап 7.4: именованные наборы патчей (FM/PSG/PCM) для SoundBank. */
+  patches?: Record<string, SoundPatchBankConfig>;
+  /** Этап 7.4: SFX и 60Hz effect-clock треки. */
+  sfx?: Record<string, SoundSfxConfig>;
 }
 
 export interface LogicFunctionConfig {
