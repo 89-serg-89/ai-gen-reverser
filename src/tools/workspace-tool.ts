@@ -44,10 +44,12 @@ export class WorkspaceTool implements Tool {
 
     const writable = action === "write" || action === "mkdir" || action === "delete";
     const allowedRoots = writable ? [extractedRoot] : [extractedRoot, romsRoot];
+    const normalize = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
 
     try {
       const realPath = await resolveRealPath(fullPath);
-      if (!allowedRoots.some((root) => isInside(root, realPath))) {
+      const realAllowedRoots = await Promise.all(allowedRoots.map((root) => resolveRealPath(root)));
+      if (!realAllowedRoots.some((root) => isInside(normalize(root), normalize(realPath)))) {
         return {
           toolCallId: "",
           success: false,

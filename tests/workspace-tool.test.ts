@@ -69,6 +69,28 @@ describe("WorkspaceTool", () => {
     expect(res.success).toBe(false);
   });
 
+  it("разрешает запись, когда WORKSPACE_PATH содержит symlink/junction (8.3-имя tmpdir)", async () => {
+    // Регрессия: realpath кандидата разворачивает короткое имя/симлинк,
+    // а allowedRoots оставались лексическими — path.relative давал "..".
+    const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), "agr-link-"));
+    const linkedRoot = path.join(linkParent, "ws-link");
+    try {
+      fs.symlinkSync(ws.root, linkedRoot, process.platform === "win32" ? "junction" : "dir");
+      process.env.WORKSPACE_PATH = linkedRoot;
+
+      const write = await tool.execute({ action: "write", path: "extracted/via-link.txt", content: "ok" });
+      expect(write.success).toBe(true);
+      const read = await tool.execute({ action: "read", path: "extracted/via-link.txt" });
+      expect(read.success).toBe(true);
+      expect((read.data as any).content).toBe("ok");
+      // escape через ../../ всё ещё запрещён
+      const escape = await tool.execute({ action: "write", path: "../evil.txt", content: "x" });
+      expect(escape.success).toBe(false);
+    } finally {
+      fs.rmSync(linkParent, { recursive: true, force: true });
+    }
+  });
+
   it("защищает от symlink-escape за пределы workspace при записи", async () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "agr-outside-"));
     try {
