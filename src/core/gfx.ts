@@ -255,6 +255,27 @@ export function decodeDuneTileList(rom: Buffer, listOffset: number): TileSourceR
   };
 }
 
+export interface KosinskiDecodeResult {
+  data: Buffer;
+  /** Сколько байт ROM занял поток (до терминатора включительно). */
+  consumedBytes: number;
+}
+
+export interface KosinskiDecodeOptions {
+  maxOutputBytes?: number;
+  /** Верхняя граница входного окна потока в ROM (байт); чтение за неё — ошибка. */
+  maxInputBytes?: number;
+}
+
+/** Декодирует Kosinski-поток и возвращает только данные (см. `decodeKosinskiWithInfo`). */
+export function decodeKosinski(
+  rom: Buffer,
+  srcOffset: number,
+  options: KosinskiDecodeOptions = {},
+): Buffer {
+  return decodeKosinskiWithInfo(rom, srcOffset, options).data;
+}
+
 /**
  * Kosinski (Sega Genesis): LZSS-вариант с 16-битными дескрипторами.
  * Биты дескриптора читаются LSB-first: первый байт — биты 0..7, второй — биты 8..15
@@ -269,37 +290,39 @@ export function decodeDuneTileList(rom: Buffer, listOffset: number): TileSourceR
  *  - биты 0,0: короткое совпадение; 2 бита длины (2 + 2*b1 + b2)
  *    и байт отрицательного расстояния (distance = 256 - byte).
  * Скользящее окно 0x2000 байт, копии допускают перекрытие.
+ * `consumedBytes` — сколько байт ROM занял поток до терминатора включительно;
+ * `maxInputBytes` ограничивает входное окно (поток обязан завершиться внутри него).
  */
-export interface KosinskiDecodeResult {
-  data: Buffer;
-  /** Сколько байт ROM занял поток (до терминатора включительно). */
-  consumedBytes: number;
-}
-
-export function decodeKosinski(
-  rom: Buffer,
-  srcOffset: number,
-  options: { maxOutputBytes?: number } = {},
-): Buffer {
-  return decodeKosinskiWithInfo(rom, srcOffset, options).data;
-}
-
 export function decodeKosinskiWithInfo(
   rom: Buffer,
   srcOffset: number,
-  options: { maxOutputBytes?: number } = {},
+  options: KosinskiDecodeOptions = {},
 ): KosinskiDecodeResult {
   if (!Number.isInteger(srcOffset) || srcOffset < 0 || srcOffset >= rom.length) {
     throw new Error(`Kosinski source offset out of bounds: ${srcOffset}`);
   }
   const maxOutput = options.maxOutputBytes ?? 4 * 1024 * 1024;
+  if (options.maxInputBytes !== undefined) {
+    if (!Number.isInteger(options.maxInputBytes) || options.maxInputBytes < 1) {
+      throw new Error("Kosinski maxInputBytes must be a positive integer");
+    }
+  }
+  const inputEnd =
+    options.maxInputBytes === undefined
+      ? rom.length
+      : Math.min(rom.length, srcOffset + options.maxInputBytes);
   const out: number[] = [];
   let s = srcOffset;
   let descriptor = 0;
   let descriptorBits = 0;
 
   const need = (n: number) => {
-    if (s + n > rom.length) throw new Error(`Unexpected end of Kosinski stream at 0x${s.toString(16)}`);
+    if (s + n > inputEnd) {
+      if (inputEnd < rom.length) {
+        throw new Error(`Kosinski input exceeds limit (${options.maxInputBytes} bytes)`);
+      }
+      throw new Error(`Unexpected end of Kosinski stream at 0x${s.toString(16)}`);
+    }
   };
   const readByte = (): number => {
     need(1);
@@ -338,7 +361,7 @@ export function decodeKosinskiWithInfo(
 
   // Защита от повреждённого потока: каждая итерация потребляет минимум один бит дескриптора.
   let guard = 0;
-  const maxTokens = (rom.length - srcOffset) * 8 + 16;
+  const maxTokens = (inputEnd - srcOffset) * 8 + 16;
   while (true) {
     if (++guard > maxTokens) throw new Error("Kosinski stream did not terminate");
     if (popBit()) {
@@ -724,17 +747,32 @@ export function renderViewport(options: RenderOptions): Buffer {
     return pixels;
   };
 
+  for (const plane of planes) {
+    if (plane.tileBase !== undefined && (!Number.isInteger(plane.tileBase) || plane.tileBase < 0 || plane.tileBase > 0x7ff)) {
+      throw new Error("plane.tileBase must be an integer in 0..2047");
+    }
+  }
+
   for (let ty = 0; ty < heightTiles; ty++) {
     for (let tx = 0; tx < widthTiles; tx++) {
       for (const plane of planes) {
         const px = tx + (plane.offsetX ?? 0);
         const py = ty + (plane.offsetY ?? 0);
         let word = 0;
-        if (px >= 0 && px < plane.width && py >= 0 && py < plane.height) {
+        const insidePlane = px >= 0 && px < plane.width && py >= 0 && py < plane.height;
+        if (insidePlane) {
           word = plane.words[py * plane.width + px] ?? 0;
         }
         let tileIndex = word & 0x7ff;
-        if (plane.tileBase !== undefined && tileIndex >= plane.tileBase) {
+        if (plane.tileBase !== undefined) {
+          // Ячейки вне плоскости и пустые (word == 0) ячейки при явной базе не рисуются:
+          // tile 0 в этом случае не является валидным тайлом изображения.
+          if (!insidePlane || word === 0) continue;
+          if (tileIndex < plane.tileBase) {
+            throw new Error(
+              `Invalid tile index ${tileIndex} below tileBase ${plane.tileBase} at viewport tile (${tx}, ${ty})`,
+            );
+          }
           tileIndex -= plane.tileBase;
         }
         const paletteLine = (word >> 13) & 0x3;

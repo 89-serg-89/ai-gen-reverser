@@ -17,7 +17,9 @@ Therefore "analyzing Z80 RAM `0xA00000`-`0xA02000`" in a static ROM means:
 3. Analyze that image as Z80 code / data.
 
 The exact location and size are game-specific and belong in
-`workspace/games-configs/<game>.json`:
+`workspace/games-configs/<game>.json`.
+
+Uncompressed driver (Dune):
 
 ```json
 {
@@ -28,8 +30,25 @@ The exact location and size are game-specific and belong in
 }
 ```
 
+Kosinski-compressed driver (Sonic 1 SMPS 68k DAC driver):
+
+```json
+{
+  "soundDriver": "SMPS",
+  "sounds": {
+    "z80Driver": { "address": "0x072E7C", "compression": "kosinski" }
+  }
+}
+```
+
 `address` is a file offset in the ROM, **not** the Z80 RAM address `0xA00000`.
-`size` is in bytes and must fit into the 8 KB Z80 RAM.
+`size` is the size of the **Z80 image after decompression** (`0x20..0x2000`, must fit
+into 8 KB Z80 RAM). For a compressed driver the stream occupies fewer bytes in ROM
+(`romSize` in `driver.json`), and `size` additionally bounds the compressed input
+window and the decompressed output: if the stream or image does not fit into `size`,
+the compressed attempt is rejected. `compression: "kosinski"` makes decoding strict;
+without `compression`, heuristic Kosinski probing runs only when `size` is omitted
+(an explicit `size` without `compression` means a raw image).
 
 ## 2. Z80 memory map (runtime)
 
@@ -91,6 +110,15 @@ F3 ED 56 31 20 1B C3 C3 08
 DI; IM 1; LD SP,0x1B20; JP 0x08C3
 ```
 
+Some SMPS drivers (notably the Sonic 1 68k DAC driver stored Kosinski-compressed)
+start with several `DI` bytes and `LD SP,nn` without `IM 1` or `JP`. Such a
+minimal prologue is accepted **only** for decompressed Kosinski images and only
+when there is additional driver evidence (YM2612/PSG port references or an ASCII
+`GEMS`/`SMPS` tag); it is never accepted for raw ROM images. Raw images keep the
+classic signature requiring `IM 1` or `JP`. The SMPS structural branch also
+requires `IM 1` for raw images, allowing a missing `IM 1` only for compressed
+images.
+
 Useful hints (heuristics, **not** a guarantee):
 
 - `LD SP` in `0x1B00-0x1BFF` + `IM 1` is typical of **GEMS** drivers
@@ -103,7 +131,13 @@ Useful hints (heuristics, **not** a guarantee):
 
 The detector also looks for 68k copy routines referencing `0xA00000`
 (`LEA src.l,An ... LEA $A00000,Am`) and derives the image size from the source
-and end pointers.
+and end pointers. For compressed drivers the decoder's `consumedBytes` is the
+exact stream length. Heuristic Kosinski probing is bounded by `MAX_DRIVER_SIZE`
+(8 KB) of input/output and cached per address during a detection call.
+**Limitation:** auto-discovery of a compressed driver requires a 68k
+`LEA/MOVEA` reference to the compressed source within ±64 bytes of a `0xA00000`
+reference; compressed drivers not referenced that way must be specified via
+`sounds.z80Driver.address` (and optionally `compression: "kosinski"`).
 
 ## 4. Driver families
 
@@ -161,7 +195,10 @@ custom drivers requires a dedicated parser.
 
 - `romPath` — ROM inside `workspace/`
 - `address` (optional, string/number) — explicit image offset in ROM
-- `size` (optional) — explicit image size (`0x20..0x2000`)
+- `size` (optional) — explicit Z80 image size (`0x20..0x2000`; for compressed
+  drivers it bounds both the decompressed image and the compressed input stream)
+- `compression` (optional, `"kosinski"`) — explicit compression format of the
+  ROM image; without it heuristic Kosinski probing runs only when `size` is omitted
 - `driverHint` (optional) — `GEMS` / `SMPS` / `custom` from game config
 - `outputPath` (optional) — JSON report inside `workspace/extracted/`
 
@@ -176,6 +213,10 @@ and 68k copy references next to `0xA00000`, scores them, and reports:
   "image": {
     "romAddress": "0x002952",
     "size": 6282,
+    "romSize": 6282,
+    "compression": null,
+    "decompressedSize": null,
+    "sizeSource": "explicit",
     "entryOffset": "0x08C3",
     "stackPointer": "0x1B20"
   },
@@ -186,7 +227,9 @@ and 68k copy references next to `0xA00000`, scores them, and reports:
     {
       "romAddress": "0x002952",
       "size": 6282,
-      "sizeInferred": true,
+      "romSize": 6282,
+      "sizeSource": "explicit",
+      "sizeInferred": false,
       "family": "GEMS",
       "confidence": "medium",
       "discoveredBy": ["z80-entry-signature", "m68k-copy-routine"]
@@ -194,6 +237,13 @@ and 68k copy references next to `0xA00000`, scores them, and reports:
   ]
 }
 ```
+
+For a Kosinski-compressed driver `image.size` (and `decompressedSize`) is the
+size of the decompressed Z80 image, `image.romSize` is the size of the compressed
+stream in ROM, `image.compression` is `"kosinski"`, and `image.sizeSource` is one
+of `explicit`, `decoder`, `copy-routine`, `heuristic`, `none`. `sizeInferred` and
+the `driver size inferred heuristically` warning are only emitted for
+`copy-routine`/`heuristic` sizes, not for the decoder's exact `consumedBytes`.
 
 Confidence levels:
 

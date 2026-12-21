@@ -186,6 +186,17 @@ describe("AssetHunterAgent: разбор вывода r2 и LLM-ветка", () 
     expect(parsed.tiles.address).toBe("0x4000");
     expect(parsed.paletteSegments[0].address).toBe(0x6000);
 
+    const withTileBase = validateSceneConfig({
+      ...valid,
+      planes: [{ address: "0x5000", width: 34, height: 22, offsetX: 3, offsetY: 3, tileBase: 512 }],
+    });
+    expect(withTileBase.planes[0].tileBase).toBe(512);
+    for (const tileBase of [-1, 2048, 1.5]) {
+      expect(() =>
+        validateSceneConfig({ ...valid, planes: [{ address: "0x5000", width: 2, tileBase }] }),
+      ).toThrow(/Invalid TitleScreenConfig/i);
+    }
+
     const invalidCases: unknown[] = [
       null,
       {},

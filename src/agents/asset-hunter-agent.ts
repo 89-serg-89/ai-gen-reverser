@@ -183,11 +183,14 @@ export const ASSET_HUNTER_SYSTEM_PROMPT = `Ты — AssetHunterAgent в сист
 В финальном ответе верни ТОЛЬКО JSON-объект TitleScreenConfig:
 {
   "tiles": { "address": "0x...", "format": "none|dune-lzss|dune-lzss-list|kosinski|nemesis|enigma", "count": 0 },
-  "planes": [{ "address": "0x...", "format": "none|dune-lzss|dune-lzss-list|kosinski|nemesis|enigma", "width": 128, "height": 32, "offsetX": 0, "offsetY": 0, "transparentColor0": true }],
+  "planes": [{ "address": "0x...", "format": "none|dune-lzss|dune-lzss-list|kosinski|nemesis|enigma", "width": 128, "height": 32, "offsetX": 0, "offsetY": 0, "tileBase": 0, "transparentColor0": true }],
   "paletteSegments": [{ "address": "0x...", "paletteCount": 1 }],
   "viewport": { "widthTiles": 40, "heightTiles": 28 }
 }
-Порядок planes: сначала фон (plane B), затем передний план (plane A).`;
+Порядок planes: сначала фон (plane B), затем передний план (plane A).
+Если tilemap использует ненулевую базу индексов тайлов (например, Sonic 1: индекс 0x200+),
+укажи "tileBase": 512: индекс тайла = (word & 0x7FF) - tileBase. При заданном tileBase
+ячейки вне плоскости и word == 0 прозрачны, а индекс ниже tileBase — ошибка конфига.`;
 
 export class AssetHunterAgent {
   name = "AssetHunter";

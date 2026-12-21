@@ -204,6 +204,7 @@ export class FullReverseAgent {
       };
       if (driverConfig?.address !== undefined) args.address = driverConfig.address;
       if (driverConfig?.size !== undefined) args.size = driverConfig.size;
+      if (driverConfig?.compression !== undefined) args.compression = driverConfig.compression;
 
       const result = await new SoundDriverDetectorTool().execute(args);
       if (!result.success) {
@@ -217,6 +218,10 @@ export class FullReverseAgent {
           mode: string;
           romAddress: string | null;
           size: number | null;
+          romSize?: number | null;
+          compression?: string | null;
+          decompressedSize?: number | null;
+          sizeSource?: string | null;
           entryOffset: number | null;
           stackPointer: number | null;
           savedPath: string | null;
@@ -234,6 +239,10 @@ export class FullReverseAgent {
             mode: data.mode,
             romAddress: data.romAddress ?? null,
             size: data.size ?? null,
+            romSize: data.romSize ?? null,
+            compression: data.compression ?? null,
+            decompressedSize: data.decompressedSize ?? null,
+            sizeSource: data.sizeSource ?? null,
             entryOffset: data.entryOffset ?? null,
             stackPointer: data.stackPointer ?? null,
           };

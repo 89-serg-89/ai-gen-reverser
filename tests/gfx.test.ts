@@ -357,6 +357,81 @@ describe("gfx: тайлы и рендер", () => {
     expect(pngPixels(line2)(0, 7)).toEqual([0, 0, 0, 255]);
   });
 
+  it("tileBase: вычитает базу, пропускает пустые/внеплоскостные ячейки и отклоняет индексы ниже базы", () => {
+    const tiles = Buffer.alloc(32 * 3);
+    tiles.fill(0x11, 0, 32); // tile0: пиксели цвета 1
+    tiles.fill(0x22, 32, 64); // tile1: цвет 2
+    tiles.fill(0x33, 64, 96); // tile2: цвет 3
+    const palettes: Array<Array<RGB>> = [
+      [
+        [0, 0, 0],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+      ],
+    ];
+    // viewport 5x2, plane 3x1 со смещением (-1,-1): ряд 0 вне плоскости; в ряду 1:
+    // tx0 вне плоскости; tx1..3: index2 -> tile0, 0 -> пусто, index3 -> tile1; tx4 вне плоскости.
+    const png = renderViewport({
+      widthTiles: 5,
+      heightTiles: 2,
+      tiles,
+      palettes,
+      planes: [
+        {
+          words: [0x0002, 0x0000, 0x0003],
+          width: 3,
+          height: 1,
+          offsetX: -1,
+          offsetY: -1,
+          tileBase: 2,
+        },
+      ],
+    });
+    const px = pngPixels(png);
+    expect(px(0, 0)).toEqual([0, 0, 0, 0]); // ряд вне плоскости — прозрачно
+    expect(px(0, 8)).toEqual([0, 0, 0, 0]); // tx0 вне плоскости — прозрачно (не tile 0)
+    expect(px(8, 8)).toEqual([255, 0, 0, 255]); // index 2 - base 2 = tile 0
+    expect(px(16, 8)).toEqual([0, 0, 0, 0]); // word 0 — пусто/прозрачно
+    expect(px(24, 8)).toEqual([0, 255, 0, 255]); // index 3 - base 2 = tile 1
+    expect(px(32, 8)).toEqual([0, 0, 0, 0]); // tx4 вне плоскости
+
+    // Ненулевой индекс ниже базы — ошибка конфига, а не тихий алиас на tile N.
+    expect(() =>
+      renderViewport({
+        widthTiles: 1,
+        heightTiles: 1,
+        tiles,
+        palettes,
+        planes: [{ words: [0x0001], width: 1, height: 1, tileBase: 2 }],
+      }),
+    ).toThrow(/tile index 1 below tileBase 2/i);
+
+    // Некорректная база отклоняется.
+    for (const tileBase of [-1, 1.5, 2048]) {
+      expect(() =>
+        renderViewport({
+          widthTiles: 1,
+          heightTiles: 1,
+          tiles,
+          palettes,
+          planes: [{ words: [0x0002], width: 1, height: 1, tileBase }],
+        }),
+      ).toThrow(/tileBase/);
+    }
+
+    // tileBase=0: ненулевые индексы используются как есть, word 0 остаётся пустым.
+    const zeroBase = renderViewport({
+      widthTiles: 2,
+      heightTiles: 1,
+      tiles,
+      palettes,
+      planes: [{ words: [0x0000, 0x0001], width: 2, height: 1, tileBase: 0 }],
+    });
+    expect(pngPixels(zeroBase)(0, 0)).toEqual([0, 0, 0, 0]);
+    expect(pngPixels(zeroBase)(8, 0)).toEqual([0, 255, 0, 255]);
+  });
+
   it("оставляет прозрачный фон, если прозрачный цвет 0 без нижнего слоя", () => {
     const tiles = Buffer.alloc(32);
     const pngBytes = renderViewport({

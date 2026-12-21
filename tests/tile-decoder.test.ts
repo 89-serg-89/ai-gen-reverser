@@ -105,6 +105,56 @@ describe("TileDecoderTool", () => {
     expect(px(0, 8)).toEqual([0, 0, 0]); // hflip tile0: слева оказывается исходная правая половина (цвет 0)
   });
 
+  it("валидирует tileBase и применяет его при рендере", async () => {
+    writeSyntheticGraphics();
+    const badBases = [-1, 2048, 1.5];
+    for (const tileBase of badBases) {
+      const res = await tool.execute({
+        romPath: ws.romPath,
+        outputPath: "extracted/test/graphics/bad.png",
+        palettes: [[[0, 0, 0], [255, 0, 0], [0, 255, 0]]],
+        viewport: { widthTiles: 2, heightTiles: 1 },
+        tiles: { address: "0x1000", format: "none", count: 2 },
+        planes: [{ address: "0x2000", format: "none", width: 2, height: 2, tileBase }],
+      });
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/tileBase/);
+    }
+
+    // index 1 ниже tileBase 2 — понятная ошибка конфига.
+    const rom = fs.readFileSync(ws.romPath);
+    rom.writeUInt16BE(0x0001, 0x2000);
+    rom.writeUInt16BE(0x0002, 0x2002);
+    fs.writeFileSync(ws.romPath, rom);
+    const belowBase = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/graphics/below.png",
+      palettes: [[[0, 0, 0], [255, 0, 0], [0, 255, 0]]],
+      viewport: { widthTiles: 1, heightTiles: 1 },
+      tiles: { address: "0x1000", format: "none", count: 2 },
+      planes: [{ address: "0x2000", format: "none", width: 1, height: 1, tileBase: 2 }],
+    });
+    expect(belowBase.success).toBe(false);
+    expect(belowBase.error).toMatch(/below tileBase 2/i);
+
+    // index 2 при tileBase 2 -> tile0 (красный), word 0 -> прозрачный.
+    rom.writeUInt16BE(0x0002, 0x2000);
+    rom.writeUInt16BE(0x0000, 0x2002);
+    fs.writeFileSync(ws.romPath, rom);
+    const ok = await tool.execute({
+      romPath: ws.romPath,
+      outputPath: "extracted/test/graphics/tilebase.png",
+      palettes: [[[0, 0, 0], [255, 0, 0], [0, 255, 0]]],
+      viewport: { widthTiles: 2, heightTiles: 1 },
+      tiles: { address: "0x1000", format: "none", count: 2 },
+      planes: [{ address: "0x2000", format: "none", width: 2, height: 1, tileBase: 2 }],
+    });
+    expect(ok.success).toBe(true);
+    const png = PNG.sync.read(fs.readFileSync(path.join(ws.root, "extracted/test/graphics/tilebase.png")));
+    expect(Array.from(png.data.subarray(0, 4))).toEqual([255, 0, 0, 255]);
+    expect(Array.from(png.data.subarray(8 * 4, 8 * 4 + 4))).toEqual([0, 0, 0, 0]);
+  });
+
   it("поддерживает inline-палитры и прозрачный цвет 0 переднего плана", async () => {
     const rom = fs.readFileSync(ws.romPath);
     const tiles = Buffer.alloc(96);

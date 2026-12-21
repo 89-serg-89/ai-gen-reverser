@@ -81,13 +81,13 @@
 - Извлечение палитр CRAM (BGR 4-bit → RGB 8-bit) в `palette.json` через `PaletteExtractorTool`
 - Декодер LZSS-потоков и списков чанков Dune для тайлов и plane-слоёв
 - Дополнительные форматы сжатия (реализовано, Этап 6): Kosinski (`kosinski`, LZSS с 16-битными дескрипторами LSB-first), Nemesis (`nemesis`, 4bpp тайлы с префиксным деревом, inline-RLE и XOR-режимом) и Enigma (`enigma`, словарное сжатие 16-битных big-endian слов); детали и ограничения — `knowledge/compression-algorithms.md`
-- Детерминированный рендер сцены `viewport` в PNG через `pngjs` (флипы, палитровые линии, прозрачность)
+- Детерминированный рендер сцены `viewport` в PNG через `pngjs` (флипы, палитровые линии, прозрачность, `offsetX/offsetY`, `tileBase` для tilemap с ненулевой базой индексов: при `tileBase` пустые/внеплоскостные ячейки прозрачны, индекс ниже базы — ошибка конфига)
 - `AssetHunterAgent`: поиск ресурсов по `games-configs` или LLM (в LLM-ветке — анализ точки входа через r2, первые 500 инструкций), пайплайн `inspect` → `extract-graphics` → `title_screen.png` + `palette.json`
 
 ### 🎵 Извлечение звуков (Этапы 4.1–4.3)
 
 - Детекция звукового драйвера (GEMS, SMPS, custom) по Z80-образу в ROM: `SoundDriverDetectorTool`, `extract-sounds` → `workspace/extracted/<game>/sounds/driver.json` (реализовано, 4.1)
-- Поиск Z80-образа драйвера по сигнатуре `DI; IM 1; LD SP; JP` и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), 68k-паттерны `LEA abs.L/(d16,PC)/(xxx).W` и `MOVEA.L/W #imm`; подсказка из `sounds.z80Driver`/`soundDriver` конфига игры участвует в ранжировании кандидатов, а при конфликте со структурой ROM отдаётся структурное семейство с `confidence: "low"` и `hintConflict: true`
+- Поиск Z80-образа драйвера по классической сигнатуре `DI; IM 1; LD SP; JP` (усечённый пролог `DI...DI; LD SP` без `IM 1/JP` допускается только для Kosinski-сжатых образов при наличии портов/ASCII-тега) и 68k-копировщику в Z80 RAM (`0xA00000–0xA01FFF`), 68k-паттерны `LEA abs.L/(d16,PC)/(xxx).W` и `MOVEA.L/W #imm`; поддерживается Kosinski-сжатый драйвер (`sounds.z80Driver.compression: "kosinski"`, в `driver.json`: `image.size` — размер Z80-образа, `image.romSize` — байт потока в ROM, `image.compression`, `image.sizeSource`); подсказка из `sounds.z80Driver`/`soundDriver` конфига игры участвует в ранжировании кандидатов, а при конфликте со структурой ROM отдаётся структурное семейство с `confidence: "low"` и `hintConflict: true`
 - Парсинг музыкальных банков Dune GEMS-формата: таблица песен → заголовок треков → поток событий (ноты/инструменты/темп/циклы/gate+delay VLQ, относительные и условные переходы) — реализовано, 4.2 (`src/core/midi.ts`)
 - Конвертация в стандартный MIDI (SMF format 1, PPQ 480, темповая карта, program change, velocity, note on/off): `MidiConverterTool`, `extract-midi` → `workspace/extracted/<game>/sounds/<track>.mid`; для Dune — `main_theme.mid` (реализовано, 4.2)
 - `SoundHunterAgent` (`AssetHunterAgent.huntSounds`): детерминированное извлечение всех треков `sounds.music` (или одного по ключу) и LLM-поиск банка/трека при отсутствии конфига — реализовано, 4.3
@@ -301,7 +301,7 @@ node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for 
 node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 ```
 
-Результат: `workspace/extracted/dune/sounds/driver.json` — определение драйвера (`GEMS`), смещение и размер Z80-образа в ROM, точка входа/SP, доказательства и список кандидатов. Для Dune: `0x002952`, 6282 байт, entry `0x08C3`, SP `0x1B20`, уверенность `high` (подтверждено конфигом и структурой ROM). Без `sounds.z80Driver` в конфиге инструмент ищет драйвер авто-детекцией.
+Результат: `workspace/extracted/dune/sounds/driver.json` — определение драйвера (`GEMS`), смещение и размер Z80-образа в ROM, точка входа/SP, доказательства и список кандидатов. Для Dune: `0x002952`, 6282 байт, entry `0x08C3`, SP `0x1B20`, уверенность `high` (подтверждено конфигом и структурой ROM). Для Kosinski-сжатого драйвера (Sonic 1: `0x072E7C`, SMPS DAC-драйвер) `image.size` — размер распакованного Z80-образа, `image.romSize` — длина сжатого потока в ROM, `image.compression: "kosinski"`, `image.sizeSource: "decoder"`; CLI печатает `kosinski compressed N bytes in ROM`. Без `sounds.z80Driver` в конфиге инструмент ищет драйвер авто-детекцией.
 
 #### Реализовано (Этап 4.2): `extract-midi`
 
@@ -362,19 +362,11 @@ node dist/index.js web 8080 0.0.0.0
 #### Работа с другой игрой
 
 ```bash
-# Создаём конфиг для Sonic
-cat > workspace/games-configs/sonic.json << 'EOF'
-{
-  "id": "sonic",
-  "name": "Sonic the Hedgehog",
-  "romFile": "sonic.gen",
-  "soundDriver": "SMPS",
-  "knownCompression": ["kosinski", "nemesis"]
-}
-EOF
-
+# В репозитории уже есть конфиг Sonic 1: workspace/games-configs/sonic.json
+# (romFile: "sonic/Sonic The Hedgehog (USA, Europe).gen"; titleScreen: Nemesis-тайлы,
+# Enigma-tilemap 34x22 с tileBase 512 и offset (3,3); сжатый Kosinski Z80 DAC-драйвер).
 # Инспекция Sonic — тот же код, другой конфиг
-node dist/index.js inspect ./workspace/roms/sonic.gen
+node dist/index.js inspect "./workspace/roms/sonic/Sonic The Hedgehog (USA, Europe).gen"
 ```
 
 ## 🧑‍💻 Разработка

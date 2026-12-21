@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import {
   decodeEnigma,
   decodeKosinski,
+  decodeKosinskiWithInfo,
   decodeNemesis,
 } from "../src/core/gfx.js";
 import {
@@ -309,6 +310,50 @@ describe("gfx: Kosinski", () => {
       const stream = encodeKosinski(tokens);
       expect(decodeKosinski(stream, 0)).toEqual(data);
     }
+  });
+
+  it("decodeKosinskiWithInfo: consumedBytes, eager-reload, srcOffset>0, golden и maxInputBytes", () => {
+    // Eager-reload boundary: 15 литералов, затем новый дескриптор + терминатор.
+    const boundaryStream = Buffer.concat([
+      Buffer.from([0xff, 0x7f]),
+      Buffer.alloc(15, 0x41),
+      Buffer.from([0x01, 0x00]),
+      Buffer.from([0x00, 0xf0, 0x00]),
+    ]);
+    const info = decodeKosinskiWithInfo(boundaryStream, 0);
+    expect(info.consumedBytes).toBe(boundaryStream.length);
+    expect(info.data.equals(decodeKosinski(boundaryStream, 0))).toBe(true);
+
+    // Ненулевое смещение: consumedBytes считается от начала потока, не от начала ROM.
+    const withPrefix = Buffer.concat([Buffer.alloc(8, 0xcc), boundaryStream]);
+    const offsetInfo = decodeKosinskiWithInfo(withPrefix, 8);
+    expect(offsetInfo.consumedBytes).toBe(boundaryStream.length);
+    expect(offsetInfo.data.toString("ascii")).toBe("A".repeat(15));
+
+    // 16-й бит дескриптора — литерал (второй eager-reload случай).
+    const literal16 = Buffer.concat([
+      Buffer.from([0xff, 0xff]),
+      Buffer.alloc(15, 0x41),
+      Buffer.from([0x02, 0x00]),
+      Buffer.from([0x42]),
+      Buffer.from([0x00, 0xf0, 0x00]),
+    ]);
+    expect(decodeKosinskiWithInfo(literal16, 0).consumedBytes).toBe(literal16.length);
+
+    // Реальный golden-вектор: поток потреблён до терминатора (в файле есть хвостовой padding).
+    const golden = decodeKosinskiWithInfo(KOSINSKI_GOLDEN.compressed, 0);
+    expect(golden.consumedBytes).toBe(1419);
+    expect(golden.consumedBytes).toBeLessThanOrEqual(KOSINSKI_GOLDEN.compressed.length);
+    expect(golden.data.length).toBe(KOSINSKI_GOLDEN.expectedLength);
+
+    // Лимит входного окна: поток, не завершившийся внутри него, отклоняется.
+    expect(() => decodeKosinskiWithInfo(withPrefix, 8, { maxInputBytes: boundaryStream.length - 1 })).toThrow(
+      /input exceeds limit/i,
+    );
+    expect(decodeKosinskiWithInfo(withPrefix, 8, { maxInputBytes: boundaryStream.length }).consumedBytes).toBe(
+      boundaryStream.length,
+    );
+    expect(() => decodeKosinskiWithInfo(boundaryStream, 0, { maxInputBytes: 0 })).toThrow(/maxInputBytes/);
   });
 
   it("обрабатывает смещение в ROM, лимит вывода и ошибки повреждённого потока", () => {

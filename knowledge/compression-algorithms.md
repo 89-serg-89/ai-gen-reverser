@@ -115,7 +115,7 @@ flip-биты, palette line, priority; может применяться и к �
 {
   "id": "sonic",
   "name": "Sonic the Hedgehog",
-  "romFile": "sonic.gen",
+  "romFile": "sonic/Sonic The Hedgehog (USA, Europe).gen",
   "soundDriver": "SMPS",
   "knownCompression": ["kosinski", "nemesis", "enigma"],
   "graphics": {
@@ -123,7 +123,16 @@ flip-биты, palette line, priority; может применяться и к �
       "tiles": { "address": "0x123456", "format": "nemesis" },
       "planes": [
         { "address": "0x234560", "format": "kosinski", "width": 64, "height": 32 },
-        { "address": "0x345670", "format": "enigma", "width": 64, "height": 32, "transparentColor0": true }
+        {
+          "address": "0x345670",
+          "format": "enigma",
+          "width": 34,
+          "height": 22,
+          "offsetX": 3,
+          "offsetY": 3,
+          "tileBase": 512,
+          "transparentColor0": true
+        }
       ],
       "paletteSegments": [{ "address": "0x456780", "paletteCount": 4 }],
       "viewport": { "widthTiles": 40, "heightTiles": 28 }
@@ -136,6 +145,16 @@ flip-биты, palette line, priority; может применяться и к �
   (`words.length / width`, требует точного кратного; для явного `height` проверяется достаточность слов).
 - Для `nemesis` тайлы декодируются целиком по числу тайлов из заголовка потока; `tiles.count`
   можно указать для обрезки/проверки нижней границы.
+- `tileBase` (0..2047) задаёт базовый индекс тайлов tilemap: для ячейки с ненулевым словом индекс
+  `word & 0x7FF` обязан быть `>= tileBase`, в буфере тайлов используется `index - tileBase`.
+  При заданном `tileBase` ячейки вне плоскости и слова `word == 0` считаются пустыми и не рисуются
+  (прозрачный фон PNG), а ненулевой индекс ниже `tileBase` — ошибка конфигурации
+  (`Invalid tile index N below tileBase B`), а не тихий алиас на чужой тайл. Без `tileBase`
+  сохраняется классическое поведение (word 0 = tile 0, внеплоскостные ячейки тоже tile 0).
+- `decodeKosinskiWithInfo(rom, srcOffset, { maxOutputBytes?, maxInputBytes? })` возвращает
+  `{ data, consumedBytes }`: `consumedBytes` — длина потока в ROM до терминатора включительно,
+  `maxInputBytes` ограничивает входное окно (чтение за него — ошибка); `decodeKosinski` — обёртка
+  над `.data`.
 - `TileDecoderTool` и zod-схема `TitleScreenConfig` (`AssetHunterAgent`) принимают все шесть
   форматов: `none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`.
 

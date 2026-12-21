@@ -1,0 +1,46 @@
+import { describe, it, expect } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { validateSceneConfig } from "../src/agents/asset-hunter-agent.js";
+import { parseAddress } from "../src/core/gfx.js";
+import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
+
+const CONFIG_DIR = path.join(REPO_WORKSPACE, "games-configs");
+
+describe("workspace/games-configs: валидация конфигов игр", () => {
+  const files = fs.readdirSync(CONFIG_DIR).filter((name) => name.endsWith(".json"));
+
+  it("находит конфиги игр", () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+
+  for (const file of files) {
+    it(`${file}: graphics.titleScreen и sounds.z80Driver валидны`, () => {
+      const raw = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, file), "utf-8")) as Record<string, unknown>;
+      expect(typeof raw.id).toBe("string");
+      expect(typeof raw.romFile).toBe("string");
+      expect((raw.romFile as string).length).toBeGreaterThan(0);
+      expect(["GEMS", "SMPS", "custom"]).toContain(raw.soundDriver);
+
+      const graphics = raw.graphics as Record<string, unknown> | undefined;
+      if (graphics?.titleScreen !== undefined) {
+        expect(() => validateSceneConfig(graphics.titleScreen)).not.toThrow();
+      }
+
+      const sounds = raw.sounds as Record<string, unknown> | undefined;
+      const driver = sounds?.z80Driver as Record<string, unknown> | undefined;
+      if (driver !== undefined) {
+        const address = parseAddress(driver.address, "sounds.z80Driver.address");
+        expect(address).toBeGreaterThanOrEqual(0);
+        if (driver.size !== undefined) {
+          expect(Number.isInteger(driver.size)).toBe(true);
+          expect(driver.size as number).toBeGreaterThanOrEqual(0x20);
+          expect(driver.size as number).toBeLessThanOrEqual(0x2000);
+        }
+        if (driver.compression !== undefined) {
+          expect(driver.compression).toBe("kosinski");
+        }
+      }
+    });
+  }
+});

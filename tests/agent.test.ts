@@ -222,6 +222,61 @@ describe("BaseAgent: agent-цикл и формат сообщений", () => {
     expect(jsonLlm.options).toEqual([undefined, undefined]);
   });
 
+  it("не делает лишний schema-вызов, если JSON-объект окружён текстом или fenced-блоком в тексте", async () => {
+    const spec = {
+      name: "test_config",
+      strict: false,
+      schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    };
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
+    for (const finalContent of [
+      'Вот конфиг: {"ok":true} — готово',
+      'Готово:\n```json\n{"ok":true}\n```\nКонец',
+    ]) {
+      const llm = new FakeLLM([
+        { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c1", name: "echo", arguments: {} }] },
+        { content: finalContent, finishReason: "stop" },
+      ]);
+      const agent = new BaseAgent("Test", "system", [tool], llm, 20, spec);
+      expect(await agent.run("task")).toBe(finalContent);
+      expect(llm.options).toEqual([undefined, undefined]);
+    }
+  });
+
+  it("сохраняет исходный ответ, если финальный schema-вызов вернул пустой контент или бросил исключение", async () => {
+    const spec = {
+      name: "test_config",
+      strict: false,
+      schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    };
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
+
+    const emptyLlm = new FakeLLM([
+      { content: "", finishReason: "tool_calls", toolCalls: [{ id: "c1", name: "echo", arguments: {} }] },
+      { content: "готово, но без JSON", finishReason: "stop" },
+      { content: "", finishReason: "stop" },
+    ]);
+    const emptyAgent = new BaseAgent("Test", "system", [tool], emptyLlm, 20, spec);
+    expect(await emptyAgent.run("task")).toBe("готово, но без JSON");
+    expect(emptyLlm.options).toEqual([undefined, undefined, { responseFormat: spec }]);
+
+    const failingLlm: LLMProvider = {
+      async chat(messages: Message[], _tools?: Tool[], options?: ChatOptions): Promise<LLMResponse> {
+        if (options?.responseFormat) throw new Error("response_format not supported");
+        if (messages.some((m) => m.role === "tool")) {
+          return { content: "готово, но без JSON", finishReason: "stop" };
+        }
+        return {
+          content: "",
+          finishReason: "tool_calls",
+          toolCalls: [{ id: "c1", name: "echo", arguments: {} }],
+        };
+      },
+    };
+    const agent = new BaseAgent("Test", "system", [tool], failingLlm, 20, spec);
+    expect(await agent.run("task")).toBe("готово, но без JSON");
+  });
+
   it("сбрасывает историю между run()", async () => {
     const llm = new FakeLLM([
       { content: "first", finishReason: "stop" },

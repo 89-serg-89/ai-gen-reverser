@@ -229,6 +229,7 @@ async function main(): Promise<void> {
       };
       if (driverConfig?.address !== undefined) args.address = driverConfig.address;
       if (driverConfig?.size !== undefined) args.size = driverConfig.size;
+      if (driverConfig?.compression !== undefined) args.compression = driverConfig.compression;
 
       const result = await new SoundDriverDetectorTool().execute(args);
       if (!result.success) {
@@ -242,6 +243,8 @@ async function main(): Promise<void> {
         hintConflict?: boolean;
         romAddress?: string | null;
         size?: number | null;
+        romSize?: number | null;
+        compression?: string | null;
         entryOffset?: number | null;
         stackPointer?: number | null;
         savedPath?: string | null;
@@ -264,7 +267,11 @@ async function main(): Promise<void> {
           typeof data.stackPointer === "number"
             ? `, SP 0x${data.stackPointer.toString(16).toUpperCase().padStart(4, "0")}`
             : "";
-        console.log(`Driver image: ${data.romAddress} (${data.size} bytes${entry}${sp})`);
+        const compression =
+          data.compression && typeof data.romSize === "number"
+            ? `, ${data.compression} compressed ${data.romSize} bytes in ROM`
+            : "";
+        console.log(`Driver image: ${data.romAddress} (${data.size} bytes${compression}${entry}${sp})`);
       }
       const savedPath = data.savedPath ?? outputPath;
       console.log(`Driver report: workspace/${formatWorkspacePath(savedPath)}`);

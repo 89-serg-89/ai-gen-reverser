@@ -35,7 +35,8 @@
   },
   "sounds": {
     "z80Driver": {
-      "address": "0x072E7C"
+      "address": "0x072E7C",
+      "compression": "kosinski"
     }
   },
   "notes": "Sonic 1 (REV00, checksum 0x264A). Title screen foreground uses Nemesis tiles at 0x1E26E and Enigma mappings at 0x1E15A (34x22 cells, tile indices based at 0x200). The SMPS 68k Z80 DAC driver is stored Kosinski-compressed at 0x72E7C; the 68k DACDriverLoad routine decompresses it into Z80 RAM at boot. SMPS music data is present in ROM, but the MIDI extractor currently supports only Dune GEMS banks."

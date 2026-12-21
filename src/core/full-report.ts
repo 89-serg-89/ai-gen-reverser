@@ -23,7 +23,13 @@ export interface FullReverseSoundDriver {
   hintConflict: boolean;
   mode: string;
   romAddress: string | null;
+  /** Размер Z80-образа (после распаковки для сжатых драйверов). */
   size: number | null;
+  /** Размер образа/потока в ROM (для несжатых совпадает с size). */
+  romSize?: number | null;
+  compression?: string | null;
+  decompressedSize?: number | null;
+  sizeSource?: string | null;
   entryOffset: number | null;
   stackPointer: number | null;
   savedPath?: string;
@@ -199,8 +205,12 @@ export function renderFullReportMarkdown(manifest: FullReverseManifest): string 
           : "";
       const sp =
         sound.driver.stackPointer !== null ? `, SP ${hex(sound.driver.stackPointer, 4)}` : "";
+      const compression =
+        sound.driver.compression && sound.driver.romSize != null
+          ? `, ${sound.driver.compression}-compressed ${sound.driver.romSize} bytes in ROM`
+          : "";
       lines.push(
-        `- **Driver image:** ${sound.driver.romAddress} (${sound.driver.size ?? 0} bytes${entry}${sp})`,
+        `- **Driver image:** ${sound.driver.romAddress} (${sound.driver.size ?? 0} bytes${compression}${entry}${sp})`,
       );
     }
     if (sound.driver.savedPath) lines.push(`- **Driver report:** \`${sound.driver.savedPath}\``);

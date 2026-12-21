@@ -19,7 +19,7 @@ function parseHint(value: unknown): SoundDriverKind | undefined {
 export class SoundDriverDetectorTool implements Tool {
   name = "detect_sound_driver";
   description =
-    "Определяет звуковой драйвер Sega Genesis (GEMS/SMPS/custom) в ROM: находит Z80-образ драйвера (по заголовку DI/IM1/LD SP/JP или 68k-копировщику в Z80 RAM 0xA00000), анализирует сигнатуры и обращения к YM2612/PSG. Может сохранить отчёт JSON внутрь workspace/extracted.";
+    "Определяет звуковой драйвер Sega Genesis (GEMS/SMPS/custom) в ROM: находит Z80-образ драйвера (по заголовку DI/IM1/LD SP/JP, 68k-копировщику в Z80 RAM 0xA00000 или Kosinski-сжатому образу), анализирует сигнатуры и обращения к YM2612/PSG. Может сохранить отчёт JSON внутрь workspace/extracted.";
 
   parameters = {
     type: "object",
@@ -30,7 +30,16 @@ export class SoundDriverDetectorTool implements Tool {
         description:
           "Явное смещение Z80-образа драйвера в ROM (hex-строка 0x... или число). Не путать с адресом Z80 RAM 0xA00000.",
       },
-      size: { type: "number", description: "Размер Z80-образа драйвера в байтах (0x20..0x2000)" },
+      size: {
+        type: "number",
+        description:
+          "Размер Z80-образа драйвера в байтах (0x20..0x2000); для Kosinski-сжатого драйвера — верхняя граница распакованного образа и входного потока",
+      },
+      compression: {
+        type: "string",
+        enum: ["kosinski"],
+        description: "Явный формат сжатия Z80-образа в ROM (kosinski); без него сжатие пробуется эвристически, если size не задан",
+      },
       driverHint: {
         type: "string",
         enum: ["GEMS", "SMPS", "custom"],
@@ -71,6 +80,12 @@ export class SoundDriverDetectorTool implements Tool {
       if (!Number.isInteger(size)) return fail("size must be an integer");
     }
 
+    let compression: "kosinski" | undefined;
+    if (args.compression !== undefined) {
+      if (args.compression === "kosinski") compression = "kosinski";
+      else return fail(`compression must be "kosinski" (got ${String(args.compression)})`);
+    }
+
     let hint: SoundDriverKind | undefined;
     try {
       hint = parseHint(args.driverHint);
@@ -91,7 +106,7 @@ export class SoundDriverDetectorTool implements Tool {
 
     try {
       const rom = fs.readFileSync(absRom);
-      const detection = detectSoundDriver(rom, { address, size, hint });
+      const detection = detectSoundDriver(rom, { address, size, compression, hint });
 
       const document = {
         source: {
@@ -100,6 +115,7 @@ export class SoundDriverDetectorTool implements Tool {
           mode: detection.mode,
           address: address === undefined ? null : `0x${address.toString(16).toUpperCase().padStart(6, "0")}`,
           size: size ?? null,
+          compression: compression ?? null,
         },
         driver: detection.driver,
         confidence: detection.confidence,
@@ -111,6 +127,10 @@ export class SoundDriverDetectorTool implements Tool {
             : {
                 romAddress: detection.romAddressHex,
                 size: detection.size,
+                romSize: detection.romSize,
+                compression: detection.compression ?? null,
+                decompressedSize: detection.decompressedSize ?? null,
+                sizeSource: detection.sizeSource ?? null,
                 entryOffset:
                   detection.entryOffset === undefined
                     ? null
@@ -143,6 +163,10 @@ export class SoundDriverDetectorTool implements Tool {
           mode: detection.mode,
           romAddress: detection.romAddressHex ?? null,
           size: detection.size ?? null,
+          romSize: detection.romSize ?? null,
+          compression: detection.compression ?? null,
+          decompressedSize: detection.decompressedSize ?? null,
+          sizeSource: detection.sizeSource ?? null,
           entryOffset: detection.entryOffset ?? null,
           stackPointer: detection.stackPointer ?? null,
           evidence: detection.evidence,

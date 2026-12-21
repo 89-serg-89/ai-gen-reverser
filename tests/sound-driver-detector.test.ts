@@ -145,14 +145,16 @@ describe("core/sound: Z80-детектор", () => {
   });
 
   it("распознаёт сжатый Kosinski SMPS-драйвер без IM 1 (DI...DI; LD SP; без JP)", () => {
-    // Минимальный валидный Kosinski-поток из 8 литералов + терминатор.
-    const driver = Buffer.from([0xf3, 0xf3, 0xf3, 0xf3, 0x31, 0xfc, 0x1f, 0x00]);
-    // descriptor: биты 0..7 = 1 (литералы), бит 8 = 0, бит 9 = 1 (separate match) => 0x02FF.
-    const stream = Buffer.concat([Buffer.from([0xff, 0x02]), driver, Buffer.from([0x00, 0x00, 0x00])]);
+    // 10 литералов (4xDI; LD SP; LD HL,0x4000 — признак обращения к YM2612) + терминатор.
+    const driver = Buffer.from([0xf3, 0xf3, 0xf3, 0xf3, 0x31, 0xfc, 0x1f, 0x21, 0x00, 0x40]);
+    // descriptor: биты 0..9 = 1 (литералы), бит 10 = 0, бит 11 = 1 (terminator) => 0x0BFF.
+    const stream = Buffer.concat([Buffer.from([0xff, 0x0b]), driver, Buffer.from([0x00, 0xf0, 0x00])]);
     writeDriver(0x3000, stream, 0x1200);
     const rom = fs.readFileSync(ws.romPath);
 
-    const entry = analyzeZ80Entry(driver);
+    // Классическая проверка требует IM1/JP; минимальный пролог допустим только с allowMinimal.
+    expect(analyzeZ80Entry(driver).entrySignature).toBe(false);
+    const entry = analyzeZ80Entry(driver, { allowMinimal: true });
     expect(entry).toMatchObject({ entrySignature: true, di: true, im1: false, stackPointer: 0x1ffc });
     expect(entry.jumpTarget).toBeUndefined();
 
@@ -160,11 +162,93 @@ describe("core/sound: Z80-детектор", () => {
     const detection = detectSoundDriver(rom, { hint: "SMPS" });
     expect(detection.mode).toBe("auto-discovery");
     expect(detection.romAddress).toBe(0x3000);
-    expect(detection.size).toBe(stream.length);
+    expect(detection.size).toBe(driver.length);
+    expect(detection.romSize).toBe(stream.length);
+    expect(detection.compression).toBe("kosinski");
+    expect(detection.decompressedSize).toBe(driver.length);
+    expect(detection.sizeSource).toBe("decoder");
+    expect(detection.candidates[0].sizeInferred).toBe(false);
+    expect(detection.evidence.some((line) => line.includes("size inferred"))).toBe(false);
     expect(detection.driver).toBe("SMPS");
     expect(detection.confidence).toBe("high");
     expect(detection.stackPointer).toBe(0x1ffc);
     expect(detection.evidence.some((line) => line.includes("Kosinski-compressed Z80 image"))).toBe(true);
+  });
+
+  it("явный size ограничивает Kosinski-поток и отключает эвристическую распаковку без compression", () => {
+    // 30 литералов (валидный пролог + YM2612) упакованы в 37-байтовый поток.
+    const driver = Buffer.alloc(30, 0x00);
+    Buffer.from([0xf3, 0xed, 0x56, 0x31, 0x20, 0x1f, 0xc3, 0xc3, 0x08, 0x21, 0x00, 0x40]).copy(driver, 0);
+    // descriptor1 (15 литералов + 16-й литерал в бите 15), первая часть данных,
+    // eager-reload descriptor2 (ещё 14 литералов + терминатор в битах 14/15), вторая часть данных,
+    // eager-reload дескриптора после 16-го бита descriptor2, затем данные терминатора.
+    const stream = Buffer.concat([
+      Buffer.from([0xff, 0xff]),
+      driver.subarray(0, 15),
+      Buffer.from([0xff, 0xbf]),
+      driver.subarray(15, 30),
+      Buffer.from([0x00, 0x00]),
+      Buffer.from([0x00, 0xf0, 0x00]),
+    ]);
+    expect(stream.length).toBe(39);
+    writeDriver(0x3000, stream, 0x1200);
+    const rom = fs.readFileSync(ws.romPath);
+
+    // Явно указан compression и size >= потока/образа: успешная распаковка.
+    const ok = detectSoundDriver(rom, { address: 0x3000, size: 0x30, compression: "kosinski" });
+    expect(ok.compression).toBe("kosinski");
+    expect(ok.size).toBe(30);
+    expect(ok.romSize).toBe(39);
+    expect(ok.sizeSource).toBe("explicit");
+    expect(ok.candidates[0].entrySignature).toBe(true);
+
+    // size=0x20 (32) меньше потока (37): чтение за окно запрещено — сжатие не принимается.
+    const tooSmall = detectSoundDriver(rom, { address: 0x3000, size: 0x20, compression: "kosinski" });
+    expect(tooSmall.compression).toBeUndefined();
+    expect(tooSmall.candidates[0].entrySignature).toBe(false);
+
+    // Без compression явный size означает сырой образ — Kosinski-проба не запускается.
+    const rawOnly = detectSoundDriver(rom, { address: 0x3000, size: 0x30 });
+    expect(rawOnly.compression).toBeUndefined();
+    expect(rawOnly.candidates[0].entrySignature).toBe(false);
+    expect(rawOnly.sizeSource).toBe("explicit");
+
+    // Без size (Sonic-подобный конфиг) эвристика находит Kosinski-образ.
+    const heuristic = detectSoundDriver(rom, { address: 0x3000 });
+    expect(heuristic.compression).toBe("kosinski");
+    expect(heuristic.size).toBe(30);
+    expect(heuristic.sizeSource).toBe("decoder");
+    expect(heuristic.driver).toBe("SMPS");
+  });
+
+  it("не принимает минимальный пролог без IM1/JP и без портов/тегов; проверяет границы SP и findZ80EntrySignatures", () => {
+    // DI; LD SP,0x1FFC без IM1/JP и без обращений к портам — не драйвер.
+    const minimal = Buffer.from([0xf3, 0x31, 0xfc, 0x1f]);
+    expect(analyzeZ80Entry(minimal).entrySignature).toBe(false);
+    expect(analyzeZ80Entry(minimal, { allowMinimal: true }).entrySignature).toBe(true);
+
+    // Негативный Kosinski-поток без признаков драйвера (8 литералов).
+    const driver = Buffer.from([0xf3, 0xf3, 0xf3, 0xf3, 0x31, 0xfc, 0x1f, 0x00]);
+    const stream = Buffer.concat([Buffer.from([0xff, 0x02]), driver, Buffer.from([0x00, 0xf0, 0x00])]);
+    writeDriver(0x3000, stream, 0x1200);
+    writeDriver(0x3400, Buffer.concat([minimal, Buffer.alloc(0x40)]));
+    const rom = fs.readFileSync(ws.romPath);
+    expect(findZ80EntrySignatures(rom)).not.toContain(0x3000);
+    expect(findZ80EntrySignatures(rom)).not.toContain(0x3400);
+    expect(detectSoundDriver(rom).driver).toBe("unknown");
+    const explicitMinimal = detectSoundDriver(rom, { address: 0x3400, size: 0x40 });
+    expect(explicitMinimal.candidates[0].entrySignature).toBe(false);
+    expect(explicitMinimal.driver).toBe("unknown");
+
+    // SP на границах 0x400/0x2001 отклоняется; findZ80EntrySignatures требует F3 ED 56.
+    for (const sp of [0x0400, 0x2001]) {
+      const image = Buffer.alloc(16, 0);
+      Buffer.from([0xf3, 0xed, 0x56, 0x31, sp & 0xff, (sp >> 8) & 0xff, 0xc3, 0xc3, 0x08]).copy(image, 0);
+      expect(analyzeZ80Entry(image).entrySignature).toBe(false);
+    }
+    const noIm1Rom = buildFixtureRom();
+    Buffer.from([0xf3, 0xf3, 0x31, 0x20, 0x1b, 0xc3, 0xc3, 0x08]).copy(noIm1Rom, 0x3000);
+    expect(findZ80EntrySignatures(noIm1Rom)).toEqual([]);
   });
 
   it("ASCII-тег GEMS/SMPS даёт высокую уверенность", () => {
@@ -303,6 +387,49 @@ describe("SoundDriverDetectorTool", () => {
       entryOffset: "0x08C3",
       stackPointer: "0x1B20",
     });
+  });
+
+  it("отражает Kosinski-сжатие в JSON-отчёте и данных инструмента", async () => {
+    const driver = Buffer.from([0xf3, 0xf3, 0xf3, 0xf3, 0x31, 0xfc, 0x1f, 0x21, 0x00, 0x40]);
+    const stream = Buffer.concat([Buffer.from([0xff, 0x0b]), driver, Buffer.from([0x00, 0xf0, 0x00])]);
+    writeDriver(0x3000, stream);
+    const res = await tool.execute({
+      romPath: ws.romPath,
+      address: "0x3000",
+      compression: "kosinski",
+      driverHint: "SMPS",
+      outputPath: "extracted/test/sounds/driver.json",
+    });
+    expect(res.success).toBe(true);
+    const data = res.data as any;
+    expect(data).toMatchObject({
+      driver: "SMPS",
+      compression: "kosinski",
+      size: driver.length,
+      romSize: stream.length,
+      decompressedSize: driver.length,
+      sizeSource: "decoder",
+    });
+    const doc = JSON.parse(fs.readFileSync(data.savedPath, "utf-8"));
+    expect(doc.source.compression).toBe("kosinski");
+    expect(doc.image).toMatchObject({
+      romAddress: "0x003000",
+      size: driver.length,
+      romSize: stream.length,
+      compression: "kosinski",
+      decompressedSize: driver.length,
+      sizeSource: "decoder",
+      stackPointer: "0x1FFC",
+    });
+    expect(doc.evidence.some((line: string) => line.includes("Kosinski-compressed Z80 image"))).toBe(true);
+
+    const badCompression = await tool.execute({
+      romPath: ws.romPath,
+      address: "0x3000",
+      compression: "lz4",
+    });
+    expect(badCompression.success).toBe(false);
+    expect(badCompression.error).toMatch(/compression/);
   });
 
   it("защищает outputPath от symlink-escape и фиксирует конфликт подсказки", async () => {

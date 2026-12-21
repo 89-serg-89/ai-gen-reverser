@@ -41,10 +41,18 @@ export interface Z80HardwareAccess {
   ports: number[];
 }
 
+export type DriverSizeSource = "explicit" | "decoder" | "copy-routine" | "heuristic" | "none";
+export type DriverCompression = "kosinski";
+
 export interface SoundDriverCandidateReport {
   romAddress: number;
   romAddressHex: string;
+  /** Размер Z80-образа (после распаковки для сжатых драйверов). */
   size: number;
+  /** Сколько байт занимает образ/поток в ROM (для несжатых совпадает с size). */
+  romSize: number;
+  /** Откуда взято значение размера. */
+  sizeSource: DriverSizeSource;
   sizeInferred: boolean;
   discoveredBy: string[];
   entrySignature: boolean;
@@ -52,8 +60,9 @@ export interface SoundDriverCandidateReport {
   entryOffset?: number;
   stackPointer?: number;
   hardware: Z80HardwareAccess;
-  /** Если Z80-образ в ROM сжат Kosinski — размер сжатого потока/распакованного образа. */
-  compression?: "kosinski";
+  /** Если Z80-образ в ROM сжат Kosinski. */
+  compression?: DriverCompression;
+  /** Размер распакованного Z80-образа (равен size при compression). */
   decompressedSize?: number;
   /** Структурно определённое семейство (без учёта подсказки из конфига). */
   family: SoundDriverKind | "unknown";
@@ -67,7 +76,14 @@ export interface SoundDriverDetection {
   mode: "explicit-address" | "auto-discovery";
   romAddress?: number;
   romAddressHex?: string;
+  /** Размер Z80-образа (после распаковки для сжатых драйверов). */
   size?: number;
+  /** Сколько байт занимает образ/сжатый поток в ROM (для несжатых совпадает с size). */
+  romSize?: number;
+  /** Размер распакованного Z80-образа (для сжатых драйверов). */
+  decompressedSize?: number;
+  compression?: DriverCompression;
+  sizeSource?: DriverSizeSource;
   entryOffset?: number;
   stackPointer?: number;
   /** Подсказка из game config, если была передана. */
@@ -81,7 +97,10 @@ export interface SoundDriverDetection {
 export interface DetectSoundDriverOptions {
   /** Явное смещение Z80-образа в ROM; если не задано — авто-поиск. */
   address?: number;
+  /** Размер Z80-образа (после распаковки для сжатых) 0x20..0x2000. */
   size?: number;
+  /** Явный формат сжатия образа ("kosinski"); без него сжатие пробуется эвристически. */
+  compression?: DriverCompression;
   /** Подсказка из game config (soundDriver); не отменяет проверку ROM-сигнатур. */
   hint?: SoundDriverKind;
 }
@@ -94,14 +113,21 @@ function isInRange(value: number | undefined, [min, max]: [number, number]): boo
   return value !== undefined && value >= min && value <= max;
 }
 
-/** Разбирает заголовок Z80-драйвера: DI; IM 1; LD SP,nn; JP nn. */
-export function analyzeZ80Entry(image: Buffer): Z80EntryInfo {
+/**
+ * Разбирает заголовок Z80-драйвера: DI; IM 1; LD SP,nn; JP nn.
+ * Классическая сигнатура требует DI + LD SP (0x401..0x2000) + IM 1 или JP.
+ * `allowMinimal` разрешает усечённый пролог (DI...DI; LD SP без IM 1/JP) —
+ * используется только для распакованных Kosinski-образов и при наличии
+ * дополнительных признаков драйвера (порты YM2612/PSG, ASCII-тег, IM1/JP).
+ */
+export function analyzeZ80Entry(image: Buffer, options: { allowMinimal?: boolean } = {}): Z80EntryInfo {
   let offset = 0;
   let di = false;
   let im1 = false;
 
   // Некоторые драйверы (например SMPS 68k DAC-драйвер Sonic 1) начинаются с
-  // нескольких DI подряд и не содержат IM 1/JP — допускаем такую вариацию.
+  // нескольких DI подряд и не содержат IM 1/JP — допускаем такую вариацию
+  // только в минимальном режиме (распакованный образ с доп. признаками).
   while (image.length > offset && image[offset] === 0xf3) {
     di = true;
     offset += 1;
@@ -122,12 +148,13 @@ export function analyzeZ80Entry(image: Buffer): Z80EntryInfo {
     jumpTarget = image[offset + 1] | (image[offset + 2] << 8);
   }
 
-  const entrySignature =
+  const baseSignature =
     di &&
     stackPointer !== undefined &&
     stackPointer > 0x400 &&
     stackPointer <= Z80_RAM_SIZE &&
     (jumpTarget === undefined || jumpTarget < Z80_RAM_SIZE);
+  const entrySignature = baseSignature && (options.allowMinimal === true || im1 || jumpTarget !== undefined);
 
   return { entrySignature, di, im1, stackPointer, jumpTarget };
 }
@@ -262,31 +289,92 @@ export function findZ80EntrySignatures(rom: Buffer): number[] {
 /** Ищет источники Z80-образов рядом с 68k-ссылками на Z80 RAM (0xA00000). */
 interface DriverImageInspection {
   image: Buffer;
+  /** Байт в ROM: длина сырого образа или сжатого потока (consumedBytes). */
   romBytes: number;
-  compression?: "kosinski";
+  compression?: DriverCompression;
 }
 
-/** Читает Z80-образ из ROM; если он сжат Kosinski, пробует декодировать его. */
-function inspectDriverImage(rom: Buffer, address: number, size?: number): DriverImageInspection {
-  const rawSize = size ?? Math.min(MAX_DRIVER_SIZE, rom.length - address);
-  if (rawSize <= 0) return { image: Buffer.alloc(0), romBytes: 0 };
+interface InspectDriverOptions {
+  /** Сколько байт читать как сырой образ. */
+  rawSize?: number;
+  /** Верхняя граница входного окна Kosinski-потока. */
+  inputLimit?: number;
+  allowCompressed: boolean;
+  compression?: DriverCompression;
+  cache?: Map<string, DriverImageInspection>;
+}
+
+/** Признаки реального драйвера для минимального (без IM1/JP) пролога. */
+function hasDriverSupportEvidence(image: Buffer): boolean {
+  if (containsAsciiCI(image, "GEMS") || containsAsciiCI(image, "SMPS")) return true;
+  const hardware = analyzeZ80HardwareAccess(image);
+  return hardware.ym2612References > 0 || hardware.psgReferences > 0;
+}
+
+function isRecognizedDriverImage(image: Buffer, allowMinimal: boolean): boolean {
+  const entry = analyzeZ80Entry(image, { allowMinimal });
+  if (!entry.entrySignature) return false;
+  if (entry.im1 || entry.jumpTarget !== undefined) return true;
+  return allowMinimal && hasDriverSupportEvidence(image);
+}
+
+/** Читает Z80-образ из ROM; если разрешено и он сжат Kosinski, пробует декодировать его. */
+function inspectDriverImage(rom: Buffer, address: number, options: InspectDriverOptions): DriverImageInspection {
+  const rawSize = options.rawSize ?? Math.min(MAX_DRIVER_SIZE, rom.length - address);
+  const cacheKey =
+    options.compression || options.inputLimit !== undefined || options.rawSize !== undefined || !options.allowCompressed
+      ? undefined
+      : `heuristic:${address}`;
+  if (cacheKey && options.cache?.has(cacheKey)) return options.cache.get(cacheKey)!;
+
+  const finish = (result: DriverImageInspection): DriverImageInspection => {
+    if (cacheKey && options.cache) options.cache.set(cacheKey, result);
+    return result;
+  };
+
+  if (rawSize <= 0) return finish({ image: Buffer.alloc(0), romBytes: 0 });
   const rawImage = rom.subarray(address, address + rawSize);
-  if (analyzeZ80Entry(rawImage).entrySignature) {
-    return { image: rawImage, romBytes: rawSize };
+  const forceCompressed = options.compression === "kosinski";
+  if (!forceCompressed && !(options.allowCompressed && !analyzeZ80Entry(rawImage).entrySignature)) {
+    return finish({ image: rawImage, romBytes: rawImage.length });
+  }
+  // Сырой образ с классической сигнатурой не требует Kosinski-пробы.
+  if (!forceCompressed && isRecognizedDriverImage(rawImage, false)) {
+    return finish({ image: rawImage, romBytes: rawImage.length });
+  }
+  if (!options.allowCompressed) {
+    return finish({ image: rawImage, romBytes: rawImage.length });
   }
 
   try {
-    const decoded = decodeKosinskiWithInfo(rom, address, { maxOutputBytes: MAX_DRIVER_SIZE });
-    if (decoded.data.length >= 0x08 && analyzeZ80Entry(decoded.data).entrySignature) {
-      return { image: decoded.data, romBytes: decoded.consumedBytes, compression: "kosinski" };
+    const inputLimit = options.inputLimit ?? Math.min(MAX_DRIVER_SIZE, rom.length - address);
+    const maxOutputBytes =
+      options.inputLimit !== undefined ? Math.min(MAX_DRIVER_SIZE, options.inputLimit) : MAX_DRIVER_SIZE;
+    const decoded = decodeKosinskiWithInfo(rom, address, {
+      maxOutputBytes,
+      maxInputBytes: inputLimit,
+    });
+    if (
+      decoded.data.length >= 0x08 &&
+      decoded.consumedBytes <= inputLimit &&
+      isRecognizedDriverImage(decoded.data, true)
+    ) {
+      return finish({
+        image: decoded.data,
+        romBytes: decoded.consumedBytes,
+        compression: "kosinski",
+      });
     }
   } catch {
-    // не Kosinski-поток — оставляем сырой образ
+    // не Kosinski-поток или поток вне входного окна — оставляем сырой образ
   }
-  return { image: rawImage, romBytes: rawSize };
+  return finish({ image: rawImage, romBytes: rawImage.length });
 }
 
-export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number; size?: number }> {
+export function findCopyReferencedDrivers(
+  rom: Buffer,
+  cache?: Map<string, DriverImageInspection>,
+): Array<{ address: number; size?: number }> {
   const baseNeedle = Buffer.alloc(4);
   baseNeedle.writeUInt32BE(Z80_RAM_BASE, 0);
   const found = new Map<number, number | undefined>();
@@ -300,8 +388,8 @@ export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number;
       if (!op) continue;
       const value = op.target;
       if (value < Z80_ENTRY_SCAN_START || value + 0x20 > rom.length) continue;
-      const inspected = inspectDriverImage(rom, value);
-      if (!analyzeZ80Entry(inspected.image).entrySignature) continue;
+      const inspected = inspectDriverImage(rom, value, { allowCompressed: true, cache });
+      if (!isRecognizedDriverImage(inspected.image, inspected.compression === "kosinski")) continue;
       const size = inspected.compression ? inspected.romBytes : inferDriverSizeFromRom(rom, value);
       if (!found.has(value) || (found.get(value) === undefined && size !== undefined)) {
         found.set(value, size);
@@ -316,26 +404,52 @@ export function findCopyReferencedDrivers(rom: Buffer): Array<{ address: number;
 interface CandidateSeed {
   address: number;
   size?: number;
+  sizeSource: DriverSizeSource;
+  compression?: DriverCompression;
   discoveredBy: Set<string>;
 }
 
-function discoverCandidateSeeds(rom: Buffer): CandidateSeed[] {
+function discoverCandidateSeeds(rom: Buffer, cache: Map<string, DriverImageInspection>): CandidateSeed[] {
   const seeds = new Map<number, CandidateSeed>();
-  const add = (address: number, size: number | undefined, source: string) => {
+  const add = (
+    address: number,
+    size: number | undefined,
+    source: string,
+    sizeSource: DriverSizeSource,
+    compression?: DriverCompression,
+  ) => {
     const existing = seeds.get(address);
     if (existing) {
       existing.discoveredBy.add(source);
-      if (existing.size === undefined && size !== undefined) existing.size = size;
+      if (existing.size === undefined && size !== undefined) {
+        existing.size = size;
+        existing.sizeSource = sizeSource;
+        existing.compression = compression;
+      }
     } else {
-      seeds.set(address, { address, size, discoveredBy: new Set([source]) });
+      seeds.set(address, { address, size, sizeSource, compression, discoveredBy: new Set([source]) });
     }
   };
 
   for (const address of findZ80EntrySignatures(rom)) {
-    add(address, inferDriverSizeFromRom(rom, address), "z80-entry-signature");
+    const inferred = inferDriverSizeFromRom(rom, address);
+    add(address, inferred, "z80-entry-signature", inferred !== undefined ? "copy-routine" : "none");
   }
-  for (const ref of findCopyReferencedDrivers(rom)) {
-    add(ref.address, ref.size ?? inferDriverSizeFromRom(rom, ref.address), "m68k-copy-routine");
+  for (const ref of findCopyReferencedDrivers(rom, cache)) {
+    if (ref.size !== undefined) {
+      const inspected = inspectDriverImage(rom, ref.address, { allowCompressed: true, cache });
+      if (inspected.compression) {
+        add(ref.address, inspected.romBytes, "m68k-copy-routine", "decoder", inspected.compression);
+        continue;
+      }
+    }
+    const inferred = ref.size ?? inferDriverSizeFromRom(rom, ref.address);
+    add(
+      ref.address,
+      inferred,
+      "m68k-copy-routine",
+      inferred !== undefined ? "copy-routine" : "none",
+    );
   }
   return [...seeds.values()].sort((a, b) => a.address - b.address);
 }
@@ -345,6 +459,7 @@ function classifyStructural(
   hardware: Z80HardwareAccess,
   hasGemsString: boolean,
   hasSmpsString: boolean,
+  compressed: boolean,
 ): { family: SoundDriverKind | "unknown"; confidence: DriverConfidence; evidence: string[] } {
   const evidence: string[] = [];
   if (entry.di) evidence.push("z80 entry: DI");
@@ -375,7 +490,9 @@ function classifyStructural(
     evidence.push("z80 entry matches GEMS layout (IM 1 + stack pointer in 0x1B00-0x1BFF)");
     return { family: "GEMS", confidence: "medium", evidence };
   }
-  if (entry.entrySignature && isInRange(entry.stackPointer, SMPS_STACK_RANGE)) {
+  // Классический SMPS-пролог содержит IM 1; усечённый пролог без IM 1/JP
+  // допускается только для распакованного Kosinski-образа (например, DAC-драйвер Sonic 1).
+  if (entry.entrySignature && (entry.im1 || compressed) && isInRange(entry.stackPointer, SMPS_STACK_RANGE)) {
     evidence.push(
       `z80 entry matches SMPS layout (${entry.im1 ? "IM 1 + " : ""}stack pointer in 0x1F00-0x1FFF)`,
     );
@@ -395,34 +512,58 @@ function classifyStructural(
   return { family: "unknown", confidence: "low", evidence };
 }
 
+interface AnalyzeCandidateOptions {
+  requestedSize?: number;
+  sizeSource: DriverSizeSource;
+  compression?: DriverCompression;
+  allowCompressed: boolean;
+  inputLimit?: number;
+  cache?: Map<string, DriverImageInspection>;
+}
+
 function analyzeCandidate(
   rom: Buffer,
   address: number,
-  size: number,
-  sizeInferred: boolean,
   discoveredBy: string[],
+  options: AnalyzeCandidateOptions,
 ): SoundDriverCandidateReport {
-  const inspected = inspectDriverImage(rom, address, size);
-  const effectiveSize = inspected.compression ? inspected.romBytes : size;
-  const image = inspected.compression ? inspected.image : rom.subarray(address, address + size);
-  const entry = analyzeZ80Entry(image);
+  const inspected = inspectDriverImage(rom, address, {
+    rawSize: options.requestedSize ?? Math.min(MAX_DRIVER_SIZE, rom.length - address),
+    inputLimit: options.inputLimit,
+    allowCompressed: options.allowCompressed,
+    compression: options.compression,
+    cache: options.cache,
+  });
+  const image = inspected.image;
+  const compressed = inspected.compression === "kosinski";
+  let sizeSource: DriverSizeSource = options.sizeSource;
+  if (compressed && (sizeSource === "copy-routine" || sizeSource === "none" || sizeSource === "heuristic")) {
+    sizeSource = "decoder";
+  }
+  const sizeInferred = sizeSource === "copy-routine" || sizeSource === "heuristic";
+  const entry = analyzeZ80Entry(image, { allowMinimal: compressed });
   const hardware = analyzeZ80HardwareAccess(image);
   const hasGemsString = containsAsciiCI(image, "GEMS");
   const hasSmpsString = containsAsciiCI(image, "SMPS");
-  const structural = classifyStructural(entry, hardware, hasGemsString, hasSmpsString);
-  if (inspected.compression) {
+  const structural = classifyStructural(entry, hardware, hasGemsString, hasSmpsString, compressed);
+  if (compressed) {
     structural.evidence.unshift(
-      `Kosinski-compressed Z80 image: ${effectiveSize} bytes in ROM -> ${image.length} bytes decompressed`,
+      `Kosinski-compressed Z80 image: ${inspected.romBytes} bytes in ROM -> ${image.length} bytes decompressed`,
     );
   }
   if (sizeInferred) {
-    structural.evidence.push(`driver size inferred heuristically as ${effectiveSize} bytes (verify via sounds.z80Driver config)`);
+    structural.evidence.push(`driver size inferred heuristically as ${image.length} bytes (verify via sounds.z80Driver config)`);
+  }
+  if (compressed && options.requestedSize !== undefined) {
+    structural.evidence.push(`explicit size ${options.requestedSize} bytes bounds Kosinski stream and decompressed image`);
   }
 
   return {
     romAddress: address,
     romAddressHex: hexAddress(address),
-    size: effectiveSize,
+    size: image.length,
+    romSize: inspected.romBytes,
+    sizeSource,
     sizeInferred,
     discoveredBy,
     entrySignature: entry.entrySignature,
@@ -430,7 +571,7 @@ function analyzeCandidate(
     entryOffset: entry.jumpTarget,
     stackPointer: entry.stackPointer,
     hardware,
-    ...(inspected.compression ? { compression: inspected.compression, decompressedSize: image.length } : {}),
+    ...(compressed ? { compression: inspected.compression, decompressedSize: image.length } : {}),
     family: structural.family,
     confidence: structural.confidence,
     evidence: structural.evidence,
@@ -484,8 +625,11 @@ function candidateScore(candidate: SoundDriverCandidateReport, hint?: SoundDrive
 
 /** Детерминированная детекция звукового драйвера в ROM. */
 export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions = {}): SoundDriverDetection {
-  const { address, size, hint } = options;
+  const { address, size, compression, hint } = options;
 
+  if (compression !== undefined && compression !== "kosinski") {
+    throw new Error(`Unsupported driver compression: ${String(compression)} (expected kosinski)`);
+  }
   if (size !== undefined) {
     if (!Number.isInteger(size) || size < 0x20 || size > MAX_DRIVER_SIZE) {
       throw new Error(`size must be an integer in 0x20..0x${MAX_DRIVER_SIZE.toString(16)}`);
@@ -507,9 +651,20 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
         `driver image out of bounds: 0x${address.toString(16)} + ${resolvedSize} > ROM size ${rom.length}`,
       );
     }
-    const candidate = analyzeCandidate(rom, address, resolvedSize, size === undefined && inferred !== undefined, [
-      "explicit-address",
-    ]);
+    const sizeSource: DriverSizeSource =
+      size !== undefined ? "explicit" : inferred !== undefined ? "copy-routine" : "none";
+    // Kosinski-проба: явно заданный compression или авто-режим без явного size.
+    // При явном size без compression декодирование не пробуется (size — граница сырого образа).
+    const allowCompressed = compression !== undefined || size === undefined;
+    const candidate = analyzeCandidate(rom, address, ["explicit-address"], {
+      requestedSize: resolvedSize,
+      sizeSource,
+      compression,
+      allowCompressed,
+      inputLimit: compression !== undefined
+        ? size ?? Math.min(MAX_DRIVER_SIZE, rom.length - address)
+        : undefined,
+    });
     const classified = applyHint(candidate, hint);
     return {
       driver: classified.driver,
@@ -518,6 +673,10 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
       romAddress: candidate.romAddress,
       romAddressHex: candidate.romAddressHex,
       size: candidate.size,
+      romSize: candidate.romSize,
+      compression: candidate.compression,
+      decompressedSize: candidate.decompressedSize,
+      sizeSource: candidate.sizeSource,
       entryOffset: candidate.entryOffset,
       stackPointer: candidate.stackPointer,
       hint,
@@ -527,7 +686,8 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
     };
   }
 
-  const seeds = discoverCandidateSeeds(rom);
+  const cache = new Map<string, DriverImageInspection>();
+  const seeds = discoverCandidateSeeds(rom, cache);
   if (seeds.length === 0) {
     return {
       driver: "unknown",
@@ -541,10 +701,16 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
   }
 
   const candidates = seeds.map((seed) => {
-    const inferred = seed.size === undefined ? inferDriverSizeFromRom(rom, seed.address) : undefined;
-    const sizeInferred = seed.size !== undefined || inferred !== undefined;
-    const resolvedSize = seed.size ?? inferred ?? Math.min(MAX_DRIVER_SIZE, rom.length - seed.address);
-    return analyzeCandidate(rom, seed.address, resolvedSize, sizeInferred, [...seed.discoveredBy]);
+    const resolvedSize = seed.size ?? Math.min(MAX_DRIVER_SIZE, rom.length - seed.address);
+    const compressedSeed = seed.compression === "kosinski";
+    return analyzeCandidate(rom, seed.address, [...seed.discoveredBy], {
+      requestedSize: resolvedSize,
+      sizeSource: seed.sizeSource,
+      compression: seed.compression,
+      allowCompressed: compressedSeed || seed.size === undefined,
+      inputLimit: compressedSeed && seed.size !== undefined ? seed.size : undefined,
+      cache,
+    });
   });
 
   const ranked = [...candidates].sort(
@@ -561,6 +727,10 @@ export function detectSoundDriver(rom: Buffer, options: DetectSoundDriverOptions
     romAddress: selected.romAddress,
     romAddressHex: selected.romAddressHex,
     size: selected.size,
+    romSize: selected.romSize,
+    compression: selected.compression,
+    decompressedSize: selected.decompressedSize,
+    sizeSource: selected.sizeSource,
     entryOffset: selected.entryOffset,
     stackPointer: selected.stackPointer,
     hint,

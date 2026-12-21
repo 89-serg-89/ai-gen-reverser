@@ -125,8 +125,14 @@ export type SoundDriverKind = "GEMS" | "SMPS" | "custom";
 export interface SoundDriverImageConfig {
   /** Смещение Z80-образа драйвера в ROM (не путать с Z80 RAM 0xA00000). */
   address: string | number;
-  /** Размер образа в байтах (<= 0x2000, размер Z80 RAM). */
+  /**
+   * Размер Z80-образа в байтах (0x20..0x2000, размер Z80 RAM). Для сжатого
+   * драйвера это верхняя граница распакованного образа и входного потока;
+   * в ROM поток занимает меньше байт (см. driver.json: image.romSize).
+   */
   size?: number;
+  /** Формат сжатия образа в ROM; "kosinski" включает строгое Kosinski-декодирование. */
+  compression?: "kosinski";
 }
 
 export interface MusicTrackConfig {

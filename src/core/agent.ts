@@ -1,6 +1,7 @@
 import { Agent, Message, Tool, ToolCall, ToolResult } from "../types/index.js";
 import { LLMProvider, LLMResponse } from "./llm-provider.js";
 import { messageBus } from "./message-bus.js";
+import { hasJsonObject } from "./llm-json.js";
 import type { StructuredOutput } from "./structured-output.js";
 
 function serializeToolResult(data: unknown): string {
@@ -9,21 +10,9 @@ function serializeToolResult(data: unknown): string {
   return serialized === undefined ? "{}" : serialized;
 }
 
-/** Проверяет, что ответ модели уже содержит JSON-объект (возможно, в ```json fence). */
+/** Проверяет, что ответ модели уже содержит JSON-объект (в т.ч. с текстом вокруг/fence). */
 function isJsonObjectContent(content: string): boolean {
-  const trimmed = content.trim();
-  if (!trimmed) return false;
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const candidates = fenced ? [fenced[1]] : [trimmed];
-  for (const candidate of candidates) {
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return true;
-    } catch {
-      // не JSON — попробуем финальный запрос со схемой без tools
-    }
-  }
-  return false;
+  return hasJsonObject(content);
 }
 
 export class BaseAgent implements Agent {
@@ -96,16 +85,29 @@ export class BaseAgent implements Agent {
         let content = response.content;
         if (this.structuredOutput && withTools && !isJsonObjectContent(content)) {
           // Финальный шаг: просим схему без tools, чтобы провайдер вернул JSON по схеме,
-          // но не терял tool-calling на предыдущих итерациях.
-          const finalResponse: LLMResponse = await this.llm.chat(this.messages, [], {
-            responseFormat: this.structuredOutput,
-          });
-          content = finalResponse.content;
-          if (!content) {
+          // но не терял tool-calling на предыдущих итерациях. При ошибке/пустом ответе
+          // сохраняем исходный ответ ассистента.
+          const originalContent = content;
+          try {
+            const finalResponse: LLMResponse = await this.llm.chat(this.messages, [], {
+              responseFormat: this.structuredOutput,
+            });
+            if (finalResponse.content && finalResponse.content.trim().length > 0) {
+              content = finalResponse.content;
+            } else {
+              content = originalContent;
+              messageBus.log(
+                this.name,
+                "warn",
+                `Structured output call returned no content (finishReason: ${finalResponse.finishReason}); keeping original response`,
+              );
+            }
+          } catch (error) {
+            content = originalContent;
             messageBus.log(
               this.name,
               "warn",
-              `Structured output call returned no content (finishReason: ${finalResponse.finishReason})`,
+              `Structured output call failed (${error instanceof Error ? error.message : String(error)}); keeping original response`,
             );
           }
         }

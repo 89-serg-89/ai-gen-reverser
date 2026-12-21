@@ -140,6 +140,22 @@ describe("renderFullReportMarkdown", () => {
     expect(md).toContain("_No warnings._");
   });
 
+  it("отражает Kosinski-сжатие драйвера в Driver image", () => {
+    const manifest = sampleManifest();
+    manifest.sound.driver = {
+      ...manifest.sound.driver!,
+      size: 10,
+      romSize: 15,
+      compression: "kosinski",
+      decompressedSize: 10,
+      sizeSource: "decoder",
+    };
+    const md = renderFullReportMarkdown(manifest);
+    expect(md).toContain(
+      "- **Driver image:** 0x007000 (10 bytes, kosinski-compressed 15 bytes in ROM, entry 0x08C3, SP 0x1B20)",
+    );
+  });
+
   it("рендерит секцию Call graph с рёбрами, неразрешёнными целями и циклами", () => {
     const md = renderFullReportMarkdown(
       sampleManifest({
