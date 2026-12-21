@@ -161,7 +161,7 @@
 - **Графика (Этапы 3, 6):** `pngjs` (рендер PNG); детерминированные декодеры Dune LZSS, Kosinski, Nemesis, Enigma в `src/core/gfx.ts`
 - **Звук (Этап 4):** детекция драйвера (4.1) и конвертация в MIDI (4.2, детерминированный SMF-writer в `src/core/midi.ts`)
 - **Валидация:** `zod` (схемы данных)
-- **Structured outputs (Этап 6):** `json_schema` (`response_format`, `strict: false` — optional-поля схем; обязательна последующая zod-валидация) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером
+- **Structured outputs (Этап 6):** `json_schema` (`response_format`, `strict: false` — optional-поля схем; обязательна последующая zod-валидация) для ответов LLM агентов (`LogicAnalyzerAgent`, `SoundHunterAgent`, `AssetHunterAgent`) с fallback на обычный JSON при неподдержке провайдером; `BaseAgent` не отправляет `response_format` вместе с `tools` (схема запрашивается отдельным финальным вызовом без инструментов)
 - **RAG по `knowledge/` (Этап 6.2):** локальный детерминированный BM25-подобный поиск по секциям Markdown (`src/core/knowledge.ts`), инструмент `search_knowledge` и автоподстановка контекста в discovery-промпты LLM-агентов
 - **M68k-эмулятор (Этап 6.3):** детерминированное подмножество 68000 в `src/core/m68k-emulator.ts` (ROM + 64KB RAM + логирование I/O, сырые опкоды, регистры/флаги/trace, приближённые такты); инструмент `emulate_m68k` для LLM-ветки `LogicAnalyzerAgent` и CLI `emulate`
 - **Изоляция:** Docker + docker-compose

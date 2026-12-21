@@ -1,9 +1,46 @@
-﻿import { describe, it, expect } from "vitest";
+﻿import { createHash } from "node:crypto";
+import { describe, it, expect } from "vitest";
 import {
   decodeEnigma,
   decodeKosinski,
   decodeNemesis,
 } from "../src/core/gfx.js";
+import {
+  ENIGMA_GOLDEN,
+  KOSINSKI_GOLDEN,
+  NEMESIS_GOLDEN,
+  type CompressionGoldenVector,
+} from "./helpers/compression-golden.js";
+
+function sha256(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function expectGolden(vector: CompressionGoldenVector, decode: (rom: Buffer, offset: number) => Buffer): void {
+  for (const offset of [0, 0x20]) {
+    const rom = Buffer.concat([Buffer.alloc(offset, 0xcc), vector.compressed]);
+    const output = decode(rom, offset);
+    expect(output.length).toBe(vector.expectedLength);
+    expect(sha256(output)).toBe(vector.expectedSha256);
+  }
+}
+
+describe("gfx: независимые golden-векторы из реальных ассетов Sonic 1", () => {
+  it("Kosinski: Flowers at Ending (s1disasm artkos) совпадает с эталонным декодером", () => {
+    expectGolden(KOSINSKI_GOLDEN, decodeKosinski);
+  });
+
+  it("Nemesis: Sega Logo REV00 в XOR-режиме (s1disasm artnem) совпадает с эталонным декодером", () => {
+    // Реальный заголовок ассета имеет установленный бит XOR (0x8000) и 123 тайла.
+    expect(NEMESIS_GOLDEN.compressed.readUInt16BE(0) & 0x7fff).toBe(123);
+    expect((NEMESIS_GOLDEN.compressed.readUInt16BE(0) & 0x8000) !== 0).toBe(true);
+    expectGolden(NEMESIS_GOLDEN, decodeNemesis);
+  });
+
+  it("Enigma: Sega Logo REV00 (s1disasm tilemaps) совпадает с эталонным декодером", () => {
+    expectGolden(ENIGMA_GOLDEN, decodeEnigma);
+  });
+});
 
 /** Упаковка битов MSB-first в байты (независимый от декодеров помощник для тестовых векторов). */
 function packBitsMsb(bits: number[]): Buffer {

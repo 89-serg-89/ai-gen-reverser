@@ -1,0 +1,105 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { PNG } from "pngjs";
+import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
+import { sharedContext } from "../src/core/shared-context.js";
+import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
+import {
+  ENIGMA_GOLDEN,
+  KOSINSKI_GOLDEN,
+  NEMESIS_GOLDEN,
+} from "./helpers/compression-golden.js";
+
+let ws: ReturnType<typeof makeTmpWorkspace>;
+let prev: string | undefined;
+
+beforeEach(() => {
+  ws = makeTmpWorkspace();
+  prev = process.env.WORKSPACE_PATH;
+  process.env.WORKSPACE_PATH = ws.root;
+  sharedContext.reset();
+});
+
+afterEach(() => {
+  ws.cleanup();
+  sharedContext.reset();
+  prev === undefined ? delete process.env.WORKSPACE_PATH : (process.env.WORKSPACE_PATH = prev);
+});
+
+/**
+ * Не-Dune игра без LLM/r2: синтетический ROM с реальными сжатыми ассетами Sonic 1
+ * (Nemesis XOR / Kosinski / Enigma) и конфигом, описанным только адресами/форматами.
+ */
+function prepareNonDuneRom(gameId: string, tilesOffset: number, tilesFormat: "nemesis" | "kosinski"): void {
+  const rom = fs.readFileSync(ws.romPath);
+  NEMESIS_GOLDEN.compressed.copy(rom, 0x4000);
+  KOSINSKI_GOLDEN.compressed.copy(rom, 0x5000);
+  ENIGMA_GOLDEN.compressed.copy(rom, 0x6000);
+  // Минимальная CRAM-палитра (4 линии по 16 цветов), не зависящая от конкретной игры.
+  for (let i = 0; i < 64; i++) {
+    const color = i % 16 === 1 ? 0x000e : i % 16 === 2 ? 0x00e0 : 0;
+    rom.writeUInt16BE(color, 0x7000 + i * 2);
+  }
+  fs.writeFileSync(ws.romPath, rom);
+
+  const configDir = path.join(ws.root, "games-configs");
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(configDir, `${gameId}.json`),
+    JSON.stringify({
+      id: gameId,
+      name: "Sonic-like test game",
+      romFile: "test.gen",
+      soundDriver: "SMPS",
+      knownCompression: ["kosinski", "nemesis", "enigma"],
+      graphics: {
+        titleScreen: {
+          tiles: { address: `0x${tilesOffset.toString(16)}`, format: tilesFormat },
+          planes: [
+            {
+              address: "0x6000",
+              format: "enigma",
+              width: 32,
+              height: 41,
+              offsetX: 0,
+              offsetY: 0,
+            },
+          ],
+          paletteSegments: [{ address: "0x7000", paletteCount: 4 }],
+          viewport: { widthTiles: 4, heightTiles: 4 },
+        },
+      },
+    }),
+  );
+}
+
+describe("Универсальность экстракторов: не-Dune игра (Sonic 1 golden assets, без LLM/r2)", () => {
+  it("извлекает заглавный экран с Nemesis XOR тайлами и Enigma-планом", async () => {
+    prepareNonDuneRom("sonic-like-nemesis", 0x4000, "nemesis");
+
+    const result = await new AssetHunterAgent().hunt(ws.romPath);
+    expect(result.game).toBe("sonic-like-nemesis");
+    expect(result.titleScreenPath).toBe("extracted/sonic-like-nemesis/graphics/title_screen.png");
+
+    const pngPath = path.join(ws.root, result.titleScreenPath);
+    const png = PNG.sync.read(fs.readFileSync(pngPath));
+    expect(png.width).toBe(32);
+    expect(png.height).toBe(32);
+
+    const paletteJson = JSON.parse(fs.readFileSync(path.join(ws.root, result.palettePath), "utf-8"));
+    expect(paletteJson.colorCount).toBe(64);
+    expect(paletteJson.palettes).toHaveLength(4);
+  });
+
+  it("извлекает заглавный экран с Kosinski-тайлами и тем же Enigma-планом", async () => {
+    prepareNonDuneRom("sonic-like-kosinski", 0x5000, "kosinski");
+
+    const result = await new AssetHunterAgent().hunt(ws.romPath);
+    expect(result.game).toBe("sonic-like-kosinski");
+    expect(fs.existsSync(path.join(ws.root, result.titleScreenPath))).toBe(true);
+    const png = PNG.sync.read(fs.readFileSync(path.join(ws.root, result.titleScreenPath)));
+    expect(png.width).toBe(32);
+    expect(png.height).toBe(32);
+  });
+});

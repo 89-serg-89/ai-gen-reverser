@@ -9,6 +9,23 @@ function serializeToolResult(data: unknown): string {
   return serialized === undefined ? "{}" : serialized;
 }
 
+/** Проверяет, что ответ модели уже содержит JSON-объект (возможно, в ```json fence). */
+function isJsonObjectContent(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidates = fenced ? [fenced[1]] : [trimmed];
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return true;
+    } catch {
+      // не JSON — попробуем финальный запрос со схемой без tools
+    }
+  }
+  return false;
+}
+
 export class BaseAgent implements Agent {
   name: string;
   systemPrompt: string;
@@ -16,7 +33,12 @@ export class BaseAgent implements Agent {
   private llm: LLMProvider;
   private messages: Message[] = [];
   private maxIterations: number;
-  /** Если задано, каждый chat-запрос просит финальный JSON-ответ по схеме (structured output). */
+  /**
+   * Если задано, агент просит финальный JSON-ответ по схеме (structured output).
+   * Схема никогда не комбинируется с tools: провайдеры, которые молча игнорируют tools
+   * при json_schema, не ломают tool-calling; при необходимости схема запрашивается
+   * отдельным финальным вызовом без tools.
+   */
   structuredOutput?: StructuredOutput;
 
   constructor(
@@ -48,10 +70,14 @@ export class BaseAgent implements Agent {
     while (iterations < this.maxIterations) {
       iterations++;
 
+      // response_format не отправляется вместе с tools: часть OpenAI-совместимых
+      // провайдеров молча игнорирует tools при json_schema. Если tools есть, схема
+      // запрашивается только на финальном шаге отдельным вызовом без инструментов.
+      const withTools = this.tools.length > 0;
       const response: LLMResponse = await this.llm.chat(
         this.messages,
         this.tools,
-        this.structuredOutput ? { responseFormat: this.structuredOutput } : undefined,
+        this.structuredOutput && !withTools ? { responseFormat: this.structuredOutput } : undefined,
       );
       const toolCalls = response.toolCalls ?? [];
 
@@ -67,7 +93,23 @@ export class BaseAgent implements Agent {
       }
 
       if (toolCalls.length === 0) {
-        if (!response.content) {
+        let content = response.content;
+        if (this.structuredOutput && withTools && !isJsonObjectContent(content)) {
+          // Финальный шаг: просим схему без tools, чтобы провайдер вернул JSON по схеме,
+          // но не терял tool-calling на предыдущих итерациях.
+          const finalResponse: LLMResponse = await this.llm.chat(this.messages, [], {
+            responseFormat: this.structuredOutput,
+          });
+          content = finalResponse.content;
+          if (!content) {
+            messageBus.log(
+              this.name,
+              "warn",
+              `Structured output call returned no content (finishReason: ${finalResponse.finishReason})`,
+            );
+          }
+        }
+        if (!content) {
           messageBus.log(
             this.name,
             "warn",
@@ -75,7 +117,7 @@ export class BaseAgent implements Agent {
           );
         }
         messageBus.log(this.name, "info", `Task completed after ${iterations} iterations`);
-        return response.content;
+        return content;
       }
 
       for (const toolCall of toolCalls) {

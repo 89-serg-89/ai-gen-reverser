@@ -29,7 +29,11 @@ LZSS-вариант, используемый во многих играх Sega 
   **сразу** (eager reload) — до чтения данных токена, чей бит оказался 16-м. Это соответствует
   эталонным декодерам (в т.ч. accurate-kosinski/Clownacy и mdcomp); eager-reload и случай 16-го бита
   как литерала/второго бита совпадения закреплены тестами.
-  Сверено с эталонной реализацией формата.
+  Сверено с эталонной реализацией `Clownacy/accurate-kosinski` (`lib/kosinski-decompress.c`,
+  commit `45abe26a5882ef27a18f3f0052b6ef063bbbc3a8`) на реальном ассете Sonic 1
+  (`artkos/Flowers at Ending.kos` из `sonicretro/s1disasm`, commit `b98f6637`):
+  golden-вектор в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
+  (4096 байт, SHA-256 `57d4e74b…`).
 - `бит = 1` — литерал: следующий байт потока копируется в выход.
 - `биты = 0, 1` — полное совпадение: читаются два байта `low`, `high` (BE-порядок байтов в потоке):
   - `count = high & 7`. Если `count != 0`, длина = `count + 2`;
@@ -61,7 +65,11 @@ LZSS-вариант, используемый во многих играх Sega 
   нибблов: обычный лист — `count` нибблов из записи таблицы; inline-RLE — 3 бита `count - 1`
   (1..8 нибблов) и 4 бита nibble. Нибблы пишутся в выход по два на байт (старший — первый).
   Серия, выходящая за `tileCount * 32` байт, считается ошибкой повреждённого потока.
-  Формат словаря/XOR-режим сверены с эталонной реализацией (clownnemesis/Clownacy, mdcomp).
+  Формат словаря/XOR-режим сверены с эталонной реализацией `Clownacy/clownnemesis`
+  (`decompress.c`, commit `7abcddc7e220f33c1e03ccaecb46a0c0323182c8`) на реальном ассете Sonic 1
+  (`artnem/Sega Logo (REV00).nem` из `sonicretro/s1disasm`, commit `b98f6637`, XOR-режим, 123 тайла):
+  golden-вектор в `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
+  (3936 байт, SHA-256 `e996d8ee…`).
 - В XOR-режиме после распаковки каждый байт XOR-ится с байтом на 4 позиции раньше
   (`out[i] ^= out[i - 4]`, циклическая позиция внутри 4-байтной строки тайла): это строковая
   XOR-кодировка Nemesis для соседних строк пикселей.
@@ -90,8 +98,14 @@ flip-биты, palette line, priority; может применяться и к �
       flag-биты и `packetLength`-битное значение.
   - flags слова читаются битами по `bitfieldMask` и объединяются по OR со значением (позиции 15..11).
 - Конец потока — `1`, `mode 11`, `count 1111` (7 бит `1111111`).
-- Заголовок, режимы и порядок бит сверены с эталонной реализацией (mdcomp enigma); round-trip
-  проверяется тестовым энкодером.
+- Заголовок, режимы и порядок бит сверены с эталонной реализацией `flamewing/mdcomp`
+  (`src/lib/enigma.cc`, commit `72c6df405a75d322c5b3722da46c3abb864d3793`) на реальном ассете Sonic 1
+  (`tilemaps/Sega Logo (REV00).eni` из `sonicretro/s1disasm`, commit `b98f6637`): golden-вектор в
+  `tests/helpers/compression-golden.ts`, проверка — `tests/gfx-compression.test.ts`
+  (2624 байта, SHA-256 `66fe58bf…`); round-trip дополнительно проверяется тестовым энкодером.
+- `tests/universal-formats.test.ts` прогоняет не-Dune игру (конфиг + синтетический ROM с реальными
+  ассетами Sonic 1: Nemesis XOR тайлы, Kosinski тайлы, Enigma-план) через `AssetHunterAgent` без LLM/r2;
+  это покрывает универсальность форматов за пределами Dune.
 
 ## Конфигурация игры
 

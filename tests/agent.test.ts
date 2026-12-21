@@ -6,11 +6,18 @@ import { Message, Tool, ToolCall } from "../src/types/index.js";
 class FakeLLM implements LLMProvider {
   requests: Message[][] = [];
   options: Array<ChatOptions | undefined> = [];
+  toolsLog: Array<Tool[] | undefined> = [];
   constructor(private responses: LLMResponse[]) {}
 
-  async chat(messages: Message[], _tools?: Tool[], options?: ChatOptions): Promise<LLMResponse> {
+  async chat(messages: Message[], tools?: Tool[], options?: ChatOptions): Promise<LLMResponse> {
     this.requests.push(messages.map((m) => ({ ...m, toolCalls: m.toolCalls ? [...m.toolCalls] : undefined })));
+    this.toolsLog.push(tools);
     this.options.push(options);
+    // Имитация провайдера, который молча игнорирует tools при json_schema:
+    // агент не должен отправлять такую комбинацию.
+    if (options?.responseFormat && (tools?.length ?? 0) > 0) {
+      throw new Error("Provider ignored tools because json_schema was requested");
+    }
     const response = this.responses.shift();
     if (!response) throw new Error("No fake response left");
     return response;
@@ -159,13 +166,14 @@ describe("BaseAgent: agent-цикл и формат сообщений", () => {
     await expect(agent.run("task")).rejects.toThrow(/max iterations/i);
   });
 
-  it("передаёт structured output во все chat-запросы, если он задан", async () => {
+  it("не комбинирует structured output с tools и запрашивает схему финальным вызовом без tools", async () => {
     const llm = new FakeLLM([
       {
         content: "",
         finishReason: "tool_calls",
         toolCalls: [{ id: "c1", name: "echo", arguments: {} }],
       },
+      { content: "готово, но без JSON", finishReason: "stop" },
       { content: '{"ok":true}', finishReason: "stop" },
     ]);
     const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
@@ -177,12 +185,41 @@ describe("BaseAgent: agent-цикл и формат сообщений", () => {
     const agent = new BaseAgent("Test", "system", [tool], llm, 20, spec);
 
     expect(await agent.run("task")).toBe('{"ok":true}');
-    expect(llm.options).toEqual([{ responseFormat: spec }, { responseFormat: spec }]);
+    expect(llm.toolsLog.map((tools) => tools?.length ?? 0)).toEqual([1, 1, 0]);
+    expect(llm.options).toEqual([undefined, undefined, { responseFormat: spec }]);
+    // Финальный schema-запрос видит предыдущий ответ ассистента и не содержит tool-вызовов.
+    expect(llm.requests[2].at(-1)).toMatchObject({ role: "assistant", content: "готово, но без JSON" });
 
     const plainLlm = new FakeLLM([{ content: "plain", finishReason: "stop" }]);
     const plainAgent = new BaseAgent("Test", "system", [], plainLlm);
     await plainAgent.run("task");
     expect(plainLlm.options).toEqual([undefined]);
+  });
+
+  it("с structured output без tools передаёт responseFormat сразу, а готовый JSON с tools не перезапрашивает", async () => {
+    const spec = {
+      name: "test_config",
+      strict: false,
+      schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    };
+    const directLlm = new FakeLLM([{ content: '{"ok":true}', finishReason: "stop" }]);
+    const directAgent = new BaseAgent("Test", "system", [], directLlm, 20, spec);
+    expect(await directAgent.run("task")).toBe('{"ok":true}');
+    expect(directLlm.options).toEqual([{ responseFormat: spec }]);
+    expect(directLlm.toolsLog[0]).toEqual([]);
+
+    const jsonLlm = new FakeLLM([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "c1", name: "echo", arguments: {} }],
+      },
+      { content: '```json\n{"ok":true}\n```', finishReason: "stop" },
+    ]);
+    const tool = makeTool("echo", async () => ({ toolCallId: "", success: true, data: "ok" }));
+    const jsonAgent = new BaseAgent("Test", "system", [tool], jsonLlm, 20, spec);
+    expect(await jsonAgent.run("task")).toBe('```json\n{"ok":true}\n```');
+    expect(jsonLlm.options).toEqual([undefined, undefined]);
   });
 
   it("сбрасывает историю между run()", async () => {
