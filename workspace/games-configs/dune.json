@@ -41,6 +41,60 @@
         { "address": "0x0A6E38", "paletteCount": 3 }
       ],
       "viewport": { "widthTiles": 40, "heightTiles": 28 }
+    },
+    "sprites": {
+      "missile": {
+        "tiles": { "address": "0x0662C6", "format": "dune-lzss" },
+        "paletteSegments": [{ "address": "0x0A6D18", "paletteCount": 1 }],
+        "source": {
+          "type": "definitions",
+          "entries": [
+            { "tile": 0, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 4, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 8, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 12, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 16, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 }
+          ]
+        },
+        "animations": {
+          "fly": {
+            "loop": true,
+            "frames": [
+              { "index": 0, "durationMs": 80 },
+              { "index": 1, "durationMs": 80 },
+              { "index": 2, "durationMs": 80 },
+              { "index": 3, "durationMs": 80 },
+              { "index": 4, "durationMs": 80 }
+            ]
+          }
+        },
+        "origin": { "x": 8, "y": 8 },
+        "hitbox": { "x": 3, "y": 3, "width": 10, "height": 10 }
+      },
+      "explosion": {
+        "tiles": { "address": "0x063F52", "format": "dune-lzss" },
+        "paletteSegments": [{ "address": "0x0A6D18", "paletteCount": 1 }],
+        "source": {
+          "type": "definitions",
+          "entries": [
+            { "tile": 0, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 4, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 },
+            { "tile": 8, "widthTiles": 2, "heightTiles": 2, "x": 0, "y": 0, "paletteLine": 0 }
+          ]
+        },
+        "animations": {
+          "burst": {
+            "loop": true,
+            "frames": [
+              { "index": 0, "durationMs": 120 },
+              { "index": 1, "durationMs": 100 },
+              { "index": 2, "durationMs": 140 }
+            ]
+          }
+        },
+        "origin": { "x": 8, "y": 8 },
+        "hitbox": { "x": 2, "y": 2, "width": 12, "height": 12 }
+      }
     }
   },
   "sounds": {
@@ -78,7 +132,27 @@
   },
   "remake": {
     "title": "Dune: The Battle for Arrakis — Remake",
-    "titleMusic": "mainTheme"
+    "titleMusic": "mainTheme",
+    "sceneSprites": [
+      {
+        "sprite": "explosion",
+        "animation": "burst",
+        "x": 250,
+        "y": 80,
+        "layer": "front",
+        "zIndex": 1,
+        "playing": true
+      },
+      {
+        "sprite": "missile",
+        "animation": "fly",
+        "x": 60,
+        "y": 170,
+        "layer": "front",
+        "zIndex": 2,
+        "playing": true
+      }
+    ]
   },
   "notes": "RTS game by Westwood Studios / Virgin Games. Uses GEMS sound driver (Z80 image at 0x2952-0x41DC, copied by 68k code to Z80 RAM 0xA00000). Title screen scenes use custom LZSS chunk streams and a 128x32 nametable layout with per-plane horizontal scroll (credits panel on the left, title panel on the right)."
 }

@@ -78,6 +78,25 @@ export const remakeSceneBackgroundSchema = z.object({
   height: z.number().int().min(1).max(4096),
 });
 
+export const remakeSceneSpriteSchema = z.object({
+  /** Необязательное имя экземпляра для отладки/связи с логикой. */
+  id: identifierSchema.optional(),
+  spriteId: identifierSchema,
+  /** Имя анимации из атласа; по умолчанию первая анимация атласа. */
+  animation: identifierSchema.optional(),
+  /** Экранные координаты точки привязки (origin кадра). */
+  x: z.number().int(),
+  y: z.number().int(),
+  /** Слой относительно фона: back рисуется под фоном, front — поверх. */
+  layer: z.enum(["back", "front"]).default("front"),
+  /** Порядок внутри слоя (меньше — раньше/ниже). */
+  zIndex: z.number().int().default(0),
+  hflip: z.boolean().default(false),
+  vflip: z.boolean().default(false),
+  /** Проигрывать ли анимацию (false — статичный кадр). */
+  playing: z.boolean().default(true),
+});
+
 export const remakeSceneSchema = z.object({
   id: identifierSchema,
   kind: z.enum(["title", "menu", "level", "cutscene"]),
@@ -86,6 +105,8 @@ export const remakeSceneSchema = z.object({
   paletteId: identifierSchema.optional(),
   /** id трека из audio.tracks, который играет в сцене. */
   music: identifierSchema.optional(),
+  /** Этап 7.2: анимированные спрайты сцены. */
+  sprites: z.array(remakeSceneSpriteSchema).default([]),
 });
 
 export const remakeTilesetSchema = z.object({
@@ -97,14 +118,95 @@ export const remakeTilesetSchema = z.object({
   paletteId: identifierSchema.optional(),
 });
 
+/** Этап 7.2: запись спрайта в паке — ссылки на PNG-атлас и JSON-метаданные. */
 export const remakeSpriteSchema = z.object({
   id: identifierSchema,
   asset: assetPathSchema,
-  frameWidth: z.number().int().min(1).max(512),
-  frameHeight: z.number().int().min(1).max(512),
-  frames: z.number().int().positive(),
+  metadata: assetPathSchema,
+  width: z.number().int().min(1).max(8192),
+  height: z.number().int().min(1).max(8192),
+  /** Список анимаций атласа для проверки ссылок из сцен. */
+  animations: z.array(identifierSchema).default([]),
   paletteId: identifierSchema.optional(),
 });
+
+/** Этап 7.2: hitbox кадра в локальных пикселях кадра. */
+export const spriteHitboxSchema = z.object({
+  x: z.number().int(),
+  y: z.number().int(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+/** Этап 7.2: кадр спрайт-атласа (координаты в PNG-атласе). */
+export const spriteAtlasFrameSchema = z.object({
+  id: identifierSchema,
+  x: z.number().int().nonnegative(),
+  y: z.number().int().nonnegative(),
+  width: z.number().int().min(1).max(1024),
+  height: z.number().int().min(1).max(1024),
+  originX: z.number().int().default(0),
+  originY: z.number().int().default(0),
+  hitbox: spriteHitboxSchema.optional(),
+  paletteLine: z.number().int().min(0).max(3).optional(),
+  priority: z.boolean().optional(),
+});
+
+export const spriteAnimationFrameSchema = z.object({
+  frame: identifierSchema,
+  durationMs: z.number().positive().max(600000).default(100),
+});
+
+export const spriteAnimationSchema = z.object({
+  loop: z.boolean().default(true),
+  frames: z.array(spriteAnimationFrameSchema).min(1),
+});
+
+/** Этап 7.2: версионируемый JSON-формат спрайт-атласа (PNG + JSON). */
+export const spriteAtlasSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    name: identifierSchema,
+    image: z.string().min(1).max(512).optional(),
+    imageWidth: z.number().int().min(1).max(8192),
+    imageHeight: z.number().int().min(1).max(8192),
+    frames: z.array(spriteAtlasFrameSchema).min(1),
+    animations: z.record(identifierSchema, spriteAnimationSchema),
+  })
+  .superRefine((atlas, ctx) => {
+    const issues: string[] = [];
+    assertUniqueIds(
+      atlas.frames.map((frame) => frame.id),
+      "frame id",
+      issues,
+      "frames",
+    );
+    const frameIds = new Set(atlas.frames.map((frame) => frame.id));
+    atlas.frames.forEach((frame, index) => {
+      if (frame.x + frame.width > atlas.imageWidth || frame.y + frame.height > atlas.imageHeight) {
+        issues.push(`frames[${index}]: frame '${frame.id}' exceeds atlas image bounds`);
+      }
+    });
+    const animationNames = Object.keys(atlas.animations);
+    if (animationNames.length === 0) issues.push("animations: at least one animation is required");
+    for (const [animationName, animation] of Object.entries(atlas.animations)) {
+      animation.frames.forEach((entry, index) => {
+        if (!frameIds.has(entry.frame)) {
+          issues.push(
+            `animations.${animationName}.frames[${index}]: frame '${entry.frame}' is not declared in frames[]`,
+          );
+        }
+      });
+    }
+    for (const issue of issues) {
+      const [issuePath, ...rest] = issue.split(": ");
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath ? issuePath.split(".") : [],
+        message: rest.join(": ") || issue,
+      });
+    }
+  });
 
 export const remakeLevelSchema = z.object({
   id: identifierSchema,
@@ -221,6 +323,7 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   const assetPaths = new Set(pack.assets.map((asset) => asset.path));
   const paletteIds = new Set(pack.palettes.map((palette) => palette.id));
   const trackIds = new Set(pack.audio.tracks.map((track) => track.id));
+  const spriteById = new Map(pack.sprites.map((sprite) => [sprite.id, sprite]));
 
   const requireAsset = (assetPath: string | undefined, label: string) => {
     if (assetPath !== undefined && !assetPaths.has(assetPath)) {
@@ -242,6 +345,23 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
     if (scene.music !== undefined && !trackIds.has(scene.music)) {
       issues.push(`scenes[${index}].music: audio track '${scene.music}' is not declared in audio.tracks[]`);
     }
+    scene.sprites.forEach((sceneSprite, spriteIndex) => {
+      const sprite = spriteById.get(sceneSprite.spriteId);
+      if (!sprite) {
+        issues.push(
+          `scenes[${index}].sprites[${spriteIndex}].spriteId: sprite '${sceneSprite.spriteId}' is not declared in sprites[]`,
+        );
+        return;
+      }
+      if (
+        sceneSprite.animation !== undefined &&
+        !sprite.animations.includes(sceneSprite.animation)
+      ) {
+        issues.push(
+          `scenes[${index}].sprites[${spriteIndex}].animation: animation '${sceneSprite.animation}' is not declared in sprite '${sceneSprite.spriteId}'`,
+        );
+      }
+    });
   });
   pack.tilesets.forEach((tileset, index) => {
     requireAsset(tileset.asset, `tilesets[${index}].asset`);
@@ -249,6 +369,7 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   });
   pack.sprites.forEach((sprite, index) => {
     requireAsset(sprite.asset, `sprites[${index}].asset`);
+    requireAsset(sprite.metadata, `sprites[${index}].metadata`);
     requirePalette(sprite.paletteId, `sprites[${index}].paletteId`);
   });
   pack.levels.forEach((level, index) => {
@@ -278,6 +399,12 @@ export type RemakeViewport = z.infer<typeof remakeViewportSchema>;
 export type RemakeScene = z.infer<typeof remakeSceneSchema>;
 export type RemakeTileset = z.infer<typeof remakeTilesetSchema>;
 export type RemakeSprite = z.infer<typeof remakeSpriteSchema>;
+export type RemakeSceneSprite = z.infer<typeof remakeSceneSpriteSchema>;
+export type SpriteHitbox = z.infer<typeof spriteHitboxSchema>;
+export type SpriteAtlasFrame = z.infer<typeof spriteAtlasFrameSchema>;
+export type SpriteAnimationFrame = z.infer<typeof spriteAnimationFrameSchema>;
+export type SpriteAnimation = z.infer<typeof spriteAnimationSchema>;
+export type SpriteAtlas = z.infer<typeof spriteAtlasSchema>;
 export type RemakeLevel = z.infer<typeof remakeLevelSchema>;
 export type RemakeAudioTrack = z.infer<typeof remakeAudioTrackSchema>;
 export type RemakeAudio = z.infer<typeof remakeAudioSchema>;
@@ -330,6 +457,37 @@ export function parseRemakePack(input: unknown): RemakePack {
   const result = validateRemakePack(input);
   if (!result.success) throw new RemakePackValidationError(result.errors);
   return result.pack;
+}
+
+export type SpriteAtlasValidationResult =
+  | { success: true; atlas: SpriteAtlas }
+  | { success: false; errors: string[] };
+
+/** Валидирует JSON-документ спрайт-атласа (формат Этапа 7.2). */
+export function validateSpriteAtlas(input: unknown): SpriteAtlasValidationResult {
+  const result = spriteAtlasSchema.safeParse(input);
+  if (result.success) {
+    return { success: true, atlas: result.data as unknown as SpriteAtlas };
+  }
+  return { success: false, errors: formatZodIssues(result.error) };
+}
+
+export function parseSpriteAtlas(input: unknown): SpriteAtlas {
+  const result = spriteAtlasSchema.safeParse(input);
+  if (!result.success) throw new RemakePackValidationError(formatZodIssues(result.error));
+  return result.data as unknown as SpriteAtlas;
+}
+
+export function parseSpriteAtlasJson(text: string): SpriteAtlas {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new RemakePackValidationError([
+      `JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+    ]);
+  }
+  return parseSpriteAtlas(parsed);
 }
 
 /** Разбирает JSON-строку пака (с понятной ошибкой синтаксиса/схемы). */

@@ -116,8 +116,66 @@ export interface TitleScreenConfig {
   };
 }
 
+/** Этап 7.2: явное описание SAT-подобной записи спрайта (для Dune/кастомных форматов). */
+export interface SpriteEntryDefinitionConfig {
+  /** Индекс первого тайла в декодированном tileset (column-major: up->down->left->right). */
+  tile: number | string;
+  widthTiles?: number;
+  heightTiles?: number;
+  x?: number;
+  y?: number;
+  paletteLine?: number;
+  hflip?: boolean;
+  vflip?: boolean;
+  priority?: boolean;
+  link?: number;
+}
+
+export type SpriteSourceConfig =
+  | {
+      type: "sat";
+      /** Смещение таблицы SAT в ROM (8 байт на запись, big-endian 68k-порядок). */
+      address: string | number;
+      /** Число записей при чтении без обхода link-цепочки (1..80). */
+      count?: number;
+      /** Идти по link-цепочке от записи 0 (по умолчанию true). */
+      followLinks?: boolean;
+    }
+  | {
+      type: "definitions";
+      entries: SpriteEntryDefinitionConfig[];
+    };
+
+export interface SpriteAnimationFrameConfig {
+  /** Индекс записи (SAT index или позиция в definitions.entries). */
+  index: number;
+  durationMs?: number;
+}
+
+export interface SpriteAnimationConfig {
+  loop?: boolean;
+  frames: SpriteAnimationFrameConfig[];
+}
+
+/** Этап 7.2: описание спрайта/спрайт-листа в graphics.sprites.<name>. */
+export interface SpriteConfig {
+  tiles: TileSourceConfig;
+  paletteSegments: PaletteSegmentConfig[];
+  source: SpriteSourceConfig;
+  /** Анимации; по умолчанию создаётся 'default' из всех кадров. */
+  animations?: Record<string, SpriteAnimationConfig>;
+  defaultFrameDurationMs?: number;
+  /** Точка привязки кадра (по умолчанию 0,0 — левый верхний угол). */
+  origin?: { x?: number; y?: number };
+  hitbox?: { x: number; y: number; width: number; height: number };
+  /** Максимальная ширина атласа в пикселях (по умолчанию 256). */
+  atlasWidth?: number;
+}
+
 export interface GameGraphicsConfig {
   titleScreen?: TitleScreenConfig;
+  /** Этап 7.2: именованные спрайт-атласы и анимации. */
+  sprites?: Record<string, SpriteConfig>;
 }
 
 export type SoundDriverKind = "GEMS" | "SMPS" | "custom";
@@ -167,6 +225,22 @@ export interface GameLogicConfig {
   functions?: Record<string, LogicFunctionConfig>;
 }
 
+/** Этап 7.2: размещение анимированного спрайта на сцене ремейка. */
+export interface RemakeSceneSpriteConfig {
+  /** id сцены пака (по умолчанию title/первая сцена). */
+  sceneId?: string;
+  /** Ключ graphics.sprites / id спрайта в паке. */
+  sprite: string;
+  animation?: string;
+  x: number;
+  y: number;
+  layer?: "back" | "front";
+  zIndex?: number;
+  hflip?: boolean;
+  vflip?: boolean;
+  playing?: boolean;
+}
+
 export interface GameRemakeConfig {
   /** Название ремейка (по умолчанию name из конфига игры). */
   title?: string;
@@ -177,6 +251,8 @@ export interface GameRemakeConfig {
     width?: number;
     height?: number;
   };
+  /** Этап 7.2: спрайты, размещаемые на сценах пака. */
+  sceneSprites?: RemakeSceneSpriteConfig[];
 }
 
 export interface GameConfig {

@@ -62,7 +62,9 @@ await build({
   plugins: [virtualBundlePlugin],
   build: {
     outDir,
-    emptyOutDir: true,
+    // dist/web также содержит скомпилированный веб-просмотрщик (dist/web/server.js из tsc):
+    // не очищаем каталог целиком, перезаписываем только runtime.js/index.html.
+    emptyOutDir: false,
     target: "es2022",
     sourcemap: false,
     lib: {

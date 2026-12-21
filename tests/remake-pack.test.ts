@@ -494,6 +494,7 @@ describe("remake-export: экспорт Remake Pack из извлечённых 
         },
         paletteId: "title",
         music: "mainTheme",
+        sprites: [],
       },
     ]);
     expect(result.pack.audio.tracks).toEqual([

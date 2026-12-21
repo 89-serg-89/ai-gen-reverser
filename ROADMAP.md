@@ -173,7 +173,7 @@
 - `scripts/build-web.mjs` + `npm run build:web`: Vite-сборка IIFE-бандла `dist/web/runtime.js` и `dist/web/index.html` со встроенными паком и ассетами (data URL), пригодная для открытия без сервера/Node/ROM
 - Тесты: `tests/remake-pack.test.ts` (схема, перекрёстные ссылки, загрузчик, фиксированный шаг, ввод, рендер, экспортёр) и CLI smoke `remake` в `tests/cli-inspect.test.ts`; документация — `AGENTS.md`, `README.md`, `knowledge/browser-remake.md`
 
-#### Этап 7.2: Спрайты, анимации и атласы (3–5 дней)
+#### ~~Этап 7.2: Спрайты, анимации и атласы~~ (реализовано)
 
 **Что делаем:**
 
@@ -182,6 +182,15 @@
 - Рантайм: спрайтовый рендерер, проигрывание анимаций, сортировка по слоям/приоритету, тестовые сцены; расширение `knowledge/` (`vdp-registers.md` — спрайты/SAT) и юнит-тесты на синтетической фикстуре.
 
 **Результат:** спрайты и анимации извлекаются в атлас, рантайм рисует анимированные объекты поверх фона с корректными палитрами и флипами.
+
+**Реализовано (7.2):**
+
+- `src/core/sprites.ts`: парсер SAT (`parseSatEntry`/`parseSatTable`: Y/link, size/tile, priority/palette/vflip/hflip, X, координаты −128, обход link-цепочки/циклы), `definitions`-записи, column-major композиция 4bpp тайлов с прозрачным цветом 0, палитровыми линиями и flips, чтение CRAM-сегментов, декодирование тайлов всеми форматами (`dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`), сборка PNG-атласа + JSON (`spriteAtlasSchema`: frames/origin/hitbox/paletteLine/priority/animations) полочной упаковкой
+- `SpriteExtractorTool` (`extract_sprites`) + CLI `extract-sprites <rom> [sprite]`: валидация `graphics.sprites` zod-схемой, запись `extracted/<game>/graphics/sprites/<name>.{png,json}` через path-guard
+- Пак ремейка: `sprites[] = { id, asset, metadata, width, height, animations[], paletteId? }`, `scenes[].sprites[] = { spriteId, animation?, x, y, layer: "back"|"front", zIndex, hflip, vflip, playing }`; `remake` копирует атласы (`assets/sprites/`) и размещения из `remake.sceneSprites` с warnings на отсутствующие/невалидные ссылки
+- Рантайм: `src/remake/sprite-runtime.ts` — детерминированное проигрывание анимаций (loop по модулю, non-loop держит последний кадр), `drawSceneWithSprites` (фон → слой back → фоновая картинка → слой front, сортировка layer/zIndex, frame-подпрямоугольник, origin, hflip/vflip через Canvas-трансформации), `computeSpriteHitboxScreenRect`; `renderer.ts` расширен `drawSceneBackground`/трансформациями; `main.ts` загружает JSON/PNG атласов из data URL и продвигает анимации на фиксированном шаге
+- Документация: `knowledge/vdp-registers.md` (SAT/спрайты, атлас, конфиг, кратко тайлмапы/скролл/DMA), обновлены `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
+- Тесты: `tests/sprites.test.ts` (SAT/композиция/атлас/схема/инструмент/рантайм/экспорт), CLI smoke `extract-sprites` и валидация `graphics.sprites` в `tests/games-configs.test.ts`
 
 #### Этап 7.3: Уровни, тайлмапы, прокрутка и коллизии (3–5 дней)
 

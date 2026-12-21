@@ -6,7 +6,12 @@ export interface RemakeDrawContext {
   imageSmoothingEnabled: boolean;
   fillStyle: string;
   fillRect(x: number, y: number, width: number, height: number): void;
-  drawImage(image: CanvasImageSource, dx: number, dy: number, dw?: number, dh?: number): void;
+  drawImage(image: CanvasImageSource, ...args: number[]): void;
+  /** Трансформации Canvas 2D (используются для hflip/vflip спрайтов; опциональны для простых моков). */
+  save?(): void;
+  restore?(): void;
+  translate?(dx: number, dy: number): void;
+  scale?(sx: number, sy: number): void;
 }
 
 export interface IntegerScale {
@@ -51,6 +56,21 @@ export interface SceneDrawResult {
   missingAsset?: string;
 }
 
+/** Рисует только background image сцены (без очистки экрана). */
+export function drawSceneBackground(
+  ctx: RemakeDrawContext,
+  scene: RemakeScene,
+  resolveImage: (assetPath: string) => CanvasImageSource | undefined,
+): SceneDrawResult {
+  const assetPath = scene.background.asset;
+  const image = resolveImage(assetPath);
+  if (!image) {
+    return { drawn: false, missingAsset: assetPath };
+  }
+  ctx.drawImage(image, 0, 0, scene.background.width, scene.background.height);
+  return { drawn: true };
+}
+
 /** Рисует статическую сцену: чёрный фон + background image из пака. */
 export function drawScene(
   ctx: RemakeDrawContext,
@@ -61,12 +81,5 @@ export function drawScene(
   ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, pack.viewport.width, pack.viewport.height);
-
-  const assetPath = scene.background.asset;
-  const image = resolveImage(assetPath);
-  if (!image) {
-    return { drawn: false, missingAsset: assetPath };
-  }
-  ctx.drawImage(image, 0, 0, scene.background.width, scene.background.height);
-  return { drawn: true };
+  return drawSceneBackground(ctx, scene, resolveImage);
 }

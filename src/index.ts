@@ -6,6 +6,7 @@ import { sharedContext } from "./core/shared-context.js";
 import { RomInspectorAgent } from "./agents/rom-inspector-agent.js";
 import { AssetHunterAgent } from "./agents/asset-hunter-agent.js";
 import { PaletteExtractorTool } from "./tools/palette-extractor-tool.js";
+import { SpriteExtractorTool } from "./tools/sprite-extractor-tool.js";
 import { SoundDriverDetectorTool } from "./tools/sound-driver-detector-tool.js";
 import { MidiConverterTool } from "./tools/midi-converter-tool.js";
 import { SoundHunterAgent } from "./agents/sound-hunter-agent.js";
@@ -31,6 +32,7 @@ const romPath = process.argv[3];
 const KNOWN_COMMANDS = new Set([
   "inspect",
   "extract-graphics",
+  "extract-sprites",
   "extract-sounds",
   "extract-midi",
   "extract-music",
@@ -51,6 +53,8 @@ AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
 Usage:
   node dist/index.js inspect <rom-path>
   node dist/index.js extract-graphics <rom-path>
+  node dist/index.js extract-sprites <rom-path> [sprite-name]
+    (Этап 7.2: спрайты graphics.sprites из конфига → PNG-атлас + JSON в extracted/<game>/graphics/sprites/)
   node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
     (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
   node dist/index.js extract-sounds <rom-path>
@@ -170,7 +174,9 @@ async function main(): Promise<void> {
           pack.scenes.length > 0 ? ` (${pack.scenes.map((scene) => `${scene.id}:${scene.kind}`).join(", ")})` : ""
         }`,
       );
-      console.log(`Palettes: ${pack.palettes.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`);
+      console.log(
+        `Palettes: ${pack.palettes.length}, sprites: ${pack.sprites.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`,
+      );
       console.log(`Assets: ${pack.assets.length}`);
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
       console.log("Remake export completed");
@@ -240,6 +246,50 @@ async function main(): Promise<void> {
       const result = await hunter.hunt(romPath);
       console.log(`Title screen: workspace/${result.titleScreenPath}`);
       console.log(`Palette: workspace/${result.palettePath}`);
+      break;
+    }
+    case "extract-sprites": {
+      messageBus.log("Main", "info", "Running sprite extraction...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      const spriteConfigs = context.gameConfig?.graphics?.sprites;
+      if (!spriteConfigs || Object.keys(spriteConfigs).length === 0) {
+        console.error(
+          `Error: graphics.sprites is not defined in workspace/games-configs/${game}.json`,
+        );
+        process.exit(1);
+      }
+      const spriteName = process.argv[4];
+      const toolArgs: Record<string, unknown> = {
+        romPath,
+        sprites: spriteConfigs,
+        game,
+      };
+      if (spriteName) toolArgs.sprite = spriteName;
+      const result = await new SpriteExtractorTool().execute(toolArgs);
+      if (!result.success) {
+        console.error(`Sprite extraction failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        sprites: Array<{
+          name: string;
+          pngPath: string;
+          metadataPath: string;
+          width: number;
+          height: number;
+          frameCount: number;
+          animations: string[];
+        }>;
+      };
+      for (const sprite of data.sprites) {
+        console.log(`Sprite atlas saved: workspace/${formatWorkspacePath(sprite.pngPath)}`);
+        console.log(`Sprite metadata: workspace/${formatWorkspacePath(sprite.metadataPath)}`);
+        console.log(
+          `Sprite '${sprite.name}': ${sprite.width}x${sprite.height}, ${sprite.frameCount} frame(s), animations: ${sprite.animations.join(", ")}`,
+        );
+      }
       break;
     }
     case "extract-sounds": {

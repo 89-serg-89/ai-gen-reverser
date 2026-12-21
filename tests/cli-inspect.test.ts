@@ -143,6 +143,83 @@ describe("CLI smoke: inspect", () => {
     expect(missing.stderr).toMatch(/Remake export failed/);
   });
 
+  it("extract-sprites извлекает PNG-атлас и JSON по graphics.sprites конфига (Этап 7.2)", () => {
+    const rom = fs.readFileSync(ws.romPath);
+    // 4 тайла: tile0 color1, tile1 color3, tile2 color4, tile3 color5.
+    const tiles = Buffer.alloc(4 * 32);
+    tiles.fill(0x11, 0, 32);
+    tiles.fill(0x33, 32, 64);
+    tiles.fill(0x44, 64, 96);
+    tiles.fill(0x55, 96, 128);
+    tiles.copy(rom, 0x4000);
+    // Палитра: line0 color1=red, line1 color1=white.
+    for (let i = 0; i < 32; i++) rom.writeUInt16BE(0, 0x5000 + i * 2);
+    rom.writeUInt16BE(0x000e, 0x5000 + 2);
+    rom.writeUInt16BE(0x0eee, 0x5000 + (16 + 1) * 2);
+    // SAT: две записи, entry0 1x1 tile0, entry1 1x2 tile2 (tiles 2,3), link 0.
+    rom.writeUInt16BE(128, 0x6000);
+    rom.writeUInt16BE(0x0001, 0x6002);
+    rom.writeUInt16BE(0x0000, 0x6004);
+    rom.writeUInt16BE(128, 0x6006);
+    rom.writeUInt16BE(128 + 16, 0x6008);
+    rom.writeUInt16BE((0x01 << 8) | 0x00, 0x600a);
+    rom.writeUInt16BE(0x2002, 0x600c);
+    rom.writeUInt16BE(128 + 24, 0x600e);
+    fs.writeFileSync(ws.romPath, rom);
+
+    const configDir = path.join(ws.root, "games-configs");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "sprite-test.json"),
+      JSON.stringify({
+        id: "sprite-test",
+        name: "Sprite CLI Test",
+        romFile: "test.gen",
+        soundDriver: "GEMS",
+        knownCompression: ["none"],
+        graphics: {
+          sprites: {
+            unit: {
+              tiles: { address: "0x4000", format: "none", count: 4 },
+              paletteSegments: [{ address: "0x5000", paletteCount: 2 }],
+              source: { type: "sat", address: "0x6000", count: 2 },
+              animations: {
+                idle: { frames: [{ index: 0, durationMs: 100 }, { index: 1, durationMs: 200 }] },
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const run = spawnSync(process.execPath, [distEntry, "extract-sprites", ws.romPath, "unit"], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("Sprite atlas saved: workspace/extracted/sprite-test/graphics/sprites/unit.png");
+    expect(run.stdout).toContain("Sprite metadata: workspace/extracted/sprite-test/graphics/sprites/unit.json");
+    expect(run.stdout).toContain("animations: idle");
+    const pngPath = path.join(ws.root, "extracted", "sprite-test", "graphics", "sprites", "unit.png");
+    const jsonPath = path.join(ws.root, "extracted", "sprite-test", "graphics", "sprites", "unit.json");
+    expect(fs.existsSync(pngPath)).toBe(true);
+    expect(fs.existsSync(jsonPath)).toBe(true);
+    const meta = JSON.parse(fs.readFileSync(jsonPath, "utf-8"));
+    expect(meta.frames).toHaveLength(2);
+    expect(meta.animations.idle.frames[1].durationMs).toBe(200);
+
+    fs.rmSync(path.join(configDir, "sprite-test.json"));
+    const missingConfig = spawnSync(process.execPath, [distEntry, "extract-sprites", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root },
+      encoding: "utf-8",
+    });
+    // Без конфига у игры нет graphics.sprites -> понятная ошибка.
+    expect(missingConfig.status).toBe(1);
+    expect(missingConfig.stderr).toMatch(/graphics\.sprites is not defined/);
+  });
+
   it("search-knowledge ищет по базе знаний без ROM и требует запрос", () => {
     const found = spawnSync(process.execPath, [distEntry, "search-knowledge", "GEMS", "music", "bank"], {
       cwd: repoRoot,

@@ -2,11 +2,21 @@
 // Читает только встроенный Remake Pack и ассеты (data URL); ROM/Node/сеть не требуются.
 
 import { bundle } from "virtual:remake-bundle";
-import { parseRemakePack, type RemakePack } from "../core/remake-pack.js";
+import {
+  parseRemakePack,
+  parseSpriteAtlasJson,
+  type RemakePack,
+  type SpriteAtlas,
+} from "../core/remake-pack.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
 import { createMapAssetStore, findMissingPackAssets, resolveScene } from "./pack-loader.js";
-import { computeIntegerScale, drawScene, type RemakeDrawContext } from "./renderer.js";
+import { computeIntegerScale, type RemakeDrawContext } from "./renderer.js";
+import {
+  advanceSceneSprites,
+  createSceneSpriteRuntime,
+  drawSceneWithSprites,
+} from "./sprite-runtime.js";
 
 function elementById<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -36,6 +46,23 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
+async function loadTextAsset(url: string): Promise<string> {
+  if (!url.startsWith("data:")) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Не удалось загрузить текстовый ассет пака (${response.status})`);
+    return response.text();
+  }
+  const comma = url.indexOf(",");
+  if (comma < 0) throw new Error("Повреждённый data URL текстового ассета пака");
+  const meta = url.slice(5, comma);
+  const payload = url.slice(comma + 1);
+  if (!meta.includes(";base64")) return decodeURIComponent(payload);
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
 async function boot(): Promise<void> {
   const canvas = elementById<HTMLCanvasElement>("screen");
   const statusElement = elementById<HTMLDivElement>("status");
@@ -61,6 +88,30 @@ async function boot(): Promise<void> {
     throw new Error(`Не найден URL фонового ассета сцены: ${scene.background.asset}`);
   }
   images.set(scene.background.asset, await loadImage(backgroundUrl));
+
+  const spriteAtlases = new Map<string, SpriteAtlas>();
+  const spriteImages = new Map<string, HTMLImageElement>();
+  for (const sprite of pack.sprites) {
+    const metadataUrl = store.resolve(sprite.metadata);
+    const imageUrl = store.resolve(sprite.asset);
+    if (!metadataUrl || !imageUrl) {
+      throw new Error(`Не найдены ассеты спрайт-атласа '${sprite.id}'`);
+    }
+    const atlas = parseSpriteAtlasJson(await loadTextAsset(metadataUrl));
+    if (atlas.name !== sprite.id) {
+      throw new Error(`Атлас спрайта '${sprite.id}' содержит имя '${atlas.name}'`);
+    }
+    spriteAtlases.set(sprite.id, atlas);
+    spriteImages.set(sprite.id, await loadImage(imageUrl));
+  }
+  const spriteRuntime = createSceneSpriteRuntime(
+    scene,
+    (spriteId) => spriteAtlases.get(spriteId),
+    (spriteId) => spriteImages.get(spriteId),
+  );
+  if (spriteRuntime.missing.length > 0) {
+    console.warn(`Отсутствуют спрайты сцены: ${spriteRuntime.missing.join(", ")}`);
+  }
 
   canvas.width = pack.viewport.width;
   canvas.height = pack.viewport.height;
@@ -98,14 +149,23 @@ async function boot(): Promise<void> {
     const activePad = Array.from(pads).find((pad) => pad !== null && pad.connected) ?? null;
     gamepad.setMask(gamepadMask(activePad));
 
-    loop.advance(deltaSeconds, () => {
-      // 7.1: фиксированный шаг готов для игрового слоя (7.6); статический экран пока не симулируется.
+    loop.advance(deltaSeconds, (dt) => {
+      // 7.2: анимации спрайтов сцены продвигаются детерминированно на фиксированном шаге.
+      advanceSceneSprites(spriteRuntime.handles, dt * 1000);
     });
 
-    drawScene(drawContext, pack, scene, (assetPath) => images.get(assetPath));
+    drawSceneWithSprites(
+      drawContext,
+      pack,
+      scene,
+      (assetPath) => images.get(assetPath),
+      spriteRuntime.handles,
+    );
 
     const pressed = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
-    const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind}) · Fixed steps: ${loop.stepCount} · Input: ${
+    const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind}) · Sprites: ${
+      spriteRuntime.handles.length
+    } · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"
     }`;
     if (status !== lastStatus) {

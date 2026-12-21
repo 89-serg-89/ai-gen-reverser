@@ -65,7 +65,12 @@ describe("knowledge: индекс реальной базы knowledge/", () => {
   it("находит документацию по VDP/палитре, звуковому драйверу и логике", () => {
     const vdp = searchKnowledge("VDP палитра CRAM регистры");
     expect(vdp.matches.length).toBeGreaterThan(0);
-    expect(vdp.matches.some((match) => match.path === "knowledge/genesis-memory-map.md")).toBe(true);
+    expect(
+      vdp.matches.some(
+        (match) =>
+          match.path === "knowledge/vdp-registers.md" || match.path === "knowledge/genesis-memory-map.md",
+      ),
+    ).toBe(true);
 
     const ports = searchKnowledge("VDP ports 0xC00000 0xC00004 status memory map");
     expect(ports.matches[0].path).toBe("knowledge/genesis-memory-map.md");

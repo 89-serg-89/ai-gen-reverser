@@ -11,6 +11,7 @@ import {
   REMAKE_PACK_SCHEMA_VERSION,
   isSafeRemakeAssetPath,
   parseRemakePack,
+  parseSpriteAtlas,
   remakeCallGraphSchema,
   type RemakeAsset,
   type RemakeAudio,
@@ -18,6 +19,9 @@ import {
   type RemakePack,
   type RemakePalette,
   type RemakeScene,
+  type RemakeSceneSprite,
+  type RemakeSprite,
+  type SpriteAtlas,
 } from "./remake-pack.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "../tools/path-guard.js";
 
@@ -407,6 +411,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
             height: normalizeViewportSize(backgroundSize.height, manifestHeight),
           },
           ...(palettes.length > 0 ? { paletteId: palettes[0].id } : {}),
+          sprites: [],
         });
       }
     }
@@ -452,6 +457,160 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     scenes[0].music = musicId;
   }
 
+  // 3.5. Спрайт-атласы (Этап 7.2): extracted/<game>/graphics/sprites/<name>.{png,json}
+  //      и размещения спрайтов на сценах из remake.sceneSprites.
+  const sprites: RemakeSprite[] = [];
+  const spriteAtlases = new Map<string, SpriteAtlas>();
+  const spritesDirAbs = path.join(gameDirAbs, "graphics", "sprites");
+  const configuredSpriteNames =
+    config?.graphics?.sprites && typeof config.graphics.sprites === "object"
+      ? Object.keys(config.graphics.sprites)
+      : [];
+  const discoveredSpriteNames: string[] = [];
+  if (fs.existsSync(spritesDirAbs) && fs.statSync(spritesDirAbs).isDirectory()) {
+    try {
+      for (const entry of fs.readdirSync(spritesDirAbs, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        discoveredSpriteNames.push(entry.name.slice(0, -".json".length));
+      }
+    } catch {
+      // Нерегулярный/недоступный каталог — просто пропускаем сканирование.
+    }
+    discoveredSpriteNames.sort((a, b) => a.localeCompare(b));
+  }
+  const spriteNames = [...new Set([...configuredSpriteNames, ...discoveredSpriteNames])];
+  for (const spriteName of spriteNames) {
+    if (!identifierPattern.test(spriteName)) {
+      warnings.push(`graphics.sprites '${spriteName}': invalid sprite id and was skipped`);
+      continue;
+    }
+    const metadataRel = `extracted/${game}/graphics/sprites/${spriteName}.json`;
+    const metadataBuffer = await readExtractedSource(metadataRel, `sprite '${spriteName}' metadata`);
+    if (!metadataBuffer) {
+      if (configuredSpriteNames.includes(spriteName)) {
+        warnings.push(
+          `graphics.sprites '${spriteName}': atlas metadata not found (run extract-sprites first); sprite skipped`,
+        );
+      }
+      continue;
+    }
+    let atlas: SpriteAtlas;
+    try {
+      atlas = parseSpriteAtlas(JSON.parse(metadataBuffer.toString("utf-8")));
+    } catch (error) {
+      warnings.push(
+        `sprite '${spriteName}': invalid atlas metadata (${error instanceof Error ? error.message : String(error)}); skipped`,
+      );
+      continue;
+    }
+    if (atlas.name !== spriteName) {
+      warnings.push(
+        `sprite '${spriteName}': atlas metadata name '${atlas.name}' does not match file name; skipped`,
+      );
+      continue;
+    }
+    const imageRelName = atlas.image ?? `${spriteName}.png`;
+    if (imageRelName.includes("/") || imageRelName.includes("\\") || !isSafeRemakeAssetPath(imageRelName)) {
+      warnings.push(`sprite '${spriteName}': unsafe atlas image reference '${imageRelName}'; skipped`);
+      continue;
+    }
+    const imageRel = `extracted/${game}/graphics/sprites/${imageRelName}`;
+    const copiedPng = await copyAsset(
+      imageRel,
+      "sprites",
+      "sprite-atlas",
+      "image/png",
+      `sprite.${spriteName}.image`,
+      `${spriteName}.png`,
+    );
+    if (!copiedPng) {
+      warnings.push(`sprite '${spriteName}': atlas PNG not found; sprite skipped`);
+      continue;
+    }
+    const copiedJson = await copyAsset(
+      metadataRel,
+      "sprites",
+      "sprite-atlas",
+      "application/json",
+      `sprite.${spriteName}.metadata`,
+      `${spriteName}.json`,
+    );
+    if (!copiedJson) continue;
+    spriteAtlases.set(spriteName, atlas);
+    sprites.push({
+      id: spriteName,
+      asset: copiedPng.path,
+      metadata: copiedJson.path,
+      width: atlas.imageWidth,
+      height: atlas.imageHeight,
+      animations: Object.keys(atlas.animations),
+    });
+  }
+
+  const sceneSpritePlacements = config?.remake?.sceneSprites;
+  if (sceneSpritePlacements !== undefined) {
+    if (!Array.isArray(sceneSpritePlacements)) {
+      warnings.push("remake.sceneSprites: expected an array; ignored");
+    } else {
+      for (let index = 0; index < sceneSpritePlacements.length; index++) {
+        const raw = sceneSpritePlacements[index] as unknown as Record<string, unknown> | null;
+        const label = `remake.sceneSprites[${index}]`;
+        if (!raw || typeof raw !== "object") {
+          warnings.push(`${label}: expected an object; ignored`);
+          continue;
+        }
+        const targetScene =
+          raw.sceneId !== undefined
+            ? scenes.find((scene) => scene.id === raw.sceneId)
+            : scenes[0];
+        if (!targetScene) {
+          warnings.push(`${label}: target scene '${String(raw.sceneId ?? "(default)")}' not found; ignored`);
+          continue;
+        }
+        const spriteId = raw.sprite;
+        if (typeof spriteId !== "string" || !spriteAtlases.has(spriteId)) {
+          warnings.push(`${label}: sprite '${String(spriteId)}' not available in pack; ignored`);
+          continue;
+        }
+        const atlas = spriteAtlases.get(spriteId)!;
+        let animation: string | undefined;
+        if (raw.animation !== undefined) {
+          if (typeof raw.animation !== "string" || !Object.hasOwn(atlas.animations, raw.animation)) {
+            warnings.push(
+              `${label}: animation '${String(raw.animation)}' not found in sprite '${spriteId}'; ignored`,
+            );
+            continue;
+          }
+          animation = raw.animation;
+        }
+        if (typeof raw.x !== "number" || !Number.isInteger(raw.x) || typeof raw.y !== "number" || !Number.isInteger(raw.y)) {
+          warnings.push(`${label}: x/y must be integers; ignored`);
+          continue;
+        }
+        if (raw.layer !== undefined && raw.layer !== "back" && raw.layer !== "front") {
+          warnings.push(`${label}: layer must be 'back' or 'front'; ignored`);
+          continue;
+        }
+        if (raw.zIndex !== undefined && (typeof raw.zIndex !== "number" || !Number.isInteger(raw.zIndex))) {
+          warnings.push(`${label}: zIndex must be an integer; ignored`);
+          continue;
+        }
+        const placement: RemakeSceneSprite = {
+          spriteId,
+          ...(animation !== undefined ? { animation } : {}),
+          x: raw.x,
+          y: raw.y,
+          layer: raw.layer === "back" ? "back" : "front",
+          zIndex: typeof raw.zIndex === "number" ? raw.zIndex : 0,
+          hflip: raw.hflip === true,
+          vflip: raw.vflip === true,
+          playing: raw.playing !== false,
+        };
+        targetScene.sprites.push(placement);
+      }
+    }
+  }
+
   // 4. Логика (TS-функции) и граф вызовов.
   const logic: RemakeLogic = { functions: [] };
   const manifestFunctions = manifest.logic?.functions ?? [];
@@ -495,7 +654,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     viewport: { width: viewportWidth, height: viewportHeight },
     palettes,
     tilesets: [],
-    sprites: [],
+    sprites,
     scenes,
     levels: [],
     audio,

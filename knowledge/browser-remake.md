@@ -29,9 +29,9 @@ node scripts/build-web.mjs sonic
 | Секция | Назначение в 7.1 | Задел на следующие этапы |
 | --- | --- | --- |
 | `palettes` | `[{ id, lines: hex[][] }]` из `palette.json` (по 16 цветов) | палитровые циклы, несколько палитр |
-| `tilesets` | `[]` | спрайты/уровни (7.2–7.3) |
-| `sprites` | `[]` | атласы и анимации (7.2) |
-| `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music? }` | меню/уровни/катсцены |
+| `tilesets` | `[]` | тайлсеты/тайлмапы уровней (7.3) |
+| `sprites` | `[{ id, asset (PNG), metadata (JSON атласа), width, height, animations[], paletteId? }]` (7.2) | — |
+| `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music?, sprites: [...] }`; `sprites[]` — размещения анимированных спрайтов (7.2) | меню/уровни/катсцены |
 | `levels` | `[]` | тайлмапы, коллизии (7.3) |
 | `audio` | `{ tracks: [{ id, asset, format: "midi", ... }], sfx: [], patches: [] }` | YM2612/PSG/SFX (7.4) |
 | `logic` | функции из `manifest.logic.functions` + `callGraph?` | исполняемая модель (7.5) |
@@ -43,8 +43,9 @@ node scripts/build-web.mjs sonic
 - `pack-loader.ts` — `loadRemakePack`, `createMapAssetStore`, `findMissingPackAssets`, `resolveScene` (сцена по id или первая `kind: "title"`).
 - `game-loop.ts` — `FixedStepLoop` с шагом 1/60 с и обрезкой долгого кадра (`maxFrameSeconds`, по умолчанию 0.25 с); детерминирован по последовательности `deltaSeconds`.
 - `input.ts` — `InputState` (битовая маска), маппинг клавиатуры (стрелки/WASD, Z/X/C, Enter/Space) и стандартного геймпада W3C, DOM-адаптер `attachKeyboardInput`.
-- `renderer.ts` — `computeIntegerScale` (целочисленное масштабирование 320×224) и `drawScene` (Canvas 2D, `imageSmoothingEnabled = false`).
-- `main.ts` + `index.html` — загрузка встроенного пака, отрисовка заглавного экрана, HUD-строка статуса (игра/сцена/шаги/ввод), ошибки показываются в `#error`.
+- `renderer.ts` — `computeIntegerScale` (целочисленное масштабирование 320×224), `drawScene`/`drawSceneBackground` (Canvas 2D, `imageSmoothingEnabled = false`).
+- `sprite-runtime.ts` (7.2) — `createSceneSpriteRuntime` (атласы + изображения + состояния анимаций), `advanceSceneSprites`/`advanceSpriteAnimation` (детерминированный шаг: loop по модулю, non-loop держит последний кадр), `resolveSpriteAnimationFrame`, `sortSceneSprites` (слой → zIndex → порядок), `drawSceneWithSprites` (чёрный фон → слой `back` → фоновая картинка → слой `front`; frame-подпрямоугольник атласа, origin, hflip/vflip через Canvas-трансформации), `computeSpriteHitboxScreenRect`.
+- `main.ts` + `index.html` — загрузка встроенного пака, атласов (JSON/PNG из data URL) и анимаций, отрисовка сцены со спрайтами, HUD-строка статуса (игра/сцена/спрайты/шаги/ввод), ошибки показываются в `#error`.
 
 ## Конфиг игры
 
@@ -60,10 +61,32 @@ node scripts/build-web.mjs sonic
 
 `title` попадает в заголовок сцены/страницы, `titleMusic` выбирает трек из `audio.tracks` для заглавного экрана (если не найден — warning и первый трек), `viewport` задаёт виртуальный экран.
 
-## Ограничения 7.1
+## Спрайты, анимации и атласы (Этап 7.2)
 
-- Заглавный экран рендерится как статическое PNG-изображение из пака; спрайты, тайлмапы уровней, скролл и коллизии появятся в 7.2–7.3.
+1. В конфиге игры добавляется секция `graphics.sprites.<name>`: `tiles` (адрес/формат,
+   поддерживаются `none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`),
+   `paletteSegments`, источник кадров `source` (`sat` — сырая таблица SAT в ROM,
+   `followLinks`/`count`; или `definitions` — явные SAT-подобные записи), необязательные
+   `animations`, `origin`, `hitbox`, `atlasWidth`.
+2. `node dist/index.js extract-sprites <rom> [sprite-name]` (или `SpriteExtractorTool` с
+   `name: "extract_sprites"`) пишет `extracted/<game>/graphics/sprites/<name>.png` +
+   `<name>.json` (формат `spriteAtlasSchema`: frames/origin/hitbox/paletteLine/priority/animations).
+3. В `remake` (конфиг игры) можно добавить `sceneSprites: [{ sprite, animation?, x, y, layer?, zIndex?, hflip?, vflip?, playing?, sceneId? }]`;
+   `remake <game>` копирует атласы в пак (`assets/sprites/...`, `sprites[]`) и добавляет
+   размещения в `scenes[].sprites[]`. Отсутствующие атласы/анимации/спрайты дают `warnings`.
+4. `npm run build:web` встраивает PNG+JSON атласов в data URL; рантайм проигрывает анимации
+   на фиксированном шаге 1/60 с и рисует спрайты поверх/под фоном с корректными палитрами
+   (цвета уже запечены в PNG по paletteLine), flips, origin и hitbox.
+
+Подробности формата SAT и атласа — `knowledge/vdp-registers.md`.
+
+## Ограничения 7.2
+
+- Заглавный экран рендерится как статическое PNG-изображение из пака; спрайты рисуются из
+  атласов (7.2), тайлмапы уровней, скролл и коллизии появятся в 7.3.
+- Анимации спрайтов задаются в конфиге (`animations`), автоматическое восстановление
+  анимаций из игрового кода не реализовано; переключение анимаций логикой — 7.5–7.6.
 - Звук в рантайме пока не воспроизводится (MIDI-файл только включён в пак как ассет); FM/PSG-синтез — 7.4.
 - Логика включена в пак как исходники TS и граф вызовов без исполнения в рантайме — 7.5–7.6.
 - Игровой слой (меню/миссия/победа/поражение) и headless-регрессии — 7.6–7.7; экспорт одной командой — 7.8.
-- Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake` в конфиг, выполнить `remake <game>` и `node scripts/build-web.mjs <game>`.
+- Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites` в конфиг, выполнить `extract-sprites <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.
