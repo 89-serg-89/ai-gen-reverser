@@ -1,9 +1,21 @@
 // Этап 7.4: единый SoundBank JSON (музыка, SFX, патчи, PCM-сэмплы, события).
 // Модуль браузерно-безопасен (только zod): его импортируют и Node-экспортёр, и рантайм.
+//
+// Schema v2: добавлены loop-регион песни, SFX-триггеры/события, структурированные
+// PSG-инструменты (огибающие), метаданные DAC-сэмплов (флаги/частота/loop) и warnings.
+// Поля, реально используемые синтезатором (src/core/audio-synth.ts):
+//   - FM: feedbackAlgorithm (alg/feedback), panFms (L/R/AMS/FMS), lfo (enable/rate),
+//     operators (dtMul/tl/ksAr/amD1r/d2r/d1lRr), ssgEg/specialMode только фиксируются
+//     и сопровождаются warning (не моделируются);
+//   - PSG: variant/params + psgInstruments[params[0]] (последовательность шагов
+//     частоты/огибающей), 4-битный аттенюатор;
+//   - DAC: dacSamples[].rate/loop/flags/dataBase64 (8-bit unsigned PCM);
+//   - песня: notes, tempoEvents, loopStartSeconds/loopEndSeconds, sfxTriggers/events.
 
 import { z } from "zod";
 
-export const SOUND_BANK_SCHEMA_VERSION = 1 as const;
+export const SOUND_BANK_SCHEMA_VERSION = 2 as const;
+export const DEFAULT_DAC_SAMPLE_RATE = 22050;
 
 const identifierSchema = z
   .string()
@@ -30,13 +42,13 @@ export const fmOperatorSchema = z.object({
 export const fmPatchSchema = z.object({
   index: z.number().int().min(0).max(255),
   kind: z.literal("fm"),
-  /** Регистр LFO 0x22 (patch byte 1). */
+  /** Регистр LFO 0x22 (patch byte 1): bit3 — enable, bits 2..0 — rate. */
   lfo: z.number().int().min(0).max(255),
   /** Регистр 0xB0: feedback (bits 5..3) + algorithm (bits 2..0). */
   feedbackAlgorithm: z.number().int().min(0).max(255),
-  /** Бит 6 байта FB/ALG (GEMS-флаг специального режима канала 3/6). */
+  /** Бит 6 байта FB/ALG (GEMS-флаг специального режима канала 3/6; не моделируется). */
   specialMode: z.boolean().default(false),
-  /** Регистр 0xB4 (AMS/FMS/стерео). */
+  /** Регистр 0xB4: bit7 L, bit6 R, bits5..4 AMS, bits2..0 FMS. */
   panFms: z.number().int().min(0).max(255),
   operators: z.array(fmOperatorSchema).length(4),
   /** SSG-EG (0 для FM-патчей Dune). */
@@ -48,7 +60,12 @@ export const psgPatchSchema = z.object({
   kind: z.literal("psg"),
   /** tone — квадратный канал, noise — шумовой/ударный. */
   variant: z.enum(["tone", "noise"]),
-  /** Сырые параметры записи (до 6 байт). */
+  /**
+   * Параметры записи (6 байт):
+   *   [0] для noise — SN76489 noise control (bits 2..0), для tone — флаги/index PSG-огибающей;
+   *   [1] — уровень/режим (сохраняется);
+   *   [2] — скорость атаки/спада, [3] — sustain-аттенюация, [4] — release, [5] — доп. параметр.
+   */
   params: z.array(z.number().int().min(0).max(255)).max(16),
 });
 
@@ -65,12 +82,32 @@ export const patchSchema = z.discriminatedUnion("kind", [
   dacPatchSchema,
 ]);
 
+export const psgEnvelopeStepSchema = z.object({
+  /** Длительность шага в тиках драйвера (для 60Hz SFX тик = 1/60 с). */
+  durationTicks: z.number().int().positive().max(65535),
+  /** Приращение высоты/аттенюации (signed 16-bit из PSG-таблицы). */
+  delta: z.number().int().min(-32768).max(32767),
+});
+
+export const psgInstrumentSchema = z.object({
+  index: z.number().int().min(0).max(255),
+  /** Начальное смещение (signed 16-bit заголовок записи PSG-таблицы). */
+  offset: z.number().int().min(-32768).max(32767),
+  envelope: z.array(psgEnvelopeStepSchema).max(256),
+});
+
 export const dacSampleSchema = z.object({
   index: z.number().int().min(0).max(255),
   offset: z.number().int().nonnegative().optional(),
   length: z.number().int().positive().max(1_000_000),
   /** 8-bit unsigned PCM (центр 128) в base64. */
   dataBase64: base64Schema,
+  /** Байт 0 записи DAC-таблицы (у Dune 0x45/0x47/0x48/0x4A). */
+  flags: z.number().int().min(0).max(255).optional(),
+  /** Частота воспроизведения сэмпла, Гц (по умолчанию DEFAULT_DAC_SAMPLE_RATE). */
+  rate: z.number().positive().max(1_000_000).optional(),
+  /** Зацикливать сэмпл. */
+  loop: z.boolean().default(false),
 });
 
 export const patchSetSchema = z.object({
@@ -79,9 +116,10 @@ export const patchSetSchema = z.object({
   psgAddress: z.string().optional(),
   pcmAddress: z.string().optional(),
   patches: z.array(patchSchema),
-  /** Сырые записи таблицы PSG-инструментов (для отладки/будущих расширений). */
-  psgInstruments: z.array(z.array(z.number().int().min(0).max(255))).optional(),
+  /** Структурированные PSG-инструменты (огибающие из PSG-таблицы). */
+  psgInstruments: z.array(psgInstrumentSchema).optional(),
   dacSamples: z.array(dacSampleSchema).optional(),
+  warnings: z.array(z.string()).default([]),
 });
 
 export const soundBankNoteSchema = z
@@ -116,22 +154,68 @@ export const soundBankTrackSchema = z.object({
   frameClock: z.boolean().default(false),
   noteCount: z.number().int().nonnegative(),
   trackCount: z.number().int().positive().optional(),
+  loopStartSeconds: z.number().nonnegative().optional(),
+  loopEndSeconds: z.number().nonnegative().optional(),
 });
 
-export const soundBankSongSchema = z.object({
-  id: identifierSchema,
-  title: z.string().min(1).optional(),
-  kind: z.enum(["music", "sfx"]),
-  bankAddress: z.string().min(1).optional(),
-  songId: z.number().int().min(0).optional(),
-  patchSet: identifierSchema,
-  frameClock: z.boolean().default(false),
-  durationSeconds: z.number().positive().max(3600),
-  loop: z.boolean().default(false),
-  tempoEvents: z.array(soundBankTempoEventSchema).default([]),
-  tracks: z.array(soundBankTrackSchema).default([]),
-  notes: z.array(soundBankNoteSchema).default([]),
+export const soundBankSfxTriggerSchema = z.object({
+  track: z.number().int().min(0).max(255),
+  timeSeconds: z.number().nonnegative(),
+  value: z.number().int().min(0).max(255),
 });
+
+export const soundBankEventSchema = z.object({
+  track: z.number().int().min(0).max(255),
+  timeSeconds: z.number().nonnegative(),
+  command: z.number().int().min(0).max(255),
+  args: z.array(z.number().int().min(0).max(255)).max(8).default([]),
+});
+
+export const soundBankSongSchema = z
+  .object({
+    id: identifierSchema,
+    title: z.string().min(1).optional(),
+    kind: z.enum(["music", "sfx"]),
+    bankAddress: z.string().min(1).optional(),
+    songId: z.number().int().min(0).optional(),
+    patchSet: identifierSchema,
+    frameClock: z.boolean().default(false),
+    durationSeconds: z.number().positive().max(3600),
+    loop: z.boolean().default(false),
+    /** Начало/конец региона цикла в секундах (если loop=true и найден 0x64 0x7F...0x65). */
+    loopStartSeconds: z.number().nonnegative().optional(),
+    loopEndSeconds: z.number().nonnegative().optional(),
+    tempoEvents: z.array(soundBankTempoEventSchema).default([]),
+    tracks: z.array(soundBankTrackSchema).default([]),
+    notes: z.array(soundBankNoteSchema).default([]),
+    sfxTriggers: z.array(soundBankSfxTriggerSchema).default([]),
+    events: z.array(soundBankEventSchema).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .superRefine((song, ctx) => {
+    if (song.loopStartSeconds !== undefined && song.loopEndSeconds !== undefined) {
+      if (song.loopEndSeconds <= song.loopStartSeconds) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["loopEndSeconds"],
+          message: "loopEndSeconds must be greater than loopStartSeconds",
+        });
+      }
+      if (song.loopEndSeconds > song.durationSeconds + 1e-3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["loopEndSeconds"],
+          message: "loopEndSeconds must be <= durationSeconds",
+        });
+      }
+    } else if (song.loopStartSeconds !== undefined || song.loopEndSeconds !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["loopStartSeconds"],
+        message: "loopStartSeconds and loopEndSeconds must be provided together",
+      });
+    }
+  });
 
 export const soundBankSchema = z
   .object({
@@ -139,6 +223,7 @@ export const soundBankSchema = z
     game: identifierSchema,
     patchSets: z.array(patchSetSchema).min(1).max(64),
     songs: z.array(soundBankSongSchema).max(256),
+    warnings: z.array(z.string()).default([]),
   })
   .superRefine((bank, ctx) => {
     const issues: string[] = [];
@@ -191,11 +276,15 @@ export type FmPatch = z.infer<typeof fmPatchSchema>;
 export type PsgPatch = z.infer<typeof psgPatchSchema>;
 export type DacPatch = z.infer<typeof dacPatchSchema>;
 export type SoundPatch = z.infer<typeof patchSchema>;
+export type PsgEnvelopeStep = z.infer<typeof psgEnvelopeStepSchema>;
+export type PsgInstrument = z.infer<typeof psgInstrumentSchema>;
 export type DacSample = z.infer<typeof dacSampleSchema>;
 export type SoundBankPatchSet = z.infer<typeof patchSetSchema>;
 export type SoundBankNote = z.infer<typeof soundBankNoteSchema>;
 export type SoundBankTempoEvent = z.infer<typeof soundBankTempoEventSchema>;
 export type SoundBankTrack = z.infer<typeof soundBankTrackSchema>;
+export type SoundBankSfxTrigger = z.infer<typeof soundBankSfxTriggerSchema>;
+export type SoundBankEvent = z.infer<typeof soundBankEventSchema>;
 export type SoundBankSong = z.infer<typeof soundBankSongSchema>;
 export type SoundBank = z.output<typeof soundBankSchema>;
 

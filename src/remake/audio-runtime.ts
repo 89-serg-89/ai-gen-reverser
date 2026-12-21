@@ -3,7 +3,7 @@
 // Чистая часть (AudioEngine) детерминирована и тестируется в Node;
 // браузерный адаптер (BrowserAudioOutput) подключает её к WebAudio ScriptProcessor.
 
-import { SongSynthesizer, type RenderedAudioChunk } from "../core/audio-synth.js";
+import { SongSynthesizer, softLimitSample, type RenderedAudioChunk } from "../core/audio-synth.js";
 import type { SoundBank, SoundBankSong } from "../core/sound-bank.js";
 
 export interface AudioEngineOptions {
@@ -141,7 +141,8 @@ export class AudioEngine {
         remaining -= chunk.left.length;
         if (chunk.done) {
           if (this.music.loop) {
-            this.music.synth.reset();
+            // Возврат именно в начало loop-региона (а не к интро), с микрофейдом.
+            this.music.synth.resetToLoop();
             continue;
           }
           this.music = null;
@@ -165,9 +166,10 @@ export class AudioEngine {
       else done = false;
     }
 
+    // Один мягкий лимитер на общем выходе (музыка + SFX), без двойного tanh.
     for (let i = 0; i < n; i++) {
-      left[i] = Math.tanh(left[i] * this.masterVolume);
-      right[i] = Math.tanh(right[i] * this.masterVolume);
+      left[i] = softLimitSample(left[i] * this.masterVolume);
+      right[i] = softLimitSample(right[i] * this.masterVolume);
     }
     return { left, right, done };
   }

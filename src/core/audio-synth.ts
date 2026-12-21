@@ -1,13 +1,35 @@
 // Этап 7.4: детерминированный лёгкий синтезатор YM2612 (4-op FM) + SN76489 PSG + DAC.
 // Модуль браузерно-безопасен (без Node-зависимостей) и используется:
-//   - Node-рендером WAV (src/core/audio-render.ts);
+//   - Node-рендером WAV (src/core/audio-extract.ts, renderSoundBankSongToWav);
 //   - браузерным аудио-рантаймом (src/remake/audio-runtime.ts).
-// Это не побитовая эмуляция YM2612, а компактная детерминированная модель FM/PSG,
-// сохраняющая патчи (операторы, алгоритм, feedback, TL, огибающие) и тайминг событий.
+// Это не побитовая эмуляция YM2612/SN76489, а компактная детерминированная модель:
+//   - YM2612: 8 алгоритмов, feedback, TL (0.75 дБ/ед.), 4-операторные огибающие в дБ-домене
+//     (AR/D1R/D2R/D1L/RR, D1R=0/D2R=0 удерживают уровень, KS-масштабирование),
+//     LFO (enable/rate), AMS/FMS, стерео-биты panFms; special mode/SSG-EG не моделируются;
+//   - PSG: tone/noise SN76489 с 4-битным аттенюатором (2 дБ/шаг), огибающей из параметров
+//     патча и последовательностями PSG-инструментов; 15-битный LFSR;
+//   - DAC: 8-bit unsigned PCM с частотой из DacSample.rate (по умолчанию 22050 Гц).
+// SongSynthesizer.render() возвращает сырой микс; мягкий лимитер применяется один раз
+// на выходе renderAll()/AudioEngine.
 
-import type { FmPatch, SoundBank, SoundBankNote, SoundBankPatchSet, SoundBankSong, SoundPatch } from "./sound-bank.js";
+import type {
+  DacSample,
+  FmOperator,
+  FmPatch,
+  PsgInstrument,
+  PsgPatch,
+  SoundBank,
+  SoundBankNote,
+  SoundBankPatchSet,
+  SoundBankSong,
+  SoundPatch,
+} from "./sound-bank.js";
+import { DEFAULT_DAC_SAMPLE_RATE } from "./sound-bank.js";
 
 export const DEFAULT_SYNTH_SAMPLE_RATE = 44100;
+export const PSG_CLOCK_HZ = 3579545;
+const DEFAULT_LOOP_FADE_SECONDS = 0.005;
+const MAX_EG_DB = 96;
 
 const SINE_SIZE = 4096;
 const SINE_TABLE = (() => {
@@ -19,7 +41,11 @@ const SINE_TABLE = (() => {
 function sine(phaseCycles: number): number {
   let p = phaseCycles - Math.floor(phaseCycles);
   if (p < 0) p += 1;
-  return SINE_TABLE[Math.floor(p * SINE_SIZE) & (SINE_SIZE - 1)];
+  const pos = p * SINE_SIZE;
+  const i0 = Math.floor(pos) & (SINE_SIZE - 1);
+  const i1 = (i0 + 1) & (SINE_SIZE - 1);
+  const frac = pos - Math.floor(pos);
+  return SINE_TABLE[i0] * (1 - frac) + SINE_TABLE[i1] * frac;
 }
 
 function decodeBase64(value: string): Uint8Array {
@@ -53,98 +79,167 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function velocityGain(velocity: number): number {
-  return clamp(velocity / 64, 0.05, 1);
+/** Мягкий memoryless-лимитер: ниже 0.85 — почти линейный, выше — плавно насыщается к ±1. */
+export function softLimitSample(value: number): number {
+  const sign = value < 0 ? -1 : 1;
+  const magnitude = Math.abs(value);
+  if (magnitude <= 0.85) return value;
+  return sign * (0.85 + 0.15 * Math.tanh((magnitude - 0.85) / 0.15));
+}
+
+/** GEMS volume (1..127) → нелинейный gain без насыщения на 64. */
+export function velocityGain(velocity: number): number {
+  const v = clamp(velocity, 0, 127) / 127;
+  return Math.pow(v, 1.5);
 }
 
 function tlGain(tl: number): number {
-  const attenuation = clamp(tl, 0, 127) * 0.75;
+  const attenuation = clamp(tl, 0, 255) * 0.75;
   return Math.pow(10, -attenuation / 20);
 }
 
-/** Поправка detune (DT1) для множителя оператора. */
-function operatorFrequency(pitch: number, dtMul: number): number {
+/** Поправка detune (DT1) и множитель оператора. */
+function operatorFrequency(pitch: number, dtMul: number, pitchModSemitones = 0): number {
   const dt = (dtMul >> 4) & 0x07;
   const mul = dtMul & 0x0f;
   const dtSigned = dt < 4 ? dt : dt - 8;
   const ratio = mul === 0 ? 0.5 : mul;
-  return notePitchToFrequency(pitch) * ratio * (1 + dtSigned * 0.002);
+  return notePitchToFrequency(pitch + pitchModSemitones) * ratio * (1 + dtSigned * 0.002);
+}
+
+// ---------------------------------------------------------------------------
+// YM2612 envelope generator (дБ-домен)
+// ---------------------------------------------------------------------------
+
+/**
+ * Приблизительная таблица времени полного свинга 96 дБ для внутренней EG-скорости
+ * (1..63): rate 31 ≈ 33 мс, rate 15 ≈ 0.53 с, rate 4 ≈ 3.6 с, rate 1 ≈ 6 с.
+ * rate=0 означает «без изменения» (удержание/бесконечность).
+ */
+export function egRateSecondsToFullSwing(rate: number): number {
+  if (rate <= 0) return Infinity;
+  return 6.0 * Math.pow(2, -(rate - 1) / 4);
+}
+
+function effectiveEgRate(regRate: number, ksAr: number, pitch: number): number {
+  const rate = clamp(regRate, 0, 31);
+  if (rate === 0) return 0;
+  const ks = (ksAr >> 6) & 0x03;
+  const ksr = (ksAr >> 5) & 0x01;
+  const keyCode = Math.max(0, Math.floor((pitch + 12) / 12));
+  const keyScale = ksr ? keyCode >> (3 - ks) : 0;
+  return clamp(rate + keyScale, 1, 63);
 }
 
 interface OperatorState {
   phase: number;
   prevOut: number;
-  env: number;
+  /** Текущее затухание, дБ: 0 = максимум, 96 = тишина. */
+  attenDb: number;
   stage: "attack" | "decay1" | "decay2" | "release" | "off";
-  detuneMul: number;
+  dtMul: number;
   tl: number;
-  attackSeconds: number;
-  decay1Seconds: number;
-  decay2Seconds: number;
-  releaseSeconds: number;
-  sustainLevel: number;
+  arRate: number;
+  d1rRate: number;
+  d2rRate: number;
+  rrRate: number;
+  sustainDb: number;
 }
 
-function makeOperator(patchOp: FmPatch["operators"][number]): OperatorState {
-  const ar = patchOp.ksAr & 0x1f;
-  const d1r = patchOp.amD1r & 0x1f;
-  const d2r = patchOp.d2r & 0x1f;
+function makeOperator(patchOp: FmOperator, pitch: number): OperatorState {
+  const ksAr = patchOp.ksAr;
+  const arReg = ksAr & 0x1f;
+  const d1rReg = patchOp.amD1r & 0x1f;
+  const d2rReg = patchOp.d2r & 0x1f;
   const d1l = (patchOp.d1lRr >> 4) & 0x0f;
-  const rr = patchOp.d1lRr & 0x0f;
-  const attackSeconds = 0.001 + 0.35 * Math.pow(1 - ar / 31, 2.5);
-  const decay1Seconds = 0.01 + 2.5 * Math.pow(1 - d1r / 31, 3);
-  const decay2Seconds = 0.05 + 8 * Math.pow(1 - d2r / 31, 4);
-  const releaseSeconds = 0.015 + 2.0 * Math.pow(1 - rr / 15, 3);
+  const rrReg = patchOp.d1lRr & 0x0f;
+  const arRate = effectiveEgRate(arReg, ksAr, pitch);
   return {
     phase: 0,
     prevOut: 0,
-    env: 0,
-    stage: ar === 0 ? "decay1" : "attack",
-    detuneMul: patchOp.dtMul,
+    attenDb: MAX_EG_DB,
+    stage: arRate === 0 ? "off" : "attack",
+    dtMul: patchOp.dtMul,
     tl: patchOp.tl,
-    attackSeconds,
-    decay1Seconds,
-    decay2Seconds,
-    releaseSeconds,
-    sustainLevel: 1 - (d1l / 15) * 0.9,
+    arRate,
+    d1rRate: effectiveEgRate(d1rReg, ksAr, pitch),
+    d2rRate: effectiveEgRate(d2rReg, ksAr, pitch),
+    rrRate: rrReg === 0 ? 1 : clamp(rrReg * 2, 1, 63),
+    // D1L — экспоненциальный уровень: 15 → почти −93 дБ.
+    sustainDb: d1l * 6.2,
   };
 }
 
 function advanceEnvelope(op: OperatorState, dt: number): void {
   switch (op.stage) {
-    case "attack":
-      op.env += dt / op.attackSeconds;
-      if (op.env >= 1) {
-        op.env = 1;
+    case "attack": {
+      if (op.arRate === 0) {
+        op.stage = "off";
+        break;
+      }
+      const seconds = egRateSecondsToFullSwing(op.arRate);
+      op.attenDb -= (MAX_EG_DB * dt) / seconds;
+      if (op.attenDb <= 0) {
+        op.attenDb = 0;
         op.stage = "decay1";
       }
       break;
-    case "decay1":
-      op.env -= (dt / op.decay1Seconds) * (1 - op.sustainLevel * 0.5);
-      if (op.env <= op.sustainLevel) {
-        op.env = op.sustainLevel;
+    }
+    case "decay1": {
+      if (op.d1rRate === 0) {
+        // D1R=0 — без затухания на первой стадии.
         op.stage = "decay2";
+        break;
       }
-      if (op.env < 0) op.env = 0;
+      if (op.attenDb >= op.sustainDb) {
+        op.stage = "decay2";
+        break;
+      }
+      const seconds = egRateSecondsToFullSwing(op.d1rRate);
+      op.attenDb = Math.min(op.sustainDb, op.attenDb + (MAX_EG_DB * dt) / seconds);
+      if (op.attenDb >= op.sustainDb) op.stage = "decay2";
       break;
-    case "decay2":
-      op.env -= dt / op.decay2Seconds;
-      if (op.env <= 0) {
-        op.env = 0;
+    }
+    case "decay2": {
+      if (op.d2rRate === 0) break; // D2R=0 — sustain удерживается бесконечно.
+      const seconds = egRateSecondsToFullSwing(op.d2rRate);
+      op.attenDb += (MAX_EG_DB * dt) / seconds;
+      if (op.attenDb >= MAX_EG_DB) {
+        op.attenDb = MAX_EG_DB;
         op.stage = "off";
       }
       break;
-    case "release":
-      op.env -= dt / op.releaseSeconds;
-      if (op.env <= 0) {
-        op.env = 0;
+    }
+    case "release": {
+      const rate = op.rrRate > 0 ? op.rrRate : 1;
+      const seconds = egRateSecondsToFullSwing(rate);
+      op.attenDb += (MAX_EG_DB * dt) / seconds;
+      if (op.attenDb >= MAX_EG_DB) {
+        op.attenDb = MAX_EG_DB;
         op.stage = "off";
       }
       break;
+    }
     default:
       break;
   }
 }
+
+/** Худшее время релиза операторов (для расчёта момента удаления голоса). */
+function maxReleaseSeconds(ops: OperatorState[]): number {
+  let max = 0;
+  for (const op of ops) {
+    if (op.stage === "off") continue;
+    const rate = op.rrRate > 0 ? op.rrRate : 1;
+    const seconds = egRateSecondsToFullSwing(rate);
+    if (Number.isFinite(seconds)) max = Math.max(max, seconds);
+  }
+  return max;
+}
+
+// ---------------------------------------------------------------------------
+// Голоса
+// ---------------------------------------------------------------------------
 
 interface Voice {
   kind: "fm" | "psg" | "dac" | "silent";
@@ -165,17 +260,35 @@ interface Voice {
   algorithm?: number;
   feedback?: number;
   feedbackSample?: number;
+  lfoEnabled?: boolean;
+  lfoPhase?: number;
+  lfoIncrement?: number;
+  fms?: number;
+  ams?: number;
   // PSG
   psgVariant?: "tone" | "noise";
-  phase?: number;
-  lfsr?: number;
-  noisePhase?: number;
-  psgEnv?: number;
-  psgReleaseStep?: number;
+  psgNoiseControl?: number;
+  psgPhase?: number;
+  psgLfsr?: number;
+  psgNoisePhase?: number;
+  psgNoiseOutput?: number;
+  psgPhaseIncrement?: number;
+  psgAttackSeconds?: number;
+  psgDecaySeconds?: number;
+  psgReleaseSeconds?: number;
+  psgSustainAtten?: number;
+  psgReleaseStartAtten?: number;
+  // PSG pitch envelope (из psgInstruments)
+  psgEnvelope?: PsgInstrument["envelope"];
+  psgEnvStepIndex?: number;
+  psgEnvStepRemainingTicks?: number;
+  psgPitchOffset?: number;
+  psgTickSeconds?: number;
   // DAC
   dacData?: Uint8Array;
   dacPos?: number;
   dacStep?: number;
+  dacLoop?: boolean;
 }
 
 export interface SongSynthesizerOptions {
@@ -200,19 +313,40 @@ export interface RenderedPcm {
   samples: Int16Array;
 }
 
+const FM_MASTER_GAIN = 0.42;
+const PSG_MASTER_GAIN = 0.95;
+const DAC_MASTER_GAIN = 0.9;
+
+function lfoFrequencyHz(rateBits: number): number {
+  // Приближённые частоты LFO YM2612 для кода 0..7.
+  const table = [0.6, 1.2, 2.4, 4.8, 9.6, 19.2, 38.4, 76.8];
+  return table[clamp(rateBits, 0, 7)];
+}
+
+function driverIncrementFromValue(value: number): number {
+  return Math.max(1, Math.floor(((value + 0x28) * 436) / 256));
+}
+
 export class SongSynthesizer {
   readonly bank: SoundBank;
   readonly song: SoundBankSong;
   readonly patchSet: SoundBankPatchSet;
   readonly sampleRate: number;
   readonly totalSamples: number;
+  readonly loopStartSample: number;
+  readonly loopEndSample: number;
   private readonly durationSeconds: number;
   private readonly voices: Voice[] = [];
   private readonly sortedNotes: SoundBankNote[];
   private noteCursor = 0;
   private sampleIndex = 0;
-  private readonly dacByIndex = new Map<number, Uint8Array>();
+  private readonly dacByIndex = new Map<number, DacSample>();
+  private readonly decodedDac = new Map<number, Uint8Array>();
   private readonly patchesByIndex = new Map<number, SoundPatch>();
+  private readonly psgById = new Map<number, PsgInstrument>();
+  private readonly fadeSamples: number;
+  private fadeInRemaining = 0;
+  private readonly loopCrossfadeSamples: number;
 
   constructor(bank: SoundBank, songId: string, options: SongSynthesizerOptions = {}) {
     this.bank = bank;
@@ -233,20 +367,82 @@ export class SongSynthesizer {
     this.sortedNotes = [...song.notes].sort(
       (a, b) => a.startSeconds - b.startSeconds || a.track - b.track || a.pitch - b.pitch,
     );
+    this.loopCrossfadeSamples = Math.max(1, Math.round(this.sampleRate * DEFAULT_LOOP_FADE_SECONDS));
+    this.fadeSamples = this.loopCrossfadeSamples;
+    const hasLoop =
+      song.loop &&
+      song.loopStartSeconds !== undefined &&
+      song.loopEndSeconds !== undefined &&
+      song.loopEndSeconds > song.loopStartSeconds;
+    const rawLoopStart = hasLoop ? Math.max(0, Math.round(song.loopStartSeconds! * this.sampleRate)) : 0;
+    const rawLoopEnd = hasLoop
+      ? Math.min(this.totalSamples, Math.round(song.loopEndSeconds! * this.sampleRate))
+      : this.totalSamples;
+    this.loopStartSample = Math.min(rawLoopStart, Math.max(0, this.totalSamples - 1));
+    this.loopEndSample = Math.max(this.loopStartSample + 1, rawLoopEnd);
+
     for (const patch of patchSet.patches) this.patchesByIndex.set(patch.index, patch);
     for (const sample of patchSet.dacSamples ?? []) {
-      this.dacByIndex.set(sample.index, decodeBase64(sample.dataBase64));
+      this.dacByIndex.set(sample.index, sample);
+    }
+    for (const instrument of patchSet.psgInstruments ?? []) {
+      this.psgById.set(instrument.index, instrument);
     }
   }
 
-  /** Сбрасывает позицию рендера к началу (для циклического воспроизведения). */
+  /** Текущая позиция рендера в сэмплах (для тестов/диагностики). */
+  get positionSample(): number {
+    return this.sampleIndex;
+  }
+
+  /** Сбрасывает позицию рендера к началу. */
   reset(): void {
     this.voices.length = 0;
     this.noteCursor = 0;
     this.sampleIndex = 0;
+    this.fadeInRemaining = 0;
   }
 
-  /** Рендерит следующий блок в Float32 L/R. */
+  /** Сбрасывает рендер в начало найденного loop-региона (или к началу песни). */
+  resetToLoop(): void {
+    if (this.loopStartSample <= 0) {
+      this.reset();
+      return;
+    }
+    this.voices.length = 0;
+    this.sampleIndex = this.loopStartSample;
+    const targetSeconds = this.loopStartSample / this.sampleRate;
+    let cursor = 0;
+    while (cursor < this.sortedNotes.length && this.sortedNotes[cursor].startSeconds < targetSeconds - 1e-6) {
+      cursor++;
+    }
+    this.noteCursor = cursor;
+    this.fadeInRemaining = this.fadeSamples;
+  }
+
+  private tickSecondsAt(time: number): number {
+    if (this.song.frameClock) return 1 / 60;
+    let value = 0x50;
+    let found = false;
+    for (const event of this.song.tempoEvents) {
+      if (event.timeSeconds > time + 1e-9) break;
+      value = event.value;
+      found = true;
+    }
+    if (!found && this.song.tempoEvents.length > 0) value = this.song.tempoEvents[0].value;
+    return 256 / (60 * driverIncrementFromValue(value));
+  }
+
+  private decodeDacSample(sample: DacSample): Uint8Array {
+    let data = this.decodedDac.get(sample.index);
+    if (!data) {
+      data = decodeBase64(sample.dataBase64);
+      this.decodedDac.set(sample.index, data);
+    }
+    return data;
+  }
+
+  /** Рендерит следующий блок в Float32 L/R (сырой микс без лимитера). */
   render(count: number): RenderedAudioChunk {
     const n = Math.max(0, Math.floor(count));
     const left = new Float32Array(n);
@@ -271,15 +467,28 @@ export class SongSynthesizer {
         mixL += sample * voice.panLeft;
         mixR += sample * voice.panRight;
       }
-      left[i] = Math.tanh(mixL);
-      right[i] = Math.tanh(mixR);
+      // Микрофейд на границе конца песни/цикла, чтобы не было щелчка.
+      const remainingToEnd = this.totalSamples - this.sampleIndex;
+      if (remainingToEnd <= this.fadeSamples) {
+        const fade = Math.max(0, remainingToEnd - 1) / this.fadeSamples;
+        mixL *= fade;
+        mixR *= fade;
+      }
+      if (this.fadeInRemaining > 0) {
+        const fade = 1 - this.fadeInRemaining / this.fadeSamples;
+        mixL *= fade;
+        mixR *= fade;
+        this.fadeInRemaining -= 1;
+      }
+      left[i] = mixL;
+      right[i] = mixR;
       this.cleanupVoices(time);
       this.sampleIndex++;
     }
     return { left, right, done: this.sampleIndex >= this.totalSamples };
   }
 
-  /** Рендерит весь трек в interleaved Int16 stereo PCM. */
+  /** Рендерит весь трек в interleaved Int16 stereo PCM (с одним мягким лимитером). */
   renderAll(): RenderedPcm {
     this.reset();
     const left = new Float32Array(this.totalSamples);
@@ -295,8 +504,8 @@ export class SongSynthesizer {
     }
     const samples = new Int16Array(this.totalSamples * 2);
     for (let i = 0; i < this.totalSamples; i++) {
-      samples[i * 2] = Math.round(clamp(left[i], -1, 1) * 32767);
-      samples[i * 2 + 1] = Math.round(clamp(right[i], -1, 1) * 32767);
+      samples[i * 2] = Math.round(clamp(softLimitSample(left[i]), -1, 1) * 32767);
+      samples[i * 2 + 1] = Math.round(clamp(softLimitSample(right[i]), -1, 1) * 32767);
     }
     return {
       sampleRate: this.sampleRate,
@@ -318,22 +527,15 @@ export class SongSynthesizer {
       voice.removeSample = Math.min(voice.removeSample, startSample + stealSamples);
       if (voice.kind === "fm" && voice.ops) {
         for (const op of voice.ops) {
-          if (op.stage !== "off") {
-            op.stage = "release";
-            op.releaseSeconds = 0.004;
-          }
+          if (op.stage !== "off") op.stage = "release";
         }
-      }
-      if (voice.kind === "psg") {
-        voice.psgReleaseStep = 1 / (0.004 * this.sampleRate);
       }
     }
   }
 
   private startNote(note: SoundBankNote, startSample: number): void {
     const endSample = Math.max(startSample + 1, Math.ceil(note.endSeconds * this.sampleRate));
-    const pan = clamp((note.pan ?? 64) / 127, 0, 1);
-    // Небольшая компенсация: pan=0x40 (центр) -> L≈R≈0.707.
+    const pan = clamp((note.pan ?? 0x40) / 127, 0, 1);
     const panLeft = Math.cos((pan * Math.PI) / 2);
     const panRight = Math.sin((pan * Math.PI) / 2);
     const patch = note.instrument !== null && note.instrument !== undefined
@@ -357,81 +559,177 @@ export class SongSynthesizer {
       return;
     }
     if (patch.kind === "fm") {
-      const ops = patch.operators.map((op) => makeOperator(op));
-      const releaseTailSeconds = 0.35;
-      this.voices.push({
-        kind: "fm",
-        track: note.track,
-        startSample,
-        endSample,
-        removeSample: endSample + Math.ceil(releaseTailSeconds * this.sampleRate),
-        gain: gain * 0.55,
-        panLeft,
-        panRight,
-        pitch: note.pitch,
-        released: false,
-        ops,
-        algorithm: patch.feedbackAlgorithm & 0x07,
-        feedback: (patch.feedbackAlgorithm >> 3) & 0x07,
-        feedbackSample: 0,
-      });
+      this.startFmNote(note, patch, startSample, endSample, gain, panLeft, panRight);
       return;
     }
     if (patch.kind === "dac") {
-      const driverNote = note.pitch - 12;
-      const sampleIndex = ((driverNote - 0x30) % 96 + 96) % 96;
-      const data = this.dacByIndex.get(sampleIndex);
-      if (!data || data.length === 0) return;
-      const step = 22050 / this.sampleRate;
-      const durationSamples = Math.ceil(data.length / step);
+      this.startDacNote(note, startSample, endSample, gain, panLeft, panRight);
+      return;
+    }
+    this.startPsgNote(note, patch, startSample, endSample, gain, panLeft, panRight);
+  }
+
+  private startFmNote(
+    note: SoundBankNote,
+    patch: FmPatch,
+    startSample: number,
+    endSample: number,
+    gain: number,
+    panLeft: number,
+    panRight: number,
+  ): void {
+    const ops = patch.operators.map((op) => makeOperator(op, note.pitch));
+    const leftEnabled = (patch.panFms & 0x80) !== 0;
+    const rightEnabled = (patch.panFms & 0x40) !== 0;
+    const ams = (patch.panFms >> 4) & 0x03;
+    const fms = patch.panFms & 0x07;
+    const lfoEnabled = (patch.lfo & 0x08) !== 0;
+    const lfoRate = lfoFrequencyHz(patch.lfo & 0x07);
+    const releaseTail = Math.min(15, maxReleaseSeconds(ops));
+    const removeSample = endSample + Math.ceil((releaseTail + 0.05) * this.sampleRate);
+    this.voices.push({
+      kind: "fm",
+      track: note.track,
+      startSample,
+      endSample,
+      removeSample,
+      gain: gain * FM_MASTER_GAIN,
+      panLeft: panLeft * (leftEnabled ? 1 : 0),
+      panRight: panRight * (rightEnabled ? 1 : 0),
+      pitch: note.pitch,
+      released: false,
+      ops,
+      algorithm: patch.feedbackAlgorithm & 0x07,
+      feedback: (patch.feedbackAlgorithm >> 3) & 0x07,
+      feedbackSample: 0,
+      lfoEnabled,
+      lfoPhase: 0,
+      lfoIncrement: (lfoRate / this.sampleRate) * Math.PI * 2,
+      fms,
+      ams,
+    });
+  }
+
+  private startDacNote(
+    note: SoundBankNote,
+    startSample: number,
+    endSample: number,
+    gain: number,
+    panLeft: number,
+    panRight: number,
+  ): void {
+    const driverNote = note.pitch - 12;
+    const sampleIndex = ((driverNote - 0x30) % 96 + 96) % 96;
+    const sample = this.dacByIndex.get(sampleIndex);
+    const data = sample ? this.decodeDacSample(sample) : undefined;
+    if (!sample || !data || data.length === 0) {
+      // Нет сэмпла: не пропускаем ноту молча в учёте трека (warning формируется extractor'ом).
       this.voices.push({
-        kind: "dac",
+        kind: "silent",
         track: note.track,
         startSample,
         endSample,
-        removeSample: startSample + durationSamples,
-        gain: gain * 0.8,
+        removeSample: endSample,
+        gain,
         panLeft,
         panRight,
         pitch: note.pitch,
         released: false,
-        dacData: data,
-        dacPos: 0,
-        dacStep: step,
       });
       return;
     }
-    // PSG (tone / noise)
+    const sampleRate = sample.rate && sample.rate > 0 ? sample.rate : DEFAULT_DAC_SAMPLE_RATE;
+    const step = sampleRate / this.sampleRate;
+    const durationSamples = Math.ceil(data.length / step);
+    const loop = sample.loop === true;
+    const removeSample = loop
+      ? Math.max(endSample + Math.ceil(0.05 * this.sampleRate), startSample + durationSamples)
+      : startSample + durationSamples;
+    this.voices.push({
+      kind: "dac",
+      track: note.track,
+      startSample,
+      endSample,
+      removeSample,
+      gain: gain * DAC_MASTER_GAIN,
+      panLeft,
+      panRight,
+      pitch: note.pitch,
+      released: false,
+      dacData: data,
+      dacPos: 0,
+      dacStep: step,
+      dacLoop: loop,
+    });
+  }
+
+  private startPsgNote(
+    note: SoundBankNote,
+    patch: PsgPatch,
+    startSample: number,
+    endSample: number,
+    gain: number,
+    panLeft: number,
+    panRight: number,
+  ): void {
+    const params = patch.params;
     const variant = patch.variant;
-    const decayParam = patch.params.length > 4 ? patch.params[4] : 0x0a;
-    const releaseSeconds = 0.02 + 0.008 * clamp(decayParam, 0, 31);
+    const decayParam = clamp(params[2] ?? 0x0f, 0, 15);
+    const sustainParam = clamp(params[3] ?? 0x07, 0, 15);
+    const releaseParam = clamp(params[4] ?? 0x05, 0, 15);
+    const attackSeconds = 0.004;
+    const decaySeconds = 0.015 + 0.03 * (15 - decayParam);
+    const releaseSeconds = 0.015 + 0.025 * (15 - releaseParam);
+    const sustainAtten = sustainParam;
+    const envelopeIndex = (params[0] ?? 0) & 0xff;
+    const psgInstrument = this.psgById.get(envelopeIndex);
+    const envelope = psgInstrument && psgInstrument.envelope.length > 0 ? psgInstrument.envelope : undefined;
+    const initialOffset = psgInstrument ? psgInstrument.offset / 64 : 0;
+    const tickSeconds = this.tickSecondsAt(note.startSeconds);
+    const removeSample = endSample + Math.ceil((releaseSeconds + 0.02) * this.sampleRate);
+    const psgIncrement = (notePitchToFrequency(note.pitch) * Math.pow(2, initialOffset / 12)) / this.sampleRate;
     this.voices.push({
       kind: "psg",
       track: note.track,
       startSample,
       endSample,
-      removeSample: endSample + Math.ceil(releaseSeconds * this.sampleRate),
-      gain: gain * 0.25,
+      removeSample,
+      gain: gain * PSG_MASTER_GAIN,
       panLeft,
       panRight,
       pitch: note.pitch,
       released: false,
       psgVariant: variant,
-      phase: 0,
-      lfsr: 0x7fff,
-      noisePhase: 0,
-      psgEnv: 1,
-      psgReleaseStep: 1 / (releaseSeconds * this.sampleRate),
+      psgNoiseControl: variant === "noise" ? (params[0] ?? 0) & 0x07 : 0,
+      psgPhase: 0,
+      psgPhaseIncrement: psgIncrement,
+      psgLfsr: 0x7fff,
+      psgNoisePhase: 0,
+      psgNoiseOutput: 0.5,
+      psgAttackSeconds: attackSeconds,
+      psgDecaySeconds: decaySeconds,
+      psgReleaseSeconds: releaseSeconds,
+      psgSustainAtten: sustainAtten,
+      psgReleaseStartAtten: undefined,
+      psgEnvelope: envelope,
+      psgEnvStepIndex: 0,
+      psgEnvStepRemainingTicks: envelope ? envelope[0]?.durationTicks : undefined,
+      psgPitchOffset: initialOffset,
+      psgTickSeconds: tickSeconds,
     });
   }
 
   private renderVoice(voice: Voice, time: number): number {
     if (voice.startSample > this.sampleIndex) return 0;
     if (!voice.released && this.sampleIndex >= voice.endSample) {
+      if (voice.kind === "psg") {
+        // Фиксируем аттенюацию до перевода в release (пока голос ещё не released).
+        voice.psgReleaseStartAtten = this.psgEnvelopeAtten(voice);
+      }
       voice.released = true;
       if (voice.kind === "fm" && voice.ops) {
         for (const op of voice.ops) {
-          if (op.stage !== "off") op.stage = "release";
+          if (op.stage !== "off" && op.stage !== "release") op.stage = "release";
         }
       }
       if (voice.kind === "silent") return 0;
@@ -456,12 +754,9 @@ export class SongSynthesizer {
     const prev: number[] = [ops[0].prevOut, ops[1].prevOut, ops[2].prevOut, ops[3].prevOut];
     const mod: number[] = [0, 0, 0, 0];
     const fb = voice.feedback ?? 0;
-    // YM2612 feedback attenuates выход оператора 1; полный масштаб (fb=7) — около 0.3 цикла,
-    // а не 1.75 (иначе оператор уходит в самовозбуждение и звук превращается в шум).
-    mod[0] = fb > 0 ? (voice.feedbackSample ?? 0) * fb * 0.045 : 0;
+    // YM2612 feedback: затухание выхода оператора 1 и масштаб обратной связи.
+    mod[0] = fb > 0 ? (voice.feedbackSample ?? 0) * fb * 0.05 : 0;
     const alg = voice.algorithm ?? 0;
-    // Алгоритмы YM2612 (упрощённая маршрутизация, op0..op3 = операторы 1..4).
-    // Модуляция использует выходы операторов с предыдущего сэмпла (детерминированно и без циклов).
     switch (alg) {
       case 0:
         mod[1] = prev[0];
@@ -490,25 +785,37 @@ export class SongSynthesizer {
         mod[3] = prev[0];
         break;
       case 6:
+        // YM2612 alg 6: (O1→O2) + O3 + O4; O3 и O4 — независимые несущие.
         mod[1] = prev[0];
-        mod[2] = prev[0];
-        mod[3] = prev[0] + prev[1];
+        mod[2] = 0;
+        mod[3] = 0;
         break;
       default:
         break;
     }
+    let lfoValue = 0;
+    if (voice.lfoEnabled) {
+      const phase = voice.lfoPhase ?? 0;
+      lfoValue = Math.sin(phase);
+      let next = phase + (voice.lfoIncrement ?? 0);
+      if (next >= Math.PI * 2) next -= Math.PI * 2;
+      voice.lfoPhase = next;
+    }
+    const pitchMod = (voice.fms ?? 0) * 0.12 * lfoValue;
+    const amDepthDb = (voice.ams ?? 0) * 1.5 * (0.5 - 0.5 * lfoValue);
     let sum = 0;
     for (let i = 0; i < 4; i++) {
       const op = ops[i];
       if (op.stage === "off") continue;
       advanceEnvelope(op, dt);
       if ((op.stage as string) === "off") continue;
-      const freq = operatorFrequency(voice.pitch, op.detuneMul);
+      const freq = operatorFrequency(voice.pitch, op.dtMul, pitchMod);
       const phaseIncrement = freq / this.sampleRate;
-      const phase = op.phase + mod[i] * 0.35;
+      const phase = op.phase + mod[i] * 0.45;
       op.phase += phaseIncrement;
       if (op.phase >= 1) op.phase -= Math.floor(op.phase);
-      const value = sine(phase) * op.env * tlGain(op.tl);
+      const envGain = Math.pow(10, -(op.attenDb + amDepthDb) / 20);
+      const value = sine(phase) * envGain * tlGain(op.tl);
       op.prevOut = value;
       if (this.isCarrier(alg, i)) sum += value;
     }
@@ -533,42 +840,96 @@ export class SongSynthesizer {
     }
   }
 
-  private renderPsg(voice: Voice): number {
+  /** Аттенюация PSG (0..15, шаг 2 дБ) как функция времени жизни голоса. */
+  private psgEnvelopeAtten(voice: Voice): number {
     if (voice.released) {
-      voice.psgEnv = (voice.psgEnv ?? 0) - (voice.psgReleaseStep ?? 0.001);
-      if (voice.psgEnv <= 0) {
-        voice.psgEnv = 0;
-        return 0;
+      const startAtten = voice.psgReleaseStartAtten ?? 0;
+      const elapsed = (this.sampleIndex - voice.endSample) / this.sampleRate;
+      const release = Math.max(0.001, voice.psgReleaseSeconds ?? 0.05);
+      return clamp(startAtten + ((15 - startAtten) * elapsed) / release, 0, 15);
+    }
+    const elapsed = (this.sampleIndex - voice.startSample) / this.sampleRate;
+    const attack = Math.max(0.0005, voice.psgAttackSeconds ?? 0.004);
+    if (elapsed < attack) return 15 - (15 * elapsed) / attack;
+    const decay = Math.max(0.001, voice.psgDecaySeconds ?? 0.05);
+    const sustain = clamp(voice.psgSustainAtten ?? 7, 0, 15);
+    if (elapsed < attack + decay) {
+      return (sustain * (elapsed - attack)) / decay;
+    }
+    return sustain;
+  }
+
+  private renderPsg(voice: Voice): number {
+    // Обновляем pitch-огибающую из PSG-таблицы (шаги в тиках драйвера).
+    if (voice.psgEnvelope) {
+      const dtTicks = 1 / this.sampleRate / Math.max(1e-6, voice.psgTickSeconds ?? 1 / 60);
+      let remaining = (voice.psgEnvStepRemainingTicks ?? 0) - dtTicks;
+      let index = voice.psgEnvStepIndex ?? 0;
+      let offset = voice.psgPitchOffset ?? 0;
+      while (voice.psgEnvelope && index < voice.psgEnvelope.length && remaining <= 0) {
+        const step = voice.psgEnvelope[index];
+        offset += step.delta / 64;
+        index += 1;
+        remaining += voice.psgEnvelope[index]?.durationTicks ?? Infinity;
+      }
+      voice.psgEnvStepIndex = index;
+      voice.psgEnvStepRemainingTicks = Number.isFinite(remaining) ? remaining : 0;
+      voice.psgPitchOffset = offset;
+      voice.psgPhaseIncrement =
+        (notePitchToFrequency(voice.pitch + offset) / this.sampleRate);
+      if (index >= voice.psgEnvelope.length) {
+        voice.psgEnvelope = undefined;
       }
     }
-    const freq = notePitchToFrequency(voice.pitch);
+    const atten = this.psgEnvelopeAtten(voice);
+    if (voice.released && atten >= 15) return 0;
+    // 4-битный аттенюатор SN76489: 2 дБ на шаг.
+    const attenGain = Math.pow(10, -(2 * atten) / 20);
+    const amplitude = 0.5;
+    let raw: number;
     if (voice.psgVariant === "noise") {
-      const clock = Math.max(1000, freq * 24);
-      const phase = (voice.noisePhase ?? 0) + clock / this.sampleRate;
-      voice.noisePhase = phase;
-      let lfsr = voice.lfsr ?? 0x7fff;
-      while (voice.noisePhase >= 1) {
-        voice.noisePhase -= 1;
-        const bit = (lfsr ^ (lfsr >> 1)) & 1;
-        lfsr = (lfsr >> 1) | (bit << 14);
+      const control = voice.psgNoiseControl ?? 0;
+      const white = (control & 0x04) !== 0;
+      const rateSel = control & 0x03;
+      const baseFreq = notePitchToFrequency(voice.pitch + (voice.psgPitchOffset ?? 0));
+      const clock = rateSel === 3 ? baseFreq * 32 : 13982 / (1 << rateSel);
+      let noisePhase = (voice.psgNoisePhase ?? 0) + clock / this.sampleRate;
+      let lfsr = voice.psgLfsr ?? 0x7fff;
+      let output = voice.psgNoiseOutput ?? 0.5;
+      let guard = 0;
+      while (noisePhase >= 1 && guard++ < 64) {
+        noisePhase -= 1;
+        const feedback = (lfsr ^ (lfsr >> 1)) & 1;
+        lfsr = (lfsr >> 1) | (feedback << 14);
+        if (!white && (lfsr & 0x0f) === 0) lfsr = 0x7fff;
+        output = (lfsr & 1) === 0 ? amplitude : -amplitude;
       }
-      voice.lfsr = lfsr;
-      const value = (lfsr & 1) === 0 ? 0.6 : -0.6;
-      return value * (voice.psgEnv ?? 0) * voice.gain;
+      voice.psgNoisePhase = noisePhase;
+      voice.psgLfsr = lfsr;
+      voice.psgNoiseOutput = output;
+      raw = output;
+    } else {
+      let phase = (voice.psgPhase ?? 0) + (voice.psgPhaseIncrement ?? 0);
+      phase -= Math.floor(phase);
+      voice.psgPhase = phase;
+      raw = phase < 0.5 ? amplitude : -amplitude;
     }
-    const phase = (voice.phase ?? 0) + freq / this.sampleRate;
-    voice.phase = phase - Math.floor(phase);
-    const value = voice.phase < 0.5 ? 0.6 : -0.6;
-    return value * (voice.psgEnv ?? 0) * voice.gain;
+    return raw * attenGain * voice.gain;
   }
 
   private renderDac(voice: Voice): number {
     const data = voice.dacData;
     if (!data) return 0;
-    const pos = voice.dacPos ?? 0;
+    let pos = voice.dacPos ?? 0;
+    if (pos >= data.length) {
+      if (!voice.dacLoop || voice.released) return 0;
+      pos -= data.length * Math.floor(pos / data.length);
+      voice.dacPos = pos;
+    }
+    if (voice.released && pos >= data.length) return 0;
     const index = Math.floor(pos);
     if (index >= data.length) return 0;
-    const next = index + 1 < data.length ? data[index + 1] : data[index];
+    const next = index + 1 < data.length ? data[index + 1] : voice.dacLoop ? data[0] : data[index];
     const frac = pos - index;
     const value = (data[index] * (1 - frac) + next * frac - 128) / 128;
     voice.dacPos = pos + (voice.dacStep ?? 0.5);
@@ -585,18 +946,26 @@ export class SongSynthesizer {
       }
       if (voice.kind === "fm" && voice.ops && voice.ops.every((op) => op.stage === "off")) {
         this.voices.splice(i, 1);
+        continue;
       }
-      if (voice.kind === "dac" && voice.dacData && (voice.dacPos ?? 0) >= voice.dacData.length) {
+      if (
+        voice.kind === "dac" &&
+        voice.dacData &&
+        !voice.dacLoop &&
+        (voice.dacPos ?? 0) >= voice.dacData.length
+      ) {
         this.voices.splice(i, 1);
+        continue;
       }
-      if (voice.kind === "psg" && (voice.psgEnv ?? 1) <= 0) {
-        this.voices.splice(i, 1);
+      if (voice.kind === "psg" && voice.released) {
+        const atten = this.psgEnvelopeAtten(voice);
+        if (atten >= 15) this.voices.splice(i, 1);
       }
     }
   }
 }
 
-/** Детерминированный рендер песни SoundBank в 16-bit stereo PCM. */
+/** Детерминированный рендер песни SoundBank в 16-bit stereo PCM (с мягким лимитером). */
 export function renderSongToPcm(
   bank: SoundBank,
   songId: string,

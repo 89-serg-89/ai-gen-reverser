@@ -488,37 +488,62 @@ Z80 RAM: `[0xAA5]` — таблица инструментов, `[0xAA8]` — т
 | `title` | `0x0D02AE` | `0x0D0251` | `0x0C8160` | `0x0CF970` |
 | `mission` | `0x0FE2B6` | `0x0FE185` | `0x0D06BF` | `0x0F6363` |
 
-Таблица инструментов и таблица PSG устроены одинаково: `u16 offset[0]` равен
-длине таблицы смещений, `count = offset[0] / 2`, запись `i` лежит по
-`base + u16(base + i*2)`. Запись инструмента — `0x27` байт:
+Таблица инструментов: `u16 offset[0]` равен длине таблицы смещений,
+`count = offset[0] / 2`, запись `i` лежит по `base + u16(base + i*2)`.
+Записи **переменной длины** (длина определяется типом и/или разницей со
+следующим offset'ом; смещения проверяются на монотонность и границы ROM):
 
-- байт 0 — тип: `0` FM, `1` DAC/PCM-инструмент, `2` PSG tone, `3` PSG noise;
-- FM (`0`): байт 1 — LFO (регистр `0x22`), байт 2 — флаги (бит 6 —
-  `specialMode` канала 3/6; байты 29..36 тогда используются как частотные
-  параметры спецрежима), байт 3 — `0xB0` (`feedback = (b>>3)&7`,
-  `algorithm = b&7`), байт 4 — `0xB4` (AMS/FMS/pan), байты
+- байт 0 — тип: `0` FM (`0x27` = 39 байт), `1` DAC/PCM-инструмент (2 байта),
+  `2` PSG tone (7 байт), `3` PSG noise (7 байт); неизвестный тип (у Dune `0x63`,
+  запись 1 байт) пропускается с warning и не попадает в `patches[]`;
+- FM (`0`): байт 1 — LFO (регистр `0x22`: bit3 enable, bits2..0 rate),
+  байт 2 — флаги (бит 6 — `specialMode` канала 3/6; байты 29..36 тогда
+  используются как частотные параметры спецрежима, не моделируются — warning),
+  байт 3 — `0xB0` (`feedback = (b>>3)&7`, `algorithm = b&7`),
+  байт 4 — `0xB4` (bit7 L, bit6 R, bits5..4 AMS, bits2..0 FMS), байты
   5..10 / 11..16 / 17..22 / 23..28 —
   четыре оператора (1..4) по 6 байт: `DT/MUL (0x30)`, `TL (0x40)`,
-  `KS/AR (0x50)`, `AM/D1R (0x60)`, `D2R (0x70)`, `D1L/RR (0x80)`; `SSG-EG (0x90)` берётся из байта 1;
+  `KS/AR (0x50)`, `AM/D1R (0x60)`, `D2R (0x70)`, `D1L/RR (0x80)`; `SSG-EG (0x90)` не моделируется;
 - DAC (`1`): байт 1 — режим (`0x04` у Dune); нота `driverNote` выбирает сэмпл
   `(driverNote - 0x30) mod 96` (в SoundBank `pitch` = MIDI, поэтому `pitch - 60`);
-- PSG (`2`/`3`): до 6 параметров (сырые байты 1..6) — используются как
-  приближённая огибающая/режим при синтезе.
+  отсутствие сэмпла даёт warning в `buildSoundBankFromConfig`;
+- PSG (`2`/`3`): 6 параметров (байты 1..6): для noise `params[0]` — SN76489
+  noise control (bit2 white/periodic, bits1..0 rate); `params[2]` — скорость
+  атаки/спада, `params[3]` — sustain-аттенюация (4 бита), `params[4]` — release,
+  `params[0]` также индексирует PSG-таблицу огибающих (см. ниже).
+
+PSG-таблица: `u16 offset[0]` + offset'ы, записи переменной длины (не 0x20 байт):
+`i16 LE initial offset`, затем шаги `[u8 durationTicks, i16 LE delta]` до
+терминатора `0x00`. У Dune title смещения `0x0C,0x21,0x30,0x33,0x48,0x51`,
+длины записей 21/15/3/21/9/12. В SoundBank это `psgInstruments[]`:
+`{ index, offset, envelope[{ durationTicks, delta }] }`; синтезатор применяет
+последовательность как смещение высоты PSG-голоса.
 
 DAC-таблица: `count = start(record 0) / 12` (конец таблицы = начало данных).
-Каждая 12-байтная запись: `byte0 != 0` (у Dune `0x45`/`0x4A`), `u32 LE start`
-в байтах 1..4 (относительно базы таблицы), `u32 LE length` в байтах 6..9;
-данные — 8-bit unsigned PCM (центр 128, 25 сэмплов в mission-банке, 5 в title).
+Каждая 12-байтная запись: `byte0 != 0` (у Dune `0x45`/`0x47`/`0x48`/`0x4A`,
+сохраняется как `flags`), `u32 LE start` в байтах 1..4 (относительно базы
+таблицы), `u32 LE length` в байтах 6..9; данные — 8-bit unsigned PCM (центр
+128; у Dune 5 непустых сэмплов в title-банке и 25 в mission; запись с `byte0=0`
+— пустой слот). В SoundBank у сэмпла есть `rate` (по умолчанию 22050 Гц) и
+`loop`; байт `flags` сохраняется, но его биты драйвером не документированы и
+синтезатор использует `loop` из схемы.
 
 ### SFX и 60Hz effect-clock
 
 Треки с командой `0x6D` (включая однодорожечные SFX mission-банка, songId
 20..44, 64..83 и title-банка 10..12) считают время в кадрах 60Hz (1 тик =
 1/60 с), а не в музыкальных тиках. `parseGemsSongDetailed` сохраняет pan
-(`0x6A`), SFX-триггеры (`0x62`), инструменты, громкость и `frameClock`; время
-нот в SoundBank переводится в секунды (для музыкальных треков — через карту
-темпов `gemsTickToSeconds`). MIDI-экспорт (`parseGemsSong`/`buildMidiFromGemsSong`)
-по-прежнему отклоняет `0x6D`-треки.
+(`0x6A`), SFX-триггеры (`0x62`), управляющие/выразительные команды
+(`0x66/0x67/0x69/0x6B/0x6C/0x6E` и `0x72` selector `0..3`) в `effects[]`,
+velocity ноты из CVOL **на момент ноты** + глобальная громкость, а также
+loop-регион бесконечного цикла `0x64 0x7F ... 0x65` (`loopStartTick`/`loopEndTick`;
+у Dune mainTheme — 1920..2688). Время нот/событий в SoundBank переводится в
+секунды (для музыкальных треков — через карту темпов `gemsTickToSeconds`);
+`buildSoundBankSong` обрезает повтор после `loopEndTick`, пишет
+`loopStartSeconds/loopEndSeconds`, `sfxTriggers[]` и `events[]`, а для раннего
+`STOP` всех треков считает длительность по последнему событию (без хвоста
+тишины). MIDI-экспорт (`parseGemsSong`/`buildMidiFromGemsSong`) по-прежнему
+отклоняет `0x6D`-треки.
 
 ### Конфиг и CLI
 
@@ -541,12 +566,27 @@ DAC-таблица: `count = start(record 0) / 12` (конец таблицы = 
 ```
 
 `extract-audio <rom> [track-or-sfx]` собирает единый `SoundBank` JSON
-(`src/core/sound-bank.ts`, `schemaVersion: 1`): `patchSets[]` (`patches[]`,
-`psgInstruments?`, `dacSamples?`), `songs[]` (`id`, `kind: music|sfx`,
-`patchSet`, `frameClock`, `durationSeconds`, `loop`, `tempoEvents[]`, `notes[]` с
-`startSeconds/endSeconds/pitch/velocity/instrument/pan`). Результат пишется в
+(`src/core/sound-bank.ts`, `schemaVersion: 2`): `patchSets[]` (`patches[]`,
+`psgInstruments?`, `dacSamples?`, `warnings[]`), `songs[]` (`id`, `kind: music|sfx`,
+`patchSet`, `frameClock`, `durationSeconds`, `loop`,
+`loopStartSeconds?`/`loopEndSeconds?`, `tempoEvents[]`, `notes[]` с
+`startSeconds/endSeconds/pitch/velocity/instrument/pan`, `sfxTriggers[]`,
+`events[]`, `warnings[]`), `warnings[]`. Результат пишется в
 `extracted/<game>/sounds/sound_bank.json`, WAV-рендер (PCM 16-bit stereo,
-22050 Hz, `src/core/audio-synth.ts`) — в `extracted/<game>/sounds/rendered/*.wav`.
+44100 Hz, `src/core/audio-synth.ts`) — в `extracted/<game>/sounds/rendered/*.wav`.
 `SoundHunterAgent` при наличии `sounds.patches` также пишет `sound_bank.json`
 и возвращает `soundBankPath`/`sfx`/`patchSets`. `extract-midi`/`extract-music`
 продолжают сохранять MIDI.
+
+Ограничения синтезатора (`src/core/audio-synth.ts`): это детерминированная
+приближённая модель. Моделируются FM-алгоритмы 0..7 (alg 6: `(O1→O2)+O3+O4`),
+feedback, DT/MUL, TL (0.75 дБ/ед.), дБ-огибающие AR/D1R/D2R/D1L/RR (D1R=0 и
+D2R=0 удерживают уровень, D1L до −93 дБ, release-хвост не обрезается через
+0.35 с), KS, LFO enable/rate, AMS/FMS, стерео-биты `panFms`; PSG tone/noise с
+4-битным аттенюатором (2 дБ/шаг), 15-битным LFSR, огибающей патча и
+pitch-последовательностями `psgInstruments`; DAC 8-bit PCM с `rate`/`loop`.
+Таблица EG-скоростей, LFO-частоты, PSG ADSR-параметры и DAC-частота 22050 Гц
+являются калибровочными константами/аппроксимацией, а не точными таблицами
+чипа; special mode и SSG-EG не моделируются (warning). `SongSynthesizer.render()`
+возвращает сырой микс, `renderSongToPcm`/`AudioEngine` применяют один мягкий
+лимитер; `resetToLoop()` возвращает в `loopStartSample` с микрофейдом.

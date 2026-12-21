@@ -4,25 +4,37 @@
 import type { GameSoundConfig, MusicTrackConfig, SoundPatchBankConfig, SoundSfxConfig } from "../types/index.js";
 import {
   DEFAULT_MIDI_DURATION_TICKS,
+  GEMS_DEFAULT_GLOBAL_VOLUME,
   gemsTickToSeconds,
   parseGemsSongDetailed,
   type GemsDetailedSong,
   type GemsTempoEvent,
 } from "./midi.js";
 import {
+  DEFAULT_DAC_SAMPLE_RATE,
   SOUND_BANK_SCHEMA_VERSION,
   parseSoundBank,
   type DacSample,
   type FmOperator,
+  type PsgInstrument,
   type SoundBank,
+  type SoundBankEvent,
   type SoundBankNote,
   type SoundBankPatchSet,
+  type SoundBankSfxTrigger,
   type SoundBankSong,
   type SoundPatch,
 } from "./sound-bank.js";
 import { encodeWavPcm16, renderSongToPcm, type RenderedPcm, type SongSynthesizerOptions } from "./audio-synth.js";
 
 export const DEFAULT_SFX_DURATION_TICKS = 600;
+/** Ожидаемые длины записей FM-таблицы по типу (байт 0). */
+const PATCH_RECORD_LENGTHS: Record<number, number> = {
+  0: 0x27, // FM/YM2612
+  1: 2, // DAC/PCM mode
+  2: 7, // PSG tone (type + 6 params)
+  3: 7, // PSG noise (type + 6 params)
+};
 
 function hexAddress(value: number, width = 6): string {
   return `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
@@ -32,11 +44,6 @@ function ensureRange(rom: Buffer, address: number, length: number, label: string
   if (!Number.isInteger(address) || address < 0 || address + length > rom.length) {
     throw new Error(`${label} out of bounds: 0x${address.toString(16).toUpperCase()} (ROM size: ${rom.length})`);
   }
-}
-
-function readU16(rom: Buffer, address: number, label: string): number {
-  ensureRange(rom, address, 2, label);
-  return rom.readUInt16LE(address);
 }
 
 function readU32FromOffset(bytes: Uint8Array, offset: number): number {
@@ -49,11 +56,11 @@ function readU32FromOffset(bytes: Uint8Array, offset: number): number {
   );
 }
 
-/** Парсит запись FM-патча (0x27 байт) в канонический вид YM2612. */
+/** Парсит запись FM/PSG/DAC-патча в канонический вид YM2612/SN76489. */
 export function parseFmPatchRecord(record: Uint8Array, index: number): SoundPatch {
   const type = record[0] ?? 0;
   if (type === 0) {
-    if (record.length < 29) {
+    if (record.length < 0x27) {
       throw new Error(`FM patch ${index} is truncated (${record.length} bytes, expected 0x27)`);
     }
     // Раскладка Dune GEMS (драйвер читает поля от patch+1):
@@ -83,25 +90,24 @@ export function parseFmPatchRecord(record: Uint8Array, index: number): SoundPatc
     };
   }
   if (type === 1) {
-    return { index, kind: "dac", mode: record[1] ?? 0x04 };
+    if (record.length < 2) {
+      throw new Error(`DAC patch ${index} is truncated (${record.length} bytes, expected 2)`);
+    }
+    return { index, kind: "dac", mode: record[1] };
   }
-  if (type === 2) {
+  if (type === 2 || type === 3) {
+    if (record.length < 7) {
+      throw new Error(`PSG patch ${index} is truncated (${record.length} bytes, expected 7)`);
+    }
     return {
       index,
       kind: "psg",
-      variant: "tone",
-      params: Array.from(record.slice(1, Math.min(record.length, 7))),
+      variant: type === 2 ? "tone" : "noise",
+      params: Array.from(record.slice(1, 7)),
     };
   }
-  if (type === 3) {
-    return {
-      index,
-      kind: "psg",
-      variant: "noise",
-      params: Array.from(record.slice(1, Math.min(record.length, 7))),
-    };
-  }
-  return { index, kind: "psg", variant: "noise", params: [type] };
+  // Тип 0x63 (99) и иные неизвестные типы не являются PSG noise: отклоняем явно.
+  throw new Error(`patch ${index} has unsupported GEMS type 0x${type.toString(16).toUpperCase()}`);
 }
 
 export interface ParsedPatchTable {
@@ -109,9 +115,12 @@ export interface ParsedPatchTable {
   addressHex: string;
   count: number;
   patches: SoundPatch[];
+  /** Записи неизвестных типов (например, 0x63), пропущенные с warning. */
+  skipped: Array<{ index: number; type: number; reason: string }>;
+  warnings: string[];
 }
 
-/** Парсит GEMS patch table: u16 offset[0] (== table length) + записи 0x27 байт. */
+/** Парсит GEMS patch table с записями переменной длины (0x27 / 7 / 2 / 1 байт по типу). */
 export function parseGemsPatchTable(rom: Buffer, address: number): ParsedPatchTable {
   ensureRange(rom, address, 2, "patch table");
   const firstOffset = rom.readUInt16LE(address);
@@ -123,49 +132,152 @@ export function parseGemsPatchTable(rom: Buffer, address: number): ParsedPatchTa
     throw new Error(`patch table at ${hexAddress(address)} has too many entries (${count})`);
   }
   ensureRange(rom, address, firstOffset, "patch table offsets");
-  const patches: SoundPatch[] = [];
+  const offsets: number[] = [];
   for (let i = 0; i < count; i++) {
     const offset = rom.readUInt16LE(address + i * 2);
+    if (offset < firstOffset) {
+      throw new Error(
+        `patch table at ${hexAddress(address)}: offset[${i}]=0x${offset.toString(16)} overlaps offset table (first record at 0x${firstOffset.toString(16)})`,
+      );
+    }
+    if (i > 0 && offset <= offsets[i - 1]) {
+      throw new Error(
+        `patch table at ${hexAddress(address)}: offsets are not strictly increasing at index ${i} (0x${offsets[i - 1].toString(16)} -> 0x${offset.toString(16)})`,
+      );
+    }
+    offsets.push(offset);
+  }
+  const patches: SoundPatch[] = [];
+  const skipped: ParsedPatchTable["skipped"] = [];
+  const warnings: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const offset = offsets[i];
     const recordAddress = address + offset;
     ensureRange(rom, recordAddress, 1, `patch ${i} record`);
-    const length = Math.min(0x27, rom.length - recordAddress);
-    const record = new Uint8Array(rom.subarray(recordAddress, recordAddress + length));
-    patches.push(parseFmPatchRecord(record, i));
+    const type = rom[recordAddress];
+    const expectedLength = PATCH_RECORD_LENGTHS[type] ?? 1;
+    const nextOffset = i + 1 < count ? offsets[i + 1] : undefined;
+    const available = nextOffset !== undefined ? nextOffset - offset : rom.length - recordAddress;
+    if (available < expectedLength) {
+      throw new Error(
+        `patch ${i} at ${hexAddress(recordAddress)} is truncated: ${available} bytes available, expected ${expectedLength} (type 0x${type.toString(16)})`,
+      );
+    }
+    ensureRange(rom, recordAddress, expectedLength, `patch ${i} record`);
+    const record = new Uint8Array(rom.subarray(recordAddress, recordAddress + expectedLength));
+    if (PATCH_RECORD_LENGTHS[type] === undefined) {
+      const reason = `unsupported GEMS patch type 0x${type.toString(16).toUpperCase()}`;
+      skipped.push({ index: i, type, reason });
+      warnings.push(`patch table at ${hexAddress(address)}: patch ${i} skipped (${reason})`);
+      continue;
+    }
+    try {
+      const patch = parseFmPatchRecord(record, i);
+      if (patch.kind === "fm" && patch.specialMode) {
+        warnings.push(
+          `patch table at ${hexAddress(address)}: FM patch ${i} uses special mode (channel 3/6, bytes 29..36) — not modeled`,
+        );
+      }
+      patches.push(patch);
+    } catch (error) {
+      throw new Error(
+        `patch table at ${hexAddress(address)}: patch ${i} invalid: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
-  return { address, addressHex: hexAddress(address), count, patches };
+  return { address, addressHex: hexAddress(address), count, patches, skipped, warnings };
 }
 
 export interface ParsedPsgTable {
   address: number;
   addressHex: string;
   count: number;
+  /** Сырые записи фактической длины (без чтения фиксированных 0x20 байт). */
   records: number[][];
+  /** Структурированные огибающие: signed16 offset + шаги (durationTicks, delta16). */
+  instruments: PsgInstrument[];
+  warnings: string[];
 }
 
-/** Парсит таблицу PSG-инструментов (offset-таблица + записи 0x20 байт). */
+/**
+ * Парсит таблицу PSG-инструментов Dune GEMS: u16 offset[0] (== длина таблицы),
+ * записи переменной длины по фактическим offset'ам. Запись:
+ *   i16 LE initial offset, затем шаги [u8 durationTicks, i16 LE delta], терминатор 0x00.
+ */
 export function parseGemsPsgTable(rom: Buffer, address: number): ParsedPsgTable {
   ensureRange(rom, address, 2, "PSG instrument table");
   const firstOffset = rom.readUInt16LE(address);
   if (firstOffset < 2 || firstOffset % 2 !== 0) {
     throw new Error(`PSG instrument table at ${hexAddress(address)} has invalid first offset ${firstOffset}`);
   }
-  const count = Math.min(256, firstOffset / 2);
+  const count = firstOffset / 2;
+  if (count > 256) {
+    throw new Error(`PSG instrument table at ${hexAddress(address)} has too many entries (${count})`);
+  }
   ensureRange(rom, address, firstOffset, "PSG instrument table offsets");
-  const records: number[][] = [];
+  const offsets: number[] = [];
   for (let i = 0; i < count; i++) {
     const offset = rom.readUInt16LE(address + i * 2);
-    const recordAddress = address + offset;
-    ensureRange(rom, recordAddress, 1, `PSG instrument ${i}`);
-    const length = Math.min(0x20, rom.length - recordAddress);
-    records.push(Array.from(rom.subarray(recordAddress, recordAddress + length)));
+    if (offset < firstOffset) {
+      throw new Error(
+        `PSG instrument table at ${hexAddress(address)}: offset[${i}]=0x${offset.toString(16)} overlaps offset table`,
+      );
+    }
+    if (i > 0 && offset <= offsets[i - 1]) {
+      throw new Error(
+        `PSG instrument table at ${hexAddress(address)}: offsets are not strictly increasing at index ${i}`,
+      );
+    }
+    offsets.push(offset);
   }
-  return { address, addressHex: hexAddress(address), count, records };
+  const records: number[][] = [];
+  const instruments: PsgInstrument[] = [];
+  const warnings: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const offset = offsets[i];
+    const recordAddress = address + offset;
+    ensureRange(rom, recordAddress, 2, `PSG instrument ${i} header`);
+    const nextOffset = i + 1 < count ? offsets[i + 1] : undefined;
+    const structuralLimit = nextOffset !== undefined ? nextOffset : 0x100;
+    const maxLength = Math.min(structuralLimit, rom.length - recordAddress);
+    if (maxLength < 3) {
+      throw new Error(`PSG instrument ${i} at ${hexAddress(recordAddress)} is truncated (${maxLength} bytes)`);
+    }
+    let pos = 2;
+    const envelope: PsgInstrument["envelope"] = [];
+    let terminated = false;
+    while (pos < maxLength) {
+      const duration = rom[recordAddress + pos];
+      if (duration === 0) {
+        terminated = true;
+        pos += 1;
+        break;
+      }
+      if (pos + 3 > maxLength) break;
+      const delta = rom.readInt16LE(recordAddress + pos + 1);
+      envelope.push({ durationTicks: duration, delta });
+      pos += 3;
+    }
+    if (!terminated) {
+      // Некоторые записи могут не иметь терминатора в пределах до следующего offset:
+      // сохраняем сырой диапазон и warning, но не читаем чужие данные.
+      warnings.push(`PSG instrument ${i} at ${hexAddress(recordAddress)} has no 0x00 terminator within ${maxLength} bytes`);
+      pos = maxLength;
+    }
+    ensureRange(rom, recordAddress, pos, `PSG instrument ${i} record`);
+    const record = Array.from(rom.subarray(recordAddress, recordAddress + pos));
+    const initialOffset = rom.readInt16LE(recordAddress);
+    records.push(record);
+    instruments.push({ index: i, offset: initialOffset, envelope });
+  }
+  return { address, addressHex: hexAddress(address), count, records, instruments, warnings };
 }
 
 export interface ParsedDacTable {
   address: number;
   addressHex: string;
   samples: DacSample[];
+  warnings: string[];
 }
 
 /** Парсит таблицу DAC/PCM-сэмплов (12-байтные записи + 8-bit PCM; начало данных = конец таблицы). */
@@ -185,6 +297,7 @@ export function parseGemsDacTable(rom: Buffer, address: number): ParsedDacTable 
     }
   }
   const samples: DacSample[] = [];
+  const warnings: string[] = [];
   for (let index = 0; index < count; index++) {
     const recordAddress = address + index * 12;
     if (recordAddress + 12 > rom.length) break;
@@ -192,18 +305,27 @@ export function parseGemsDacTable(rom: Buffer, address: number): ParsedDacTable 
     if (record[0] === 0) continue;
     const start = readU32FromOffset(record, 1);
     const length = readU32FromOffset(record, 6);
-    if (length === 0 || length > 500_000 || start < count * 12) continue;
+    if (length === 0 || length > 500_000 || start < count * 12) {
+      warnings.push(`DAC sample ${index} at ${hexAddress(recordAddress)} skipped (invalid start/length)`);
+      continue;
+    }
     const dataAddress = address + start;
-    if (dataAddress < 0 || dataAddress + length > rom.length) continue;
+    if (dataAddress < 0 || dataAddress + length > rom.length) {
+      warnings.push(`DAC sample ${index} at ${hexAddress(recordAddress)} skipped (data out of ROM bounds)`);
+      continue;
+    }
     const data = rom.subarray(dataAddress, dataAddress + length);
     samples.push({
       index,
       offset: start,
       length,
       dataBase64: Buffer.from(data).toString("base64"),
+      flags: record[0],
+      rate: DEFAULT_DAC_SAMPLE_RATE,
+      loop: false,
     });
   }
-  return { address, addressHex: hexAddress(address), samples };
+  return { address, addressHex: hexAddress(address), samples, warnings };
 }
 
 export interface BuiltPatchSet {
@@ -211,6 +333,7 @@ export interface BuiltPatchSet {
   fm: ParsedPatchTable;
   psg?: ParsedPsgTable;
   dac?: ParsedDacTable;
+  warnings: string[];
 }
 
 export function buildPatchSetFromConfig(
@@ -229,14 +352,20 @@ export function buildPatchSetFromConfig(
   if (config.pcmTableAddress !== undefined) {
     dac = parseGemsDacTable(rom, parseAddress(config.pcmTableAddress, `sounds.patches.${id}.pcmTableAddress`));
   }
+  const warnings = [
+    ...fm.warnings,
+    ...(psg?.warnings ?? []),
+    ...(dac?.warnings ?? []),
+  ];
   const patchSet: SoundBankPatchSet = {
     id,
     fmAddress: fm.addressHex,
-    ...(psg ? { psgAddress: psg.addressHex, psgInstruments: psg.records } : {}),
+    ...(psg ? { psgAddress: psg.addressHex, psgInstruments: psg.instruments } : {}),
     ...(dac ? { pcmAddress: dac.addressHex, dacSamples: dac.samples } : {}),
     patches: fm.patches,
+    warnings,
   };
-  return { patchSet, fm, psg, dac };
+  return { patchSet, fm, psg, dac, warnings };
 }
 
 function trackSeconds(tick: number, frameClock: boolean, tempoEvents: GemsTempoEvent[]): number {
@@ -259,12 +388,41 @@ export function buildSoundBankSong(
   durationTicks: number,
   options: BuildSongOptions,
 ): SoundBankSong {
-  const detailed: GemsDetailedSong = parseGemsSongDetailed(rom, { bankAddress, songId, durationTicks });
+  const detailed: GemsDetailedSong = parseGemsSongDetailed(rom, {
+    bankAddress,
+    songId,
+    durationTicks,
+    // 60Hz SFX-треки Dune не задают 0x72 04: громкость по умолчанию — полная.
+    defaultGlobalVolume: options.kind === "sfx" ? 0x7f : GEMS_DEFAULT_GLOBAL_VOLUME,
+  });
+  const warnings: string[] = [];
+  const loopStartTick = detailed.loopStartTick;
+  const loopEndTick = detailed.loopEndTick;
+  let loopValid =
+    loopStartTick !== undefined &&
+    loopEndTick !== undefined &&
+    loopEndTick > loopStartTick &&
+    loopEndTick <= durationTicks;
+  if (
+    loopStartTick !== undefined &&
+    loopEndTick !== undefined &&
+    loopEndTick > durationTicks
+  ) {
+    warnings.push(
+      `song ${options.id}: loop region ${loopStartTick}..${loopEndTick} exceeds durationTicks=${durationTicks}; increase durationTicks`,
+    );
+    loopValid = false;
+  }
+  const effectiveEndTick = loopValid ? loopEndTick! : durationTicks;
+
   const notes: SoundBankNote[] = [];
   for (const track of detailed.tracks) {
     for (const note of track.notes) {
+      if (note.startTick >= effectiveEndTick) continue;
       const startSeconds = trackSeconds(note.startTick, track.usesFrameClock, detailed.tempoEvents);
-      let endSeconds = trackSeconds(note.endTick, track.usesFrameClock, detailed.tempoEvents);
+      let endTick = note.endTick;
+      if (loopValid && endTick > effectiveEndTick) endTick = effectiveEndTick;
+      let endSeconds = trackSeconds(endTick, track.usesFrameClock, detailed.tempoEvents);
       if (endSeconds < startSeconds) endSeconds = startSeconds;
       notes.push({
         track: note.track,
@@ -280,23 +438,68 @@ export function buildSoundBankSong(
   }
   notes.sort((a, b) => a.startSeconds - b.startSeconds || a.track - b.track || a.pitch - b.pitch);
 
-  let songDuration: number;
-  if (detailed.frameClock && detailed.tracks.every((track) => track.usesFrameClock)) {
-    let maxTick = 0;
-    for (const track of detailed.tracks) {
-      let lastNoteEnd = 0;
-      for (const note of track.notes) lastNoteEnd = Math.max(lastNoteEnd, note.endTick);
-      const trackEnd = Math.max(track.stoppedAtTick ?? 0, lastNoteEnd);
-      maxTick = Math.max(maxTick, trackEnd);
+  const sfxTriggers: SoundBankSfxTrigger[] = [];
+  const events: SoundBankEvent[] = [];
+  for (const track of detailed.tracks) {
+    for (const trigger of track.sfxTriggers) {
+      if (trigger.tick >= effectiveEndTick) continue;
+      sfxTriggers.push({
+        track: track.index,
+        timeSeconds: trackSeconds(trigger.tick, track.usesFrameClock, detailed.tempoEvents),
+        value: trigger.value,
+      });
     }
+    for (const effect of track.effects) {
+      if (effect.tick >= effectiveEndTick) continue;
+      events.push({
+        track: track.index,
+        timeSeconds: trackSeconds(effect.tick, track.usesFrameClock, detailed.tempoEvents),
+        command: effect.command,
+        args: effect.args,
+      });
+    }
+  }
+  sfxTriggers.sort((a, b) => a.timeSeconds - b.timeSeconds || a.track - b.track || a.value - b.value);
+  events.sort((a, b) => a.timeSeconds - b.timeSeconds || a.track - b.track || a.command - b.command);
+
+  const allFrameClock = detailed.frameClock && detailed.tracks.every((track) => track.usesFrameClock);
+  const trackEndTick = (track: (typeof detailed.tracks)[number]): number => {
+    let end = track.stoppedAtTick ?? 0;
+    for (const note of track.notes) {
+      if (note.startTick >= effectiveEndTick) continue;
+      end = Math.max(end, Math.min(note.endTick, effectiveEndTick));
+    }
+    return end;
+  };
+
+  let songDuration: number;
+  if (loopValid) {
+    songDuration = gemsTickToSeconds(loopEndTick!, detailed.tempoEvents);
+  } else if (allFrameClock) {
+    let maxTick = 0;
+    for (const track of detailed.tracks) maxTick = Math.max(maxTick, trackEndTick(track));
     if (maxTick <= 0) maxTick = Math.min(durationTicks, 60);
-    // Если трек зациклен и не остановился — используем окно durationTicks.
     const anyStopped = detailed.tracks.some((track) => track.stoppedAtTick !== undefined);
     songDuration = (anyStopped ? Math.min(maxTick, durationTicks) : durationTicks) / 60;
+  } else if (detailed.tracks.length > 0 && detailed.tracks.every((track) => track.stoppedAtTick !== undefined)) {
+    // Все треки явно остановились (0x60) раньше durationTicks: не рендерим хвост тишины.
+    let maxTick = 0;
+    for (const track of detailed.tracks) maxTick = Math.max(maxTick, trackEndTick(track));
+    maxTick = Math.min(maxTick, durationTicks);
+    songDuration = gemsTickToSeconds(Math.max(1, maxTick), detailed.tempoEvents);
   } else {
     songDuration = gemsTickToSeconds(durationTicks, detailed.tempoEvents);
   }
   if (!Number.isFinite(songDuration) || songDuration <= 0) songDuration = 0.05;
+
+  let loopStartSeconds: number | undefined;
+  let loopEndSeconds: number | undefined;
+  if (loopValid) {
+    loopStartSeconds = Math.round(gemsTickToSeconds(loopStartTick!, detailed.tempoEvents) * 1000) / 1000;
+    loopEndSeconds = Math.round(songDuration * 1000) / 1000;
+  }
+  const roundedDuration = Math.max(0.05, Math.round(songDuration * 1000) / 1000);
+  if (loopEndSeconds !== undefined && loopEndSeconds > roundedDuration) loopEndSeconds = roundedDuration;
 
   const tempoEvents = detailed.tempoEvents.map((event) => ({
     tick: event.tick,
@@ -312,16 +515,22 @@ export function buildSoundBankSong(
     songId: detailed.songId,
     patchSet: options.patchSet,
     frameClock: detailed.frameClock,
-    durationSeconds: Math.max(0.05, Math.round(songDuration * 1000) / 1000),
+    durationSeconds: roundedDuration,
     loop: options.loop ?? options.kind === "music",
+    ...(loopStartSeconds !== undefined && loopEndSeconds !== undefined
+      ? { loopStartSeconds, loopEndSeconds }
+      : {}),
     tempoEvents,
     tracks: detailed.tracks.map((track) => ({
       index: track.index,
       frameClock: track.usesFrameClock,
-      noteCount: track.notes.length,
+      noteCount: track.notes.filter((note) => note.startTick < effectiveEndTick).length,
       trackCount: detailed.trackCount,
     })),
     notes,
+    sfxTriggers,
+    events,
+    warnings,
   };
 }
 
@@ -365,6 +574,11 @@ function defaultPatchSetKey(
   throw new Error(`${label} must specify patches: one of ${keys.join(", ")}`);
 }
 
+function dacSampleIndexForPitch(pitch: number): number {
+  const driverNote = pitch - 12;
+  return ((driverNote - 0x30) % 96 + 96) % 96;
+}
+
 export function buildSoundBankFromConfig(options: BuildSoundBankOptions): BuildSoundBankResult {
   const { rom, game, sounds, parseAddress } = options;
   const warnings: string[] = [];
@@ -372,6 +586,7 @@ export function buildSoundBankFromConfig(options: BuildSoundBankOptions): BuildS
   const patchSets: Record<string, BuiltPatchSet> = {};
   for (const [id, config] of Object.entries(patchConfigs)) {
     patchSets[id] = buildPatchSetFromConfig(rom, id, config, parseAddress);
+    for (const warning of patchSets[id].warnings) warnings.push(`patchSet '${id}': ${warning}`);
   }
 
   const songs: SoundBankSong[] = [];
@@ -414,6 +629,36 @@ export function buildSoundBankFromConfig(options: BuildSoundBankOptions): BuildS
     }
   }
 
+  // Проверяем DAC-ноты: при отсутствии сэмпла нота не должна пропадать молча.
+  for (const song of songs) {
+    const built = patchSets[song.patchSet];
+    if (!built) continue;
+    const patchByIndex = new Map(built.fm.patches.map((patch) => [patch.index, patch]));
+    const sampleIndexes = new Set((built.dac?.samples ?? []).map((sample) => sample.index));
+    let missingDacNotes = 0;
+    const missingIndexes = new Set<number>();
+    for (const note of song.notes) {
+      if (note.instrument === undefined || note.instrument === null) continue;
+      const patch = patchByIndex.get(note.instrument);
+      if (patch?.kind !== "dac") continue;
+      const sampleIndex = dacSampleIndexForPitch(note.pitch);
+      if (!sampleIndexes.has(sampleIndex)) {
+        missingDacNotes += 1;
+        missingIndexes.add(sampleIndex);
+      }
+    }
+    if (missingDacNotes > 0) {
+      const detail = `song '${song.id}': ${missingDacNotes} DAC note(s) reference missing sample(s) [${[...missingIndexes]
+        .sort((a, b) => a - b)
+        .join(", ")}]`;
+      song.warnings.push(detail);
+      warnings.push(detail);
+    }
+    for (const songWarning of song.warnings) {
+      if (!songWarning.startsWith("song '")) warnings.push(songWarning);
+    }
+  }
+
   // Оставляем только использованные наборы патчей (стабильный порядок конфига).
   const usedPatchSets = new Set(songs.map((song) => song.patchSet));
   const bankPatchSets = Object.entries(patchSets)
@@ -431,6 +676,7 @@ export function buildSoundBankFromConfig(options: BuildSoundBankOptions): BuildS
     game,
     patchSets: bankPatchSets,
     songs,
+    warnings,
   });
   return { bank, patchSets, warnings };
 }

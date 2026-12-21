@@ -35,6 +35,8 @@ export interface ParseGemsSongOptions {
   durationTicks?: number;
   /** Защита от зацикливания/битого потока. */
   maxSteps?: number;
+  /** Глобальная громкость до явной команды 0x72 04 (по умолчанию 12; для 60Hz SFX — 127). */
+  defaultGlobalVolume?: number;
 }
 
 export interface GemsTempoEvent {
@@ -729,6 +731,13 @@ export interface GemsDetailedNote {
   frameClock: boolean;
 }
 
+export interface GemsDetailedEffect {
+  tick: number;
+  /** Байт команды GEMS (0x62..0x72), включая управляющие/выразительные команды. */
+  command: number;
+  args: number[];
+}
+
 export interface GemsDetailedTrack {
   index: number;
   startAddress: number;
@@ -736,6 +745,11 @@ export interface GemsDetailedTrack {
   notes: GemsDetailedNote[];
   programChanges: GemsProgramChange[];
   sfxTriggers: Array<{ tick: number; value: number }>;
+  /** Управляющие/выразительные команды (0x66/0x67/0x69/0x6B/0x6C/0x6E, 0x72 selector 0..3 и др.). */
+  effects: GemsDetailedEffect[];
+  /** Первый бесконечный цикл (0x64 0x7F ... 0x65) в тиках драйвера. */
+  loopStartTick?: number;
+  loopEndTick?: number;
   stoppedAtTick?: number;
   usesFrameClock: boolean;
 }
@@ -751,6 +765,9 @@ export interface GemsDetailedSong {
   frameClock: boolean;
   tracks: GemsDetailedTrack[];
   tempoEvents: GemsTempoEvent[];
+  /** Общий регион бесконечного цикла (если все зацикленные треки согласованы). */
+  loopStartTick?: number;
+  loopEndTick?: number;
   noteCount: number;
 }
 
@@ -818,10 +835,19 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     stoppedAtTick?: number;
     usesFrameClock: boolean;
     done: boolean;
-    loops: Array<{ count: number; pos: number }>;
-    rawNotes: Array<Omit<GemsDetailedNote, "velocity" | "frameClock">>;
+    loops: Array<{
+      count: number;
+      pos: number;
+      startTick: number;
+      loopStartTick?: number;
+      loopEndTick?: number;
+    }>;
+    rawNotes: Array<Omit<GemsDetailedNote, "velocity" | "frameClock"> & { channelVolume: number }>;
     programChanges: GemsProgramChange[];
     sfxTriggers: Array<{ tick: number; value: number }>;
+    effects: GemsDetailedEffect[];
+    loopStartTick?: number;
+    loopEndTick?: number;
     tempoEvents: Array<{ tick: number; value: number }>;
     globalVolumeEvents: Array<{ tick: number; value: number }>;
   }
@@ -842,6 +868,7 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     rawNotes: [],
     programChanges: [],
     sfxTriggers: [],
+    effects: [],
     tempoEvents: [],
     globalVolumeEvents: [],
   }));
@@ -874,6 +901,7 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
         pitch: clamp(token + GEMS_NOTE_PITCH_OFFSET, 0, 127),
         instrument: state.instrument,
         pan: state.pan,
+        channelVolume: state.channelVolume,
       });
       state.time += state.delay;
       return;
@@ -909,16 +937,19 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
         case 7:
         case 9:
         case 11:
-        case 14:
-          readByte(state);
+        case 14: {
+          const value = readByte(state);
+          // Управляющие команды не теряем молча: сохраняем сырые события для SoundBank.
+          state.effects.push({ tick: state.time, command: 0x60 + command, args: [value] });
           state.time += state.delay;
           return;
+        }
         case 3:
           state.time += state.delay;
           return;
         case 4: {
           const count = readByte(state);
-          state.loops.push({ count, pos: state.pos });
+          state.loops.push({ count, pos: state.pos, startTick: state.time });
           return;
         }
         case 5: {
@@ -928,6 +959,14 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
             return;
           }
           if (entry.count === 0x7f) {
+            if (entry.loopStartTick === undefined) {
+              entry.loopStartTick = entry.startTick;
+              entry.loopEndTick = state.time;
+              if (state.loopStartTick === undefined) {
+                state.loopStartTick = entry.loopStartTick;
+                state.loopEndTick = entry.loopEndTick;
+              }
+            }
             state.pos = entry.pos;
             return;
           }
@@ -945,11 +984,13 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
           state.time += state.delay;
           return;
         }
-        case 12:
-          readByte(state);
-          readByte(state);
+        case 12: {
+          const first = readByte(state);
+          const second = readByte(state);
+          state.effects.push({ tick: state.time, command: 0x6c, args: [first, second] });
           state.time += state.delay;
           return;
+        }
         case 13:
           state.usesFrameClock = true;
           state.time += state.delay;
@@ -1007,11 +1048,14 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
             state.globalVolumeEvents.push({ tick: state.time, value });
           } else if (selector === 5) {
             state.channelVolume = value;
+          } else {
+            state.effects.push({ tick: state.time, command: 0x72, args: [selector, value] });
           }
           state.time += state.delay;
           return;
         }
         default:
+          state.effects.push({ tick: state.time, command: token, args: [] });
           return;
       }
     }
@@ -1070,8 +1114,9 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     }
   }
   const globalVolumeTicks = [...globalVolumeByTick.keys()].sort((a, b) => a - b);
+  const defaultGlobalVolume = options.defaultGlobalVolume ?? GEMS_DEFAULT_GLOBAL_VOLUME;
   const globalVolumeAt = (tick: number): number => {
-    let value = GEMS_DEFAULT_GLOBAL_VOLUME;
+    let value = defaultGlobalVolume;
     for (const eventTick of globalVolumeTicks) {
       if (eventTick > tick) break;
       value = globalVolumeByTick.get(eventTick)!;
@@ -1083,16 +1128,36 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     index: state.index,
     startAddress: state.startAddress,
     startAddressHex: hexAddress(state.startAddress),
-    notes: state.rawNotes.map((note) => ({
+    notes: state.rawNotes.map(({ channelVolume, ...note }) => ({
       ...note,
-      velocity: clamp(state.channelVolume + globalVolumeAt(note.startTick), 1, 127),
+      // Громкость канала на момент ноты, а не финальная после разбора всего трека.
+      velocity: clamp(channelVolume + globalVolumeAt(note.startTick), 1, 127),
       frameClock: state.usesFrameClock,
     })),
     programChanges: state.programChanges,
     sfxTriggers: state.sfxTriggers,
+    effects: state.effects,
+    loopStartTick: state.loopStartTick,
+    loopEndTick: state.loopEndTick,
     stoppedAtTick: state.stoppedAtTick,
     usesFrameClock: state.usesFrameClock,
   }));
+  const loopingTracks = tracks.filter(
+    (track) =>
+      track.loopStartTick !== undefined &&
+      track.loopEndTick !== undefined &&
+      track.loopEndTick > track.loopStartTick,
+  );
+  let loopStartTick: number | undefined;
+  let loopEndTick: number | undefined;
+  if (loopingTracks.length > 0) {
+    const start = Math.max(...loopingTracks.map((track) => track.loopStartTick!));
+    const end = Math.min(...loopingTracks.map((track) => track.loopEndTick!));
+    if (end > start) {
+      loopStartTick = start;
+      loopEndTick = end;
+    }
+  }
   const noteCount = tracks.reduce((sum, track) => sum + track.notes.length, 0);
   return {
     bankAddress,
@@ -1105,6 +1170,7 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     frameClock: tracks.some((track) => track.usesFrameClock),
     tracks,
     tempoEvents,
+    ...(loopStartTick !== undefined && loopEndTick !== undefined ? { loopStartTick, loopEndTick } : {}),
     noteCount,
   };
 }

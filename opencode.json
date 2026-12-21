@@ -1,20 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "polza": {
-      "name": "Polza",
-      "env": ["POLZA_API_KEY"],
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": { "baseURL": "https://polza.ai/api/v1" },
-      "models": {
-        "deepseek-v4.1-flash-1214": {
-          "modelID": "deepseek/deepseek-v4.1-flash-1214",
-          "name": "DeepSeek V4.1 Flash 1214",
-          "capabilities": { "tools": true },
-          "limit": { "context": 1000000 }
-        }
-      }
-    },
     "opencode-go": {
       "name": "OpenCode Go",
       "env": ["OPENCODE_API_KEY"],

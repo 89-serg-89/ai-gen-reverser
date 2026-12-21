@@ -1,12 +1,11 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { execFileSync, spawnSync } from "child_process";
+import { spawnSync } from "child_process";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
-const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
 
 let ws: ReturnType<typeof makeTmpWorkspace>;
 let prev: string | undefined;
@@ -38,9 +37,6 @@ function buildSongBank(rom: Buffer, base: number, tracks: Buffer[]): void {
   }
 }
 
-beforeAll(() => {
-  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
-});
 
 beforeEach(() => {
   ws = makeTmpWorkspace();
@@ -129,7 +125,7 @@ describe("CLI smoke: extract-midi / extract-sounds", () => {
     const psgBase = 0x5200;
     rom.writeUInt16LE(2, psgBase);
     rom.writeUInt16LE(2, psgBase + 2);
-    Buffer.from([0, 0, 5, 0x0c, 0xfe, 5]).copy(rom, psgBase + 2);
+    Buffer.from([0, 0, 5, 0x0c, 0xfe, 0]).copy(rom, psgBase + 2);
     const dacBase = 0x5300;
     rom[dacBase] = 0x45;
     rom.writeUInt32LE(12, dacBase + 1);

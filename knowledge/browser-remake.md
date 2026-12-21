@@ -131,11 +131,18 @@ node scripts/build-web.mjs sonic
 - Экспорт `remake <game>` копирует `sound_bank.json` в `assets/sounds/`, заполняет
   `audio.soundBank`, `audio.sfx[]` и `audio.patches[]`; сцена выбирает музыку через `scene.music`
   (id песни SoundBank). MIDI-треки остаются в `audio.tracks[]`.
-- Рантайм (`src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл/смена/пауза),
-  SFX по событиям и громкостью; `attachBrowserAudioOutput` подключает его к WebAudio
-  (`ScriptProcessorNode`, `resume()` по первому жесту). `src/core/audio-synth.ts` — общий
-  детерминированный синтезатор для Node-WAV и браузера: FM-алгоритмы 0..7, feedback, DT/MUL,
-  TL и огибающие операторов, PSG tone/noise, DAC-сэмплы. В `main.ts` музыка сцены запускается
-  автоматически, SFX — клавишами `1..N`, пауза — `P`.
+- Рантайм (`src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл с возвратом в
+  `loopStartSeconds`/`resetToLoop()`, смена/пауза), SFX по событиям и громкостью, применяет один
+  мягкий лимитер на общем выходе; `attachBrowserAudioOutput` подключает его к WebAudio
+  (`AudioWorkletNode` с fallback на AudioBuffer, `resume()` по первому жесту).
+  `src/core/audio-synth.ts` — общий детерминированный синтезатор для Node-WAV (44100 Гц) и
+  браузера: FM-алгоритмы 0..7 (alg 6 исправлен), feedback, DT/MUL, TL 0.75 дБ/ед., огибающие в
+  дБ-домене (D1R=0/D2R=0 удерживают, D1L до −93 дБ, release не обрезается через 0.35 с), KS,
+  LFO enable/rate, AMS/FMS, стерео-биты `panFms`, PSG tone/noise с 4-битным аттенюатором
+  (2 дБ/шаг), 15-битным LFSR и pitch-последовательностями `psgInstruments`, DAC-сэмплы с
+  `rate`/`loop`. В `main.ts` музыка сцены запускается автоматически, SFX — клавишами `1..N`,
+  пауза — `P`.
 - Ограничения: синтезатор — компактная детерминированная модель, а не побитовая эмуляция
-  YM2612/Z80 (LFO/SSG-EG/точные частотные таблицы и PSG-огибающие Dune аппроксимированы).
+  YM2612/Z80: таблица EG-скоростей/LFO/PSG-огибающие аппроксимированы, special mode канала 3/6
+  и SSG-EG не моделируются (патчи помечаются warning в SoundBank), точная калибровка против
+  эталонного рендера не гарантируется.

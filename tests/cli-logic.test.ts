@@ -1,19 +1,15 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { execFileSync, spawnSync } from "child_process";
+import { spawnSync } from "child_process";
 import { makeTmpWorkspace, hasRadare2, ENTRY_POINT } from "./helpers/fixture-rom.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
-const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
 
 let ws: ReturnType<typeof makeTmpWorkspace>;
 let prev: string | undefined;
 
-beforeAll(() => {
-  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
-});
 
 beforeEach(() => {
   ws = makeTmpWorkspace();

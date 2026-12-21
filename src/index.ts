@@ -24,6 +24,7 @@ import { getWorkspaceRoot, resolveExistingInsideWorkspace, resolveExtractedOutpu
 import { toSnakeCase } from "./core/text.js";
 import { parseAddress } from "./core/gfx.js";
 import { buildSoundBankFromConfig, renderSoundBankSongToWav } from "./core/audio-extract.js";
+import { DEFAULT_SYNTH_SAMPLE_RATE } from "./core/audio-synth.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
@@ -690,6 +691,7 @@ async function main(): Promise<void> {
         fs.mkdirSync(path.dirname(bankAbs), { recursive: true });
         fs.writeFileSync(bankAbs, `${JSON.stringify(bank, null, 2)}\n`, "utf-8");
         console.log(`SoundBank saved: workspace/${formatWorkspacePath(bankAbs)}`);
+        for (const warning of built.warnings) console.log(`Warning: ${warning}`);
         for (const patchSet of bank.patchSets) {
           const fm = patchSet.patches.filter((patch) => patch.kind === "fm").length;
           const psg = patchSet.patches.filter((patch) => patch.kind === "psg").length;
@@ -702,7 +704,7 @@ async function main(): Promise<void> {
           const wavRel = `extracted/${game}/sounds/rendered/${toSnakeCase(song.id) || "song"}.wav`;
           const wavAbs = await resolveExtractedOutputPath(wavRel);
           fs.mkdirSync(path.dirname(wavAbs), { recursive: true });
-          const rendered = renderSoundBankSongToWav(bank, song.id, { sampleRate: 22050 });
+          const rendered = renderSoundBankSongToWav(bank, song.id, { sampleRate: DEFAULT_SYNTH_SAMPLE_RATE });
           fs.writeFileSync(wavAbs, rendered.wav);
           sharedContext.addExtractedAsset({
             type: "sound",
