@@ -167,6 +167,18 @@ export interface GameLogicConfig {
   functions?: Record<string, LogicFunctionConfig>;
 }
 
+export interface GameRemakeConfig {
+  /** Название ремейка (по умолчанию name из конфига игры). */
+  title?: string;
+  /** Ключ трека из sounds.music для заглавного экрана (по умолчанию первый извлечённый трек). */
+  titleMusic?: string;
+  /** Виртуальный экран ремейка в пикселях (по умолчанию 320x224). */
+  viewport?: {
+    width?: number;
+    height?: number;
+  };
+}
+
 export interface GameConfig {
   id: string;
   name: string;
@@ -177,5 +189,7 @@ export interface GameConfig {
   graphics?: GameGraphicsConfig;
   sounds?: GameSoundConfig;
   logic?: GameLogicConfig;
+  /** Этап 7.1: параметры экспорта Remake Pack и браузерного ремейка. */
+  remake?: GameRemakeConfig;
   notes?: string;
 }

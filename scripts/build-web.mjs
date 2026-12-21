@@ -1,0 +1,82 @@
+// Этап 7.1: статическая сборка браузерного рантайма ремейка (npm run build:web).
+// Требует предварительный `npm run build`: импортирует dist/core/remake-export.js,
+// экспортирует Remake Pack из workspace/extracted/<game>/remake/pack.json и
+// встраивает пак + ассеты (data URL) в один IIFE-бандл dist/web/runtime.js.
+// dist/web/index.html открывается без сервера, Node.js и ROM.
+
+import * as fs from "fs";
+import * as path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { build } from "vite";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const outDir = path.resolve(repoRoot, "dist", "web");
+const game = process.argv[2] ?? process.env.REMAKE_GAME ?? "dune";
+
+const exportModulePath = path.resolve(repoRoot, "dist", "core", "remake-export.js");
+if (!fs.existsSync(exportModulePath)) {
+  console.error("dist/core/remake-export.js not found. Run 'npm run build' first.");
+  process.exit(1);
+}
+const { exportRemakePack } = await import(pathToFileURL(exportModulePath).href);
+
+let embeddedBundle = { pack: null, assets: {} };
+try {
+  const result = await exportRemakePack({ game });
+  const assets = {};
+  for (const asset of result.pack.assets) {
+    const abs = path.join(result.absoluteRemakeDir, ...asset.path.split("/"));
+    const data = fs.readFileSync(abs);
+    assets[asset.path] = `data:${asset.mediaType};base64,${data.toString("base64")}`;
+  }
+  embeddedBundle = { pack: result.pack, assets };
+  console.log(
+    `Remake pack embedded: ${result.packPath} (${result.pack.assets.length} asset(s), ${result.pack.scenes.length} scene(s))`,
+  );
+} catch (error) {
+  console.warn(
+    `Remake pack export failed for '${game}': ${error instanceof Error ? error.message : String(error)}`,
+  );
+  console.warn("Building runtime shell without an embedded pack. Run 'node dist/index.js remake <game>' first.");
+}
+
+const virtualBundleId = "virtual:remake-bundle";
+const virtualBundlePlugin = {
+  name: "remake-virtual-bundle",
+  resolveId(id) {
+    if (id === virtualBundleId) return `\0${virtualBundleId}`;
+    return null;
+  },
+  load(id) {
+    if (id === `\0${virtualBundleId}`) {
+      return `export const bundle = ${JSON.stringify(embeddedBundle)};`;
+    }
+    return null;
+  },
+};
+
+await build({
+  configFile: false,
+  root: repoRoot,
+  logLevel: "warn",
+  plugins: [virtualBundlePlugin],
+  build: {
+    outDir,
+    emptyOutDir: true,
+    target: "es2022",
+    sourcemap: false,
+    lib: {
+      entry: path.resolve(repoRoot, "src/remake/main.ts"),
+      name: "RemakeRuntime",
+      formats: ["iife"],
+      fileName: () => "runtime.js",
+    },
+  },
+});
+
+const templatePath = path.resolve(repoRoot, "src", "remake", "index.html");
+const template = fs.readFileSync(templatePath, "utf-8");
+const html = template.replace("<!-- RUNTIME_SCRIPT -->", '<script src="./runtime.js"></script>');
+fs.writeFileSync(path.join(outDir, "index.html"), html, "utf-8");
+
+console.log(`Static remake runtime: ${path.relative(repoRoot, outDir).split(path.sep).join("/")}/index.html`);

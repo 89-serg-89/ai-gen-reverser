@@ -27,6 +27,7 @@ RUN npm ci --production=false
 
 # Исходный код
 COPY src/ ./src/
+COPY scripts/ ./scripts/
 COPY tests/ ./tests/
 COPY tsconfig.json ./
 

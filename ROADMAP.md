@@ -155,7 +155,7 @@
 
 ### Поэтапный маршрут
 
-#### Этап 7.1: Контракт данных ремейка и каркас браузерного рантайма (2–3 дня)
+#### ~~Этап 7.1: Контракт данных ремейка и каркас браузерного рантайма~~ (реализовано)
 
 **Что делаем:**
 
@@ -164,6 +164,14 @@
 - Команда `remake [game]`/экспорт пака из уже извлечённых `graphics`/`sounds`/`logic` (пока без новых экстракторов) и тесты схемы/загрузчика.
 
 **Результат:** статическая страница открывается в браузере и показывает заглавный экран Dune из пака ремейка; `npm test` + `typecheck` + `build` зелёные.
+
+**Реализовано (7.1):**
+
+- `src/core/remake-pack.ts`: zod-схема `RemakePack` (`schemaVersion: 1`, `game`, `title?`, `viewport`, `palettes`, `tilesets`, `sprites`, `scenes`, `levels`, `audio`, `logic`, `assets`, `warnings`) с проверкой перекрёстных ссылок (asset/palette/track/scene), безопасных относительных путей и уникальности id; типы выводятся из схемы, `GameConfig` получил обратно совместимый блок `remake` (`title`, `titleMusic`, `viewport`)
+- `src/core/remake-export.ts` + CLI `remake [game]`: экспорт `workspace/extracted/<game>/remake/pack.json` и копий ассетов (`assets/graphics`, `assets/sounds`, `assets/logic`) из уже извлечённых `manifest.json`/PNG/палитры/MIDI/TS-логики без ROM, r2 и LLM; пути из манифеста проверяются на выход за `extracted/<game>` и symlink-escape, отсутствующие/небезопасные ассеты дают `warnings` и деградацию; `romPath`/ROM-байты в пак не попадают
+- `src/remake/`: браузерный рантайм без Node-зависимостей — загрузчик/валидация пака и хранилище ассетов (`pack-loader.ts`), фиксированный шаг 1/60 с ограничением кадра (`game-loop.ts`), ввод клавиатуры/геймпада (`input.ts`), Canvas 2D-рендер статической сцены с целочисленным масштабированием (`renderer.ts`), точка входа `main.ts` + `index.html`
+- `scripts/build-web.mjs` + `npm run build:web`: Vite-сборка IIFE-бандла `dist/web/runtime.js` и `dist/web/index.html` со встроенными паком и ассетами (data URL), пригодная для открытия без сервера/Node/ROM
+- Тесты: `tests/remake-pack.test.ts` (схема, перекрёстные ссылки, загрузчик, фиксированный шаг, ввод, рендер, экспортёр) и CLI smoke `remake` в `tests/cli-inspect.test.ts`; документация — `AGENTS.md`, `README.md`, `knowledge/browser-remake.md`
 
 #### Этап 7.2: Спрайты, анимации и атласы (3–5 дней)
 

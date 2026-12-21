@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Этап 6.5: декодеры Kosinski, Nemesis и Enigma (`decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool` и `TitleScreenConfig`). Этап 6.6: межфункциональный граф прямых вызовов `JSR`/`BSR`/`JMP` и именованные цели вызовов (`src/core/call-graph.ts`, `callTargets` в `LogicConverterTool`, секция `### Call graph` в `report.md` и `manifest.logic.callGraph`). Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Этап 6.5: декодеры Kosinski, Nemesis и Enigma (`decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool` и `TitleScreenConfig`). Этап 6.6: межфункциональный граф прямых вызовов `JSR`/`BSR`/`JMP` и именованные цели вызовов (`src/core/call-graph.ts`, `callTargets` в `LogicConverterTool`, секция `### Call graph` в `report.md` и `manifest.logic.callGraph`). Этап 7.1: контракт Remake Pack (`src/core/remake-pack.ts`), экспорт пака из уже извлечённых ассетов (`remake [game]` → `extracted/<game>/remake/pack.json`) и каркас браузерного рантайма (`src/remake/`, статическая сборка `npm run build:web` → `dist/web/index.html` с заглавным экраном Dune). Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -231,6 +231,12 @@ docker-compose run --rm ai-reverser emulate "./workspace/roms/dune/Dune - The Ba
 
 # Веб-интерфейс просмотра извлечённых ассетов (без ROM и LLM; локально http://127.0.0.1:3000)
 docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0
+
+# Remake Pack из уже извлечённых ассетов (Этап 7.1; после full-reverse; ROM/LLM не нужны)
+docker-compose run --rm ai-reverser remake dune
+
+# Статическая сборка браузерного рантайма на хосте (dist/web/index.html с заглавным экраном Dune)
+npm run build:web
 ```
 
 ### 4. Результаты
@@ -248,9 +254,12 @@ workspace/extracted/dune/
 ├── sounds/
 │   ├── driver.json # Отчёт детекции звукового драйвера (Этап 4.1)
 │   └── main_theme.mid # MIDI главной темы (Этап 4.2)
-└── logic/
-    ├── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
-    └── main_entry.ts # Ключевые функции из analyze-logic / full-reverse (Этап 5.2–5.3)
+├── logic/
+│   ├── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
+│   └── main_entry.ts # Ключевые функции из analyze-logic / full-reverse (Этап 5.2–5.3)
+└── remake/ # Этап 7.1: Remake Pack
+    ├── pack.json # Версионируемый контракт данных ремейка (zod-схема)
+    └── assets/ # Копии ассетов для рантайма (graphics/sounds/logic)
 ```
 
 ### 📚 База знаний
@@ -358,6 +367,26 @@ node dist/index.js web 8080 0.0.0.0
 ```
 
 Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста и бинарных файлов, а для MIDI — страницу со скачиванием и ссылкой raw; `/raw/<game>/<path>` — сырой файл потоком. Клиентского JS нет, весь пользовательский текст экранируется; `manifest.json` валидируется по структуре (битый/частичный не роняет страницу), path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+
+#### Реализовано (Этап 7.1): `remake` и браузерный рантайм
+
+```bash
+# 1. Экспорт Remake Pack из уже извлечённых ассетов (без ROM, r2, LLM)
+node dist/index.js remake dune
+# → workspace/extracted/dune/remake/pack.json + remake/assets/...
+
+# 2. Статическая сборка браузерного рантайма (по умолчанию dune)
+npm run build:web
+# → dist/web/index.html + dist/web/runtime.js (пак и ассеты встроены)
+
+# Другая игра
+node dist/index.js remake sonic
+node scripts/build-web.mjs sonic
+```
+
+`remake [game]` читает `workspace/extracted/<game>/manifest.json` и уже извлечённые PNG/палитру/MIDI/TS-логику, копирует их в `remake/assets/{graphics,sounds,logic}/` и пишет `remake/pack.json` по zod-схеме `RemakePack` (`schemaVersion: 1`, `game`, `viewport`, `palettes`, `tilesets`, `sprites`, `scenes`, `levels`, `audio`, `logic`, `assets`, `warnings`). ROM и `romPath` в пак не попадают, пути из манифеста защищены от выхода за `extracted/<game>`/symlink, отсутствующие ассеты дают `warnings` и частичный пак. Необязательный блок конфига игры `remake: { title?, titleMusic?, viewport? }` задаёт название, трек заглавного экрана и виртуальный экран.
+
+Каркас рантайма `src/remake/` (Canvas 2D, без Node-зависимостей): загрузчик/валидация пака, фиксированный шаг 1/60 с, ввод клавиатуры (стрелки/WASD, Z/X/C, Enter/Space) и геймпада, целочисленное масштабирование 320×224, рендер статического заглавного экрана из пака. `npm run build:web` собирает IIFE-бандл `dist/web/runtime.js` и `dist/web/index.html` со встроенным паком и ассетами (data URL) — страница открывается без сервера, Node.js и ROM. Ограничения 7.1: спрайты/уровни/звук/исполнение логики — следующие подэтапы; подробности — `knowledge/browser-remake.md`.
 
 #### Работа с другой игрой
 

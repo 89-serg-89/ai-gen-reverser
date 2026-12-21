@@ -21,6 +21,7 @@ import { parseAddress } from "./core/gfx.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "./core/m68k.js";
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
+import { exportRemakePack } from "./core/remake-export.js";
 
 config();
 
@@ -40,6 +41,7 @@ const KNOWN_COMMANDS = new Set([
   "search-knowledge",
   "emulate",
   "web",
+  "remake",
 ]);
 
 function printUsage(): void {
@@ -69,6 +71,8 @@ Usage:
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
   node dist/index.js web [port] [host]
     (веб-интерфейс просмотра workspace/extracted: игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
+  node dist/index.js remake [game]
+    (Этап 7.1: экспорт Remake Pack из уже извлечённых ассетов → extracted/<game>/remake/pack.json; ROM и LLM не требуются)
 
 Examples:
   node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
@@ -149,6 +153,29 @@ async function main(): Promise<void> {
       console.log("Press Ctrl+C to stop.");
     } catch (error) {
       console.error(`Web viewer failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "remake") {
+    const gameArg = process.argv[3]?.trim();
+    try {
+      const result = await exportRemakePack(gameArg ? { game: gameArg } : {});
+      const pack = result.pack;
+      console.log(`Remake pack: workspace/${formatWorkspacePath(result.absolutePackPath)}`);
+      console.log(`Game: ${result.game}`);
+      console.log(
+        `Scenes: ${pack.scenes.length}${
+          pack.scenes.length > 0 ? ` (${pack.scenes.map((scene) => `${scene.id}:${scene.kind}`).join(", ")})` : ""
+        }`,
+      );
+      console.log(`Palettes: ${pack.palettes.length}, audio tracks: ${pack.audio.tracks.length}, logic functions: ${pack.logic.functions.length}`);
+      console.log(`Assets: ${pack.assets.length}`);
+      for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      console.log("Remake export completed");
+    } catch (error) {
+      console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

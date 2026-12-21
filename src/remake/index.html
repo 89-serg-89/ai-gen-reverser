@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Genesis Reverser — Remake Runtime</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #101218;
+        color: #e6e8ef;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #9aa3b2;
+      }
+      #stage {
+        line-height: 0;
+        background: #000;
+        border: 1px solid #2a2f3a;
+        box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
+      }
+      #screen {
+        display: block;
+        width: 320px;
+        height: 224px;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        background: #000;
+      }
+      #status {
+        min-height: 18px;
+        font-size: 12px;
+        color: #9aa3b2;
+        text-align: center;
+      }
+      #error {
+        display: none;
+        max-width: 640px;
+        padding: 12px 16px;
+        border: 1px solid #7a2c2c;
+        border-radius: 6px;
+        background: #2a1515;
+        color: #ffb4b4;
+        font-size: 13px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="heading">Remake Runtime</h1>
+    <div id="stage"><canvas id="screen" width="320" height="224"></canvas></div>
+    <div id="status">Загрузка пака...</div>
+    <div id="error" role="alert"></div>
+    <!-- RUNTIME_SCRIPT -->
+  </body>
+</html>
