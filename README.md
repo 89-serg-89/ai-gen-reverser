@@ -175,6 +175,36 @@
 
 ## 🚀 Быстрый старт
 
+### Коротко: запустить игру в браузере через менеджер
+
+Нужны всего три шага (Node.js 22+ или Docker):
+
+```bash
+# 1. Распаковать игру одной командой (ROM лежит в workspace/roms/<game>/)
+node dist/index.js extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# 2. Собрать браузерный ремейк игры
+node dist/index.js build-remake dune
+
+# 3. Запустить менеджер распакованных игр
+node dist/index.js web
+```
+
+Открыть `http://127.0.0.1:3000` → карточка игры → **«Ремейк»**. Ремейк откроется по адресу `/remake/<game>/`.
+
+Можно объединить шаги 2–3: `node dist/index.js build-remake dune --serve` — команда соберёт ремейк и сразу напечатает ссылку на предпросмотр через менеджер.
+
+В Docker:
+
+```bash
+docker-compose build
+docker-compose run --rm ai-reverser extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+docker-compose run --rm ai-reverser build-remake dune
+docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0
+```
+
+Подробный список команд: `node dist/index.js help` (основные) и `node dist/index.js help --advanced` (все).
+
 ### 1. Клонирование и настройка
 
 ```bash

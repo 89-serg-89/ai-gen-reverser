@@ -64,9 +64,10 @@ const KNOWN_COMMANDS = new Set([
   "play",
 ]);
 
-function printUsage(): void {
-  console.log(`
-AI Genesis Reverser - Sega Genesis ROM Reverse Engineering System
+function printUsage(advanced = false): void {
+  if (advanced) {
+    console.log(`
+AI Genesis Reverser - Advanced commands
 
 Usage:
   node dist/index.js inspect <rom-path>
@@ -96,13 +97,13 @@ Usage:
   node dist/index.js full-reverse <rom-path>
     (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
   node dist/index.js extract-all <rom-path>
-    (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + экспорт Remake Pack)
+    (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + уровни levels + gameplay + экспорт Remake Pack)
   node dist/index.js search-knowledge <query...>
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
   node dist/index.js web [port] [host]
-    (веб-интерфейс просмотра workspace/extracted: игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
+    (менеджер распакованных игр: workspace/extracted — игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
   node dist/index.js remake [game]
     (Этап 7.1: экспорт Remake Pack из уже извлечённых ассетов → extracted/<game>/remake/pack.json; ROM и LLM не требуются)
   node dist/index.js export-remake-pack [game]
@@ -122,6 +123,31 @@ Examples:
   node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
   node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
   node dist/index.js analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+`);
+    return;
+  }
+
+  console.log(`
+AI Genesis Reverser - Sega Genesis ROM → браузерный ремейк
+
+Основные команды:
+  node dist/index.js extract-all <rom-path>
+    Распаковать игру: графика, звук, логика, спрайты, уровни, gameplay → Remake Pack
+  node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]
+    Собрать браузерный ремейк в extracted/<game>/remake/web/; --serve — собрать и открыть предпросмотр через менеджер
+  node dist/index.js web [port] [host]
+    Менеджер распакованных игр (по умолчанию http://127.0.0.1:3000)
+  node dist/index.js play [game] [--no-open]
+    Собрать и открыть ремейк напрямую в браузере (без менеджера)
+
+Как запустить игру через менеджер:
+  1. extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+  2. build-remake dune
+  3. web
+  4. Открыть http://127.0.0.1:3000 → карточка игры → «Ремейк»
+
+Все остальные команды (inspect, extract-*, analyze-*, full-reverse, remake, emulate, search-knowledge):
+  node dist/index.js help --advanced
 `);
 }
 
@@ -299,7 +325,7 @@ async function main(): Promise<void> {
   messageBus.log("Main", "info", `AI Genesis Reverser started. Command: ${command}`);
 
   if (!command || command === "help" || command === "--help") {
-    printUsage();
+    printUsage(process.argv.slice(3).includes("--advanced"));
     process.exit(0);
   }
 
