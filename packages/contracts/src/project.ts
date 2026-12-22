@@ -31,13 +31,45 @@ const assetPathSchema = z
   .max(512)
   .refine((value) => isSafeAssetPath(value), "must be a safe relative POSIX asset path");
 
+const RESERVED_DATA_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Зарезервированные ключи, которые нельзя использовать в data-путях и JSON-значениях проекта. */
+export function isReservedProjectDataKey(key: string): boolean {
+  return RESERVED_DATA_KEYS.has(key);
+}
+
+/** Проверяет data-путь: без обратных слэшей/NUL и без зарезервированных сегментов. */
+export function isSafeProjectDataPath(value: string): boolean {
+  if (value.length === 0 || value.includes("\\") || value.includes("\0")) return false;
+  const normalized = value.replace(/\[(\d+)\]/g, ".$1");
+  const segments = normalized.split(".").filter((segment) => segment.length > 0);
+  return segments.every((segment) => !isReservedProjectDataKey(segment));
+}
+
+function isSafeProjectJsonValue(value: unknown, depth = 0): value is ProjectJsonValue {
+  if (depth > 64) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every((entry) => isSafeProjectJsonValue(entry, depth + 1));
+  if (typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return false;
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (isReservedProjectDataKey(key)) return false;
+      if (!isSafeProjectJsonValue((value as Record<string, unknown>)[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 const dataPathSchema = z
   .string()
   .min(1)
   .max(256)
   .refine(
-    (value) => !value.includes("\\") && !value.includes("\0"),
-    "data path must not contain backslashes or NUL",
+    (value) => isSafeProjectDataPath(value),
+    "data path must not contain backslashes, NUL or reserved keys (__proto__, constructor, prototype)",
   );
 
 /** Слой, какие данные он меняет. Порядок объявления совпадает с порядком применения. */
@@ -87,15 +119,21 @@ export type ProjectJsonValue =
   | ProjectJsonValue[]
   | { [key: string]: ProjectJsonValue };
 
-const jsonValueSchema: z.ZodType<ProjectJsonValue> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number().refine((value) => Number.isFinite(value), "expected a finite number"),
-    z.boolean(),
-    z.null(),
-    z.array(jsonValueSchema),
-    z.record(z.string(), jsonValueSchema),
-  ]),
+const jsonValueSchema: z.ZodType<ProjectJsonValue> = z.custom<ProjectJsonValue>(
+  (value) => isSafeProjectJsonValue(value),
+  { message: "expected a JSON value with finite numbers and without reserved keys (__proto__, constructor, prototype)" },
+);
+
+const projectJsonObjectSchema: z.ZodType<Record<string, ProjectJsonValue>> = z.custom<
+  Record<string, ProjectJsonValue>
+>(
+  (value) =>
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) !== null &&
+    isSafeProjectJsonValue(value),
+  { message: "expected a JSON object without reserved keys (__proto__, constructor, prototype)" },
 );
 
 const changeBaseShape = {
@@ -315,7 +353,7 @@ export const projectNewChangeSchema = z.object({
   ...changeBaseShape,
   item: z.object({
     type: z.enum(NEW_PROJECT_ITEM_TYPES),
-    definition: z.record(z.string(), jsonValueSchema).default({}),
+    definition: projectJsonObjectSchema.default({}),
   }),
 });
 

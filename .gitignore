@@ -35,5 +35,11 @@ workspace/roms/
 
 # Извлечённые данные — производные от ROM (лицензированные ассеты), только локально
 workspace/extracted/
+
+# Dev-only эталон (headless-оракул) и кэш эталонных трасс — не в git и не в продукт
+workspace/oracle/
+workspace/reference/
+workspace/traces/
+
 # TypeScript incremental build info
 *.tsbuildinfo

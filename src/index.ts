@@ -33,6 +33,11 @@ import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
 import { GameplayAnalyzerAgent } from "@ai-gen-reverser/extractor/agents/gameplay-analyzer-agent.js";
 import { DataTableTool } from "@ai-gen-reverser/extractor/tools/data-table-tool.js";
 import { validateLogicDataConfig } from "@ai-gen-reverser/contracts/gameplay.js";
+import {
+  ORACLE_DEFAULT_FRAMES,
+  getOracleInstallationStatus,
+  runOracle,
+} from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
 
 config();
 
@@ -56,6 +61,7 @@ const KNOWN_COMMANDS = new Set([
   "extract-palette",
   "analyze-function",
   "search-knowledge",
+  "oracle",
   "emulate",
   "web",
   "remake",
@@ -100,6 +106,8 @@ Usage:
     (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + уровни levels + gameplay + экспорт Remake Pack)
   node dist/index.js search-knowledge <query...>
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
+  node dist/index.js oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--output path] [--input file]
+    (Этап 9.1: dev-only headless-эталон Genesis Plus GX (WASM, не входит в продукт): кадры/звук/RAM/VRAM для сверки)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
   node dist/index.js web [port] [host]
@@ -359,6 +367,162 @@ async function main(): Promise<void> {
     console.log("");
     console.log(formatKnowledgeMatches(result.matches, 6000).text);
     process.exit(0);
+  }
+
+  if (command === "oracle") {
+    const args = process.argv.slice(3);
+    let statusMode = false;
+    let romArg: string | undefined;
+    let framesArg: number | undefined;
+    let captureFrames: number[] | undefined;
+    let snapshotFrames: number[] | undefined;
+    let includeMemoryData = false;
+    let includeAudioWav = false;
+    let outputPath: string | undefined;
+    let inputPath: string | undefined;
+
+    const parseFrameList = (value: string, option: string): number[] => {
+      if (value.trim().length === 0) throw new Error(`${option} requires a comma-separated list of frames`);
+      return value.split(",").map((part) => {
+        const trimmed = part.trim();
+        if (!/^\d+$/.test(trimmed)) {
+          throw new Error(`${option} expects non-negative integer frames (got '${part}')`);
+        }
+        return Number(trimmed);
+      });
+    };
+
+    try {
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--status") {
+          statusMode = true;
+        } else if (arg === "--memory") {
+          includeMemoryData = true;
+        } else if (arg === "--wav") {
+          includeAudioWav = true;
+        } else if (arg === "--capture" || arg === "--snapshot" || arg === "--output" || arg === "--input") {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          if (arg === "--capture") captureFrames = parseFrameList(value, arg);
+          else if (arg === "--snapshot") snapshotFrames = parseFrameList(value, arg);
+          else if (arg === "--output") outputPath = value.trim();
+          else inputPath = value.trim();
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (framesArg === undefined) {
+          if (!/^\d+$/.test(arg)) throw new Error(`frames must be a positive integer (got '${arg}')`);
+          framesArg = Number(arg);
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+
+      if (statusMode) {
+        if (romArg !== undefined || framesArg !== undefined || outputPath !== undefined || inputPath !== undefined) {
+          throw new Error("--status cannot be combined with ROM/frames/options");
+        }
+        const status = await getOracleInstallationStatus();
+        console.log(`Oracle: ${status.pinned.engine} (${status.pinned.id})`);
+        console.log(
+          `Role: ${status.pinned.role}; included in product: ${status.pinned.includedInProduct ? "yes" : "no"}; dev-only: ${status.pinned.license.devOnly ? "yes" : "no"}`,
+        );
+        console.log(
+          `License: ${status.pinned.license.name} [${status.pinned.license.id}] — non-commercial: ${status.pinned.license.nonCommercial ? "yes" : "no"}; bundled in product: ${status.pinned.license.bundledInProduct ? "yes" : "no"}`,
+        );
+        console.log(`Upstream: ${status.pinned.upstream.repository} @ ${status.pinned.upstream.commit}`);
+        console.log(
+          `Package pin: ${status.pinned.package.name}@${status.pinned.package.version} wasm sha256 ${status.pinned.package.wasmSha256} glue sha256 ${status.pinned.package.glueSha256}`,
+        );
+        console.log(
+          `Core pin: ${status.pinned.core.libraryName} ${status.pinned.core.libraryVersion} (libretro API ${status.pinned.core.apiVersion})`,
+        );
+        if (status.available) {
+          console.log(
+            `Installed: package ${status.packageVersion}, wasm sha256 ${status.wasmSha256}, glue sha256 ${status.glueSha256}`,
+          );
+          console.log(`Pin: ${status.pinValid ? "ok" : "MISMATCH"}`);
+          if (status.mismatches.length > 0) {
+            for (const mismatch of status.mismatches) console.error(`Pin mismatch: ${mismatch}`);
+            process.exit(1);
+          }
+        } else {
+          console.log("Installed: no");
+          console.error(status.error ?? "Oracle package is not installed");
+          process.exit(1);
+        }
+        return;
+      }
+
+      if (!romArg) throw new Error("ROM path or --status is required");
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      let input: unknown;
+      if (inputPath) {
+        const absInput = await resolveExistingInsideWorkspace(inputPath, "--input");
+        try {
+          input = JSON.parse(fs.readFileSync(absInput, "utf8"));
+        } catch (error) {
+          throw new Error(`failed to parse --input JSON: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      const result = await runOracle({
+        rom,
+        frames: framesArg ?? ORACLE_DEFAULT_FRAMES,
+        ...(input !== undefined ? { input } : {}),
+        ...(captureFrames !== undefined ? { capturePngFrames: captureFrames } : {}),
+        ...(snapshotFrames !== undefined ? { snapshotFrames } : {}),
+        includeMemoryData,
+        includeAudioWav,
+      });
+      console.log(
+        `Oracle run: ${result.oracle.engine} ${result.oracle.observed.libraryVersion} (libretro API ${result.oracle.observed.apiVersion}, package ${result.oracle.package.name}@${result.oracle.observed.packageVersion})`,
+      );
+      console.log(
+        `Oracle role: ${result.oracle.role}; license: ${result.oracle.license.name}; bundled in product: ${result.oracle.license.bundledInProduct ? "yes" : "no"}`,
+      );
+      console.log(`ROM: ${result.rom.size} bytes, sha256 ${result.rom.sha256}`);
+      console.log(
+        `Frames: ${result.frames.requested} @ ${result.av.timing.fps.toFixed(4)} fps (base ${result.av.geometry.baseWidth}x${result.av.geometry.baseHeight}, max ${result.av.geometry.maxWidth}x${result.av.geometry.maxHeight})`,
+      );
+      const preview = result.frames.digests.slice(-3);
+      for (const digest of preview) {
+        console.log(`Frame ${digest.frame}: ${digest.width}x${digest.height} sha256 ${digest.sha256}`);
+      }
+      if (result.frames.digests.length > preview.length && preview.length > 0) {
+        console.log(`... ${result.frames.digests.length - preview.length} earlier frame digest(s) in JSON output`);
+      }
+      for (const capture of result.captures) {
+        console.log(
+          `Capture frame ${capture.frame}: ${capture.width}x${capture.height} PNG (${capture.pngBase64.length} base64 chars)`,
+        );
+      }
+      for (const snapshot of result.snapshots) {
+        console.log(
+          `Snapshot frame ${snapshot.frame}: RAM ${snapshot.ram.size} bytes ${snapshot.ram.sha256 ?? "n/a"}, VRAM ${snapshot.vram.size} bytes ${snapshot.vram.sha256 ?? "n/a"}, state ${snapshot.state.size} bytes ${snapshot.state.sha256 ?? "n/a"}`,
+        );
+      }
+      console.log(
+        `Audio: ${result.audio.sampleRate} Hz, ${result.audio.frames} frame(s), ${result.audio.bytes} bytes, sha256 ${result.audio.sha256}${result.audio.wavBase64 ? `, WAV (${result.audio.wavBase64.length} base64 chars)` : ""}`,
+      );
+      if (result.input.events.length > 0) {
+        console.log(`Input events: ${result.input.events.length}`);
+      }
+      if (outputPath) {
+        const absOutput = await resolveExtractedOutputPath(outputPath);
+        fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+        fs.writeFileSync(absOutput, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+        console.log(`Oracle trace saved: workspace/${formatWorkspacePath(absOutput)}`);
+      }
+    } catch (error) {
+      console.error(`Oracle failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
   }
 
   if (command === "web") {

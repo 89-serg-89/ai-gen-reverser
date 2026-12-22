@@ -401,7 +401,7 @@ ROM ──► [A. Extractor] ──► Base Pack ──► [B. Studio/Modifier] 
 5. **Граница ROM:** в типах Studio нет ROM-полей; ROM-инструменты не импортируются.
 6. **Перебазирование:** новая версия Extractor → новый Base Pack → слои накатываются автоматически, конфликты — списком.
 
-### Этап 8: Границы сервисов и контракт модифицируемости (~2–3 недели)
+### ~~Этап 8: Границы сервисов и контракт модифицируемости (~2–3 недели)~~ (реализовано)
 
 **Что делаем:**
 
@@ -473,6 +473,13 @@ ROM ──► [A. Extractor] ──► Base Pack ──► [B. Studio/Modifier] 
 - **9.7.** Корпусный прогон ROM (синтетика, homebrew, локально доступные игры): сколько запускается, доходит до меню, до геймплея.
 
 **Результат:** любой ROM детерминированно запускается, есть эталон и трасса для сравнения.
+
+**Реализовано (9.1):**
+
+- **Зафиксированный dev-эталон.** `services/extractor/src/oracle/oracle-spec.ts` — `ORACLE_SPEC` (Genesis Plus GX v1.7.4 `162c343`, libretro API 1; пакет `romdev-core-gpgx@0.15.3` с integrity/shasum и SHA-256 wasm/glue; upstream commit; некоммерческая лицензия `LicenseRef-Genesis-Plus-GX-NonCommercial`, `devOnly: true`, `includedInProduct: false`), `OraclePinError`/`OracleError`/`OracleUnavailableError` и проверки пина. `oracle-input.ts` — zod-скрипт ввода RetroPad по кадрам (`parseOracleInputScript`, `buttonsToMask`, `buildOracleInputMaskTable`). `headless-oracle.ts` — `runOracle`/`isOracleAvailable`/`getOracleInstallationStatus`/`convertOracleFrameToRgba`: прямой вызов libretro API из Node через Emscripten WASM (ROM в MEMFS, environment-команды, RGB565/XRGB8888/0RGB1555 → RGBA8, SHA-256 кадров/аудио/памяти, PNG через `pngjs`, WAV через `encodeWavPcm16` runtime, снимки RAM/VRAM/`retro_serialize` state, инъекция ввода; без браузера/FFI/сети, каждый запуск изолирован и детерминирован).
+- **CLI `oracle`** (`oracle --status`; `oracle <rom> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--output path] [--input file]`): статус/пин/лицензия, сводка прогона, JSON-трасса только в `workspace/extracted/`, ROM/`--input` только из `workspace/`.
+- **Установка и границы.** `npm run oracle:install` (`scripts/fetch-oracle.mjs` = `npm run build` + загрузка зафиксированного tarball `romdev-core-gpgx@0.15.3`, проверка SHA-512 integrity/SHA-1 shasum, безопасная распаковка `package/...` без traversal/symlink, проверка версии/wasm/glue SHA-256) кладёт внешний dev-пакет в gitignored `workspace/oracle/romdev-core-gpgx` и пишет `workspace/oracle/ORACLE-NOTICE.txt`; альтернатива — `ORACLE_PACKAGE_PATH`. Пакет **не** входит в `package.json`/`package-lock.json`/`Dockerfile`/продукт; `.gitignore` игнорирует `workspace/oracle/`, `workspace/reference/`, `workspace/traces/`; `tests/boundaries.test.ts` проверяет отсутствие пакета в зависимостях/локе и отсутствие импортов оракула вне Extractor; оракул не входит в Remake Pack/Base Pack/браузерную сборку; ROM/кадры/трассы не коммитятся, реальный Dune-прогон только локально (`skipIf`), в CI — синтетические фикстуры (без установленного оракула интеграционные тесты скипаются).
+- **Тесты и документация.** `tests/oracle.test.ts` (спецификация/пин, ввод/маска, конвертация пикселей, установленный пакет, детерминизм, PNG/WAV, снимки RAM/VRAM/state с base64 и без, влияние ввода на RAM, валидация параметров, CLI `--status`/запуск/ошибки, локальный `skipIf`-прогон Dune на 64 кадра); `knowledge/oracle.md`, `AGENTS.md`, `README.md`.
 
 ### Этап 10: Авторазбор без конфига (Extractor) (~3–5 недель)
 
@@ -566,7 +573,7 @@ D — не тупик, а задача для инструмента: закры
 
 | Точка | Когда | Что доказано |
 |---|---|---|
-| T1 | 8.6 | Dune открывается как Base Pack + Project; слои меняют ассеты/данные/хук; неизменённое совпадает |
+| T1 | 8.6 | Dune открывается как Base Pack + Project; слои меняют ассеты/данные/хук; неизменённое совпадает (в CI — синтетическая фикстура, реальный Dune — локально по извлечённому паку) |
 | T2 | 9.7 | Dune идёт в оракуле/своём эмуляторе, есть трассы и эталонные кадры всех экранов |
 | T3 | 10.6 | Ассеты и уровни Dune извлекаются из трасс без адресов в конфиге |
 | T4 | 11.5 | Dune целиком играется под рекомпиляцией, совпадение с оракулом |

@@ -29,6 +29,8 @@
     "export-remake-pack": "node dist/index.js export-remake-pack",
     "build-remake": "node dist/index.js build-remake",
     "play": "npm run build && node dist/index.js play",
+    "oracle": "node dist/index.js oracle",
+    "oracle:install": "npm run build && node scripts/fetch-oracle.mjs",
     "build:web": "npm run build && node scripts/build-web.mjs",
     "test": "vitest run",
     "test:watch": "vitest",

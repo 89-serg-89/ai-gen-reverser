@@ -120,6 +120,49 @@ describe("Этап 8.5: сборка «Base + Project»", () => {
     expect(parseRemakePack(assembled.pack).game).toBe("dune");
   });
 
+  it("отклоняет data-слой с зарезервированными ключами и не загрязняет Object.prototype", () => {
+    const { base, baseDir } = writeBaseFixture();
+    delete (Object.prototype as Record<string, unknown>).polluted;
+    const baseRaw = JSON.parse(JSON.stringify(makeProject(base, []))) as Record<string, unknown>;
+    const pathProject = {
+      ...baseRaw,
+      layers: [
+        layer("layer:data", "data", [
+          {
+            id: "change:proto-path",
+            op: "set",
+            targetId: "scene:title",
+            path: "__proto__.polluted",
+            value: 777,
+          },
+        ]),
+      ],
+    };
+    expect(() =>
+      assembleRemakePack({ base, project: pathProject as unknown as Project, baseDirAbs: baseDir }),
+    ).toThrow();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    const valueProject = {
+      ...baseRaw,
+      layers: [
+        layer("layer:data", "data", [
+          {
+            id: "change:proto-value",
+            op: "patch",
+            targetId: "scene:title",
+            path: "meta",
+            value: JSON.parse('{"__proto__":{"polluted":true}}'),
+          },
+        ]),
+      ],
+    };
+    expect(() =>
+      assembleRemakePack({ base, project: valueProject as unknown as Project, baseDirAbs: baseDir }),
+    ).toThrow();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
   it("применяет data-слой к JSON-ассету (gameplay) и к элементу пака (scene)", () => {
     const { base, baseDir } = writeBaseFixture();
     const gameplayAsset = base.assets.find((asset) => asset.kind === "gameplay")!;

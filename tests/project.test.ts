@@ -390,6 +390,50 @@ describe("Этап 8.3: Project schema", () => {
     }
   });
 
+  it("отклоняет data-пути и JSON-значения с зарезервированными ключами (prototype pollution)", () => {
+    const pathCases = [
+      "__proto__.polluted",
+      "constructor.prototype.polluted",
+      "prototype.polluted",
+      "stats.__proto__.hp",
+      "stats[0].__proto__.hp",
+    ];
+    for (const badPath of pathCases) {
+      const raw = JSON.parse(JSON.stringify(buildFullProject()));
+      raw.layers[1].changes[0].path = badPath;
+      const result = validateProject(raw);
+      expect(result.success, `${badPath} должен быть отклонён`).toBe(false);
+      if (!result.success) expect(result.errors.join("\n")).toContain("reserved keys");
+    }
+
+    const badValue = JSON.parse(JSON.stringify(buildFullProject()));
+    badValue.layers[1].changes[0].value = JSON.parse('{"__proto__":{"polluted":true}}');
+    let result = validateProject(badValue);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.errors.join("\n")).toContain("reserved keys");
+
+    const nestedBadValue = JSON.parse(JSON.stringify(buildFullProject()));
+    nestedBadValue.layers[1].changes[0].value = {
+      nested: JSON.parse('{"constructor":{"prototype":{"polluted":true}}}'),
+    };
+    result = validateProject(nestedBadValue);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.errors.join("\n")).toContain("reserved keys");
+
+    const badNewDefinition = JSON.parse(JSON.stringify(buildFullProject()));
+    badNewDefinition.layers[6].changes[0].item.definition = JSON.parse('{"__proto__":{"polluted":true}}');
+    result = validateProject(badNewDefinition);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.errors.join("\n")).toContain("reserved keys");
+
+    // Валидные пути и значения с обычными ключами по-прежнему принимаются.
+    const valid = JSON.parse(JSON.stringify(buildFullProject()));
+    valid.layers[1].changes[0].path = "stats.hp";
+    valid.layers[1].changes[0].value = { hp: 12, tags: ["a", "b"], nested: { ok: true } };
+    expect(validateProject(sealProject(valid)).success).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
   it("валидирует явные разрешения конфликтов", () => {
     const unknownLayer = JSON.parse(JSON.stringify(buildFullProject()));
     unknownLayer.conflictPolicy.resolutions[0].layerId = "layer:missing";

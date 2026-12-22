@@ -139,6 +139,17 @@ function checkBoundaries(): { violations: BoundaryViolation[]; scannedFiles: num
               reason: `пакет ${pkg} не может импортировать ${targetPkg} (разрешено: ${ALLOWED_INTERNAL[pkg].join(", ") || "никого"})`,
             });
           }
+          if (
+            (pkg === "runtime" || pkg === "sdk") &&
+            spec.startsWith(`${PACKAGE_NAMES.contracts}/node/`)
+          ) {
+            violations.push({
+              package: pkg,
+              file: relFile,
+              specifier: spec,
+              reason: "браузерный пакет не может импортировать contracts/node/* (Node-builtins)",
+            });
+          }
           continue;
         }
         const bare = spec.startsWith("node:") ? spec.slice("node:".length) : spec;
@@ -289,5 +300,50 @@ describe("Этап 8.1: границы монорепозитория", () => {
     ) as { dependencies?: Record<string, string> };
     expect(builderManifest.dependencies?.[PACKAGE_NAMES.studio]).toBeDefined();
     expect(builderManifest.dependencies?.[PACKAGE_NAMES.sdk]).toBeDefined();
+  });
+
+  it("9.1: headless-оракул — dev-инструмент Extractor, не проникает в браузерные пакеты/Studio/Builder", () => {
+    const extractorSrc = path.join(repoRoot, PACKAGE_DIRS.extractor, "src");
+    for (const rel of [
+      "oracle/index.ts",
+      "oracle/oracle-spec.ts",
+      "oracle/oracle-input.ts",
+      "oracle/headless-oracle.ts",
+    ]) {
+      expect(fs.existsSync(path.join(extractorSrc, rel)), `Extractor должен содержать ${rel}`).toBe(true);
+    }
+    const extractorManifest = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, PACKAGE_DIRS.extractor, "package.json"), "utf8"),
+    ) as { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> };
+    // Внешний dev-эталон с некоммерческой лицензией не входит в зависимости/лок/образ продукта.
+    expect(extractorManifest.dependencies?.["romdev-core-gpgx"]).toBeUndefined();
+    expect(extractorManifest.optionalDependencies?.["romdev-core-gpgx"]).toBeUndefined();
+    const lockContent = fs.readFileSync(path.join(repoRoot, "package-lock.json"), "utf8");
+    expect(lockContent).not.toContain("romdev-core-gpgx");
+    const gitignore = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf8");
+    for (const ignored of ["workspace/oracle/", "workspace/reference/", "workspace/traces/"]) {
+      expect(gitignore).toContain(ignored);
+    }
+
+    // Пакет оракула (некоммерческая лицензия) и его импорт допустимы только в Extractor.
+    for (const pkg of ["contracts", "runtime", "sdk", "studio", "builder"] as WorkspaceName[]) {
+      const pkgDir = path.join(repoRoot, PACKAGE_DIRS[pkg]);
+      const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        optionalDependencies?: Record<string, string>;
+      };
+      expect(manifest.dependencies?.["romdev-core-gpgx"], `${pkg} не должен зависеть от оракула`).toBeUndefined();
+      expect(manifest.optionalDependencies?.["romdev-core-gpgx"], `${pkg} не должен зависеть от оракула`).toBeUndefined();
+      for (const file of walkTypeScriptFiles(path.join(pkgDir, "src"))) {
+        const content = fs.readFileSync(file, "utf8");
+        const rel = path.relative(repoRoot, file).split(path.sep).join("/");
+        expect(content, `${rel} упоминает пакет оракула`).not.toContain("romdev-core-gpgx");
+        const specs = extractImportSpecifiers(content);
+        expect(
+          specs.some((s) => /(?:^|\/)oracle\//.test(s) || s.includes("romdev-core-gpgx")),
+          `${rel} импортирует оракул`,
+        ).toBe(false);
+      }
+    }
   });
 });

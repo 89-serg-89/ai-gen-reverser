@@ -20,5 +20,6 @@ export * from "./core/sound.js";
 export * from "./core/sprites.js";
 export * from "./core/structured-output.js";
 export * from "./core/text.js";
+export * from "./oracle/index.js";
 export * from "./tools/index.js";
 export * from "./agents/index.js";

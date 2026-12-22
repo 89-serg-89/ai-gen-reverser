@@ -14,6 +14,7 @@ import {
 } from "@ai-gen-reverser/contracts/base-pack.js";
 import {
   checkProjectBase,
+  isReservedProjectDataKey,
   parseProject,
   resolveProjectPlan,
   sortProjectLayers,
@@ -100,12 +101,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseDataPath(dataPath: string): Array<string | number> {
+  if (dataPath.includes("\\") || dataPath.includes("\0")) {
+    throw new RemakeAssemblyError(`data path '${dataPath}' must not contain backslashes or NUL`);
+  }
   if (dataPath.length === 0) return [];
   const normalized = dataPath.replace(/\[(\d+)\]/g, ".$1");
-  return normalized
+  const segments = normalized
     .split(".")
     .filter((segment) => segment.length > 0)
     .map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+  for (const segment of segments) {
+    if (typeof segment === "string" && isReservedProjectDataKey(segment)) {
+      throw new RemakeAssemblyError(`data path '${dataPath}' uses reserved segment '${segment}'`);
+    }
+  }
+  return segments;
 }
 
 function formatDataPath(segments: Array<string | number>): string {
@@ -117,9 +127,18 @@ function formatDataPath(segments: Array<string | number>): string {
 
 function deepMerge(current: unknown, patch: unknown): unknown {
   if (!isRecord(current) || !isRecord(patch)) return cloneJson(patch);
-  const out: Record<string, unknown> = cloneJson(current);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(current)) {
+    if (isReservedProjectDataKey(key)) {
+      throw new RemakeAssemblyError(`reserved data key '${key}' is not allowed`);
+    }
+    out[key] = value;
+  }
   for (const [key, value] of Object.entries(patch)) {
-    out[key] = key in out ? deepMerge(out[key], value) : cloneJson(value);
+    if (isReservedProjectDataKey(key)) {
+      throw new RemakeAssemblyError(`reserved data key '${key}' is not allowed`);
+    }
+    out[key] = Object.hasOwn(out, key) ? deepMerge(out[key], value) : cloneJson(value);
   }
   return out;
 }
@@ -134,15 +153,23 @@ function setAtPath(root: unknown, segments: Array<string | number>, value: unkno
   let current = root as Record<string | number, unknown> | unknown[];
   for (let index = 0; index < segments.length - 1; index++) {
     const segment = segments[index];
+    if (typeof segment === "string" && isReservedProjectDataKey(segment)) {
+      throw new RemakeAssemblyError(`data path uses reserved segment '${segment}'`);
+    }
     const next = segments[index + 1];
-    let child = (current as Record<string | number, unknown>)[segment];
+    const container = current as Record<string | number, unknown>;
+    let child = Object.hasOwn(container, segment) ? container[segment] : undefined;
     if (child === null || typeof child !== "object") {
       child = typeof next === "number" ? [] : {};
-      (current as Record<string | number, unknown>)[segment] = child;
+      container[segment] = child;
     }
     current = child as Record<string | number, unknown> | unknown[];
   }
-  (current as Record<string | number, unknown>)[segments[segments.length - 1]] = cloneJson(value);
+  const last = segments[segments.length - 1];
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new RemakeAssemblyError(`data path uses reserved segment '${last}'`);
+  }
+  (current as Record<string | number, unknown>)[last] = cloneJson(value);
   return root;
 }
 
@@ -187,8 +214,12 @@ function patchAtPath(root: unknown, segments: Array<string | number>, value: unk
     );
   }
   const container = parent as Record<string | number, unknown>;
-  const existing = container[last];
-  if (existing === undefined && !Object.hasOwn(container, String(last))) {
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new RemakeAssemblyError(`data path uses reserved segment '${last}'`);
+  }
+  const hasExisting = Object.hasOwn(container, last);
+  const existing = hasExisting ? container[last] : undefined;
+  if (!hasExisting) {
     container[last] = cloneJson(value);
   } else {
     container[last] = deepMerge(existing, value);
@@ -209,6 +240,9 @@ function deleteAtPath(root: unknown, segments: Array<string | number>): unknown 
     throw new RemakeAssemblyError(
       `cannot delete '${formatDataPath(segments)}': parent value is not an object/array`,
     );
+  }
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new RemakeAssemblyError(`data path uses reserved segment '${last}'`);
   }
   if (Array.isArray(parent)) {
     if (typeof last !== "number" || last < 0 || last >= parent.length) {
