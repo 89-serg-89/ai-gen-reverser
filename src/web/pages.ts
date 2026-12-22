@@ -10,6 +10,10 @@ export interface GameSummary {
   fileCount: number;
   hasManifest: boolean;
   hasReport: boolean;
+  /** Remake Pack экспортирован (extracted/<game>/remake/pack.json). */
+  hasRemakePack?: boolean;
+  /** Статическая сборка ремейка готова (extracted/<game>/remake/web/index.html). */
+  hasRemakeWeb?: boolean;
   /** Список файлов обрезан лимитом обхода (показаны не все файлы). */
   filesTruncated?: boolean;
 }
@@ -67,6 +71,11 @@ export function viewUrl(game: string, relPath: string): string {
 
 export function rawUrl(game: string, relPath: string): string {
   return `/raw/${encodeURIComponent(game)}/${encodeRelPath(relPath)}`;
+}
+
+/** Локальный предпросмотр статической сборки ремейка (маршрут web-сервера). */
+export function remakeUrl(game: string): string {
+  return `/remake/${encodeURIComponent(game)}/`;
 }
 
 export function formatBytes(size: number): string {
@@ -262,7 +271,13 @@ export function renderHomePage(games: GameSummary[]): string {
             (game) => `<a class="card" style="text-decoration:none;color:inherit" href="${gameUrl(game.name)}">
 <h2>${escapeHtml(game.name)}</h2>
 <p class="muted">Файлов: ${escapeHtml(game.fileCount)}${game.filesTruncated ? " (список обрезан)" : ""}</p>
-${game.hasManifest ? '<span class="badge ok">manifest.json</span> ' : ""}${game.hasReport ? '<span class="badge">report.md</span>' : ""}
+${game.hasManifest ? '<span class="badge ok">manifest.json</span> ' : ""}${game.hasReport ? '<span class="badge">report.md</span> ' : ""}${
+              game.hasRemakeWeb
+                ? '<span class="badge ok">remake web</span>'
+                : game.hasRemakePack
+                  ? '<span class="badge">remake pack</span>'
+                  : ""
+            }
 </a>`,
           )
           .join("")}</div>`;
@@ -326,8 +341,10 @@ export function renderGamePage(params: {
   files: FileEntryInfo[];
   reportMarkdown?: string;
   filesTruncated?: boolean;
+  /** Наличие Remake Pack и статической сборки для ссылки/предпросмотра. */
+  remake?: { hasPack: boolean; hasWeb: boolean };
 }): string {
-  const { game, manifest, files, reportMarkdown, filesTruncated } = params;
+  const { game, manifest, files, reportMarkdown, filesTruncated, remake } = params;
   const images = files.filter((file) => file.relPath.toLowerCase().endsWith(".png"));
   const fileRows = files
     .map(
@@ -335,8 +352,17 @@ export function renderGamePage(params: {
     )
     .join("");
 
+  const remakeCard =
+    remake && (remake.hasPack || remake.hasWeb)
+      ? `<div class="card"><h2>Ремейк</h2>${
+          remake.hasWeb
+            ? `<p>Статическая сборка готова (<code>remake/web/index.html</code>, рантайм без сервера/ROM).</p><p><a class="button" href="${remakeUrl(game)}">▶ Открыть ремейк</a></p>`
+            : `<p class="muted">Remake Pack экспортирован, но статическая сборка ещё не создана. Выполните <code>node dist/index.js build-remake ${escapeHtml(game)}</code>.</p>`
+        }</div>`
+      : "";
   const content = `<h1>${escapeHtml(game)}</h1>
 ${manifest ? manifestSection(manifest, game) : '<p class="muted">manifest.json не найден или повреждён — показан список извлечённых файлов.</p>'}
+${remakeCard}
 ${
     images.length > 0
       ? `<h2>Изображения</h2><div class="grid">${images

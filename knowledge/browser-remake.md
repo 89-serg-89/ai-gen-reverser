@@ -19,6 +19,10 @@ node dist/index.js remake dune
 npm run build:web
 # → dist/web/index.html + dist/web/runtime.js
 
+# 2'. Публикационная сборка Remake Pack + статического рантайма (извлечённые данные)
+node dist/index.js build-remake dune
+# → workspace/extracted/dune/remake/web/{index.html, runtime.js, build.json}
+
 # Другая игра:
 node dist/index.js remake sonic
 node scripts/build-web.mjs sonic
@@ -268,3 +272,91 @@ node scripts/build-web.mjs sonic
   GPU/Canvas-блике, системные шрифты не проверяются; звук проверяется по событиям
   `GameEvent` и состоянию `AudioEngine`); WebAudio в headless намеренно недоступен,
   поэтому ожидаемы предупреждения `WebAudio недоступен`/`Аудио недоступно`.
+
+## Экспорт, упаковка и публикация (Этап 7.8)
+
+- **`src/core/remake-build.ts`** (Node-only) — публикационная сборка:
+  - `buildRemakeWeb({ game?, workspaceRoot?, warnings? })` экспортирует Remake Pack
+    (`exportRemakePack`) и собирает всё в `workspace/extracted/<game>/remake/web/`:
+    `runtime.js` (IIFE-бандл `src/remake/main.ts` через Vite, с встроенным паком и
+    ассетами как data URL), `index.html` (шаблон `src/remake/index.html` с
+    `<script src="./runtime.js"></script>`) и `build.json`.
+  - `build.json` (`schemaVersion: 1`, `game`, `title?`, `pack: "pack.json"`,
+    `packSha256`, `embedded { assets, assetBytes, dataUrlBytes }`,
+    `index`/`runtime { file, bytes, sha256 }`, `warnings`). Сборка детерминирована
+    (одинаковый пак → те же SHA-256) и не содержит ROM/внешних URL; готовый каталог
+    `web/` самодостаточен — открывается по `file://` или раздаётся любым статическим
+    сервером без Node, сервера и сети.
+  - Экспортные хелперы: `collectRemakeBundleAssets` (data URL ассетов пака с проверкой
+    путей), `bundleRemakeRuntime` (in-memory Vite-сборка IIFE), `buildRemakeIndexHtml`,
+    `resolveRemakeAppRoot`.
+- **CLI / npm**:
+  - `node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]`
+    (`npm run build-remake`) — печатает `Remake pack:`, `Remake web build:`,
+    `Remake runtime: ... (N bytes, M embedded asset(s))`, `Remake build manifest:`,
+    `Remake web build completed`. `--serve` после сборки поднимает локальный
+    `startWebServer` (`--port` 1..65535, по умолчанию 3000; `--host` по умолчанию
+    `127.0.0.1`) и печатает `Remake preview: <url>/remake/<game>/` и `Web viewer: <url>`
+    (Ctrl+C — остановить). Валидация опций: неизвестный флаг/лишний аргумент/порт —
+    ошибка с кодом 1.
+  - `node dist/index.js export-remake-pack [game]` (`npm run export-remake-pack`) —
+    алиас `remake`: только экспорт `extracted/<game>/remake/pack.json` + `assets/...`,
+    без сборки рантайма. `npm run build:web`/`play` по-прежнему собирают `dist/web`
+    (`scripts/build-web.mjs`) для быстрого запуска на хосте.
+- **Предпросмотр и связка с `web`-просмотрщиком** (`src/web/server.ts`/`pages.ts`):
+  - Маршрут `/remake/<game>/` раздаёт `extracted/<game>/remake/web/index.html`, а
+    `/remake/<game>/<file>` — только файлы из `remake/web/` с белым списком расширений
+    (`.html`, `.js`, `.json`, `.css`, `.png`, `.wasm`) через общий `resolveSafe`
+    (traversal/symlink-escape заблокированы). Для HTML действует отдельная CSP:
+    `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:;
+    media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'` —
+    статический просмотрщик и рантайм не смешиваются (у просмотрщика по-прежнему
+    `script-src 'none'`).
+  - `/game/<game>/` показывает карточку «Ремейк»: при наличии web-сборки — кнопку
+    `▶ Открыть ремейк` (`/remake/<game>/`), при наличии только `remake/pack.json` —
+    подсказку выполнить `build-remake <game>`; главная показывает бейджи
+    `remake web`/`remake pack`. Если сборки нет, `/remake/<game>/` возвращает 404 с
+    подсказкой `build-remake`.
+- **Публикация**: `workspace/extracted/` в `.gitignore` — в репозиторий не коммитятся ни
+  ROM, ни извлечённые ассеты, ни `remake/web/`. Для публикации копируется весь каталог
+  `extracted/<game>/remake/web/` (index.html + runtime.js + build.json; ассеты уже
+  встроены) на любой статический хостинг или в дистрибутив. Пакет `remake/pack.json` +
+  `assets/` переносим отдельно; ROM в артефактах отсутствует.
+
+### Итог: формат Remake Pack и архитектура рантайма
+
+- **Remake Pack** (`src/core/remake-pack.ts`, `schemaVersion: 1`, zod-валидация):
+  `game`, `title?`, `viewport`, `palettes[]`, `tilesets[]`, `sprites[]` (PNG+JSON
+  атласа), `scenes[]` (title/menu/level, фон/музыка/спрайты/`levelId`), `levels[]`
+  (JSON тайлового уровня), `audio { tracks[], sfx[], patches[], soundBank? }`,
+  `logic { functions[], callGraph?, program?, gameplay? }`, `assets[]` (path/kind/
+  mediaType/bytes/sha256), `warnings[]`. Все ссылки — на безопасные относительные пути
+  внутри пака; ROM/`romPath` отсутствуют.
+- **Рантайм** (`src/remake/`, без Node/LLM/сети): Canvas 2D 320×224 с целочисленным
+  масштабированием и фиксированным шагом 1/60 с; загрузка пака/ассетов из встроенного
+  бандла; сцены/спрайты/уровни (`sprite-runtime.ts`, `level-renderer.ts`,
+  `level-runtime.ts`); `GameRuntime` (фазы boot→title→menu→level⇄pause→victory/
+  gameOver, сущности/физика/камера/правила/HUD/события) и адаптеры `src/games/`
+  (Dune + generic); исполняемая логика `RemakeLogicRuntime`/`GameLogicBridge` (M68k-
+  интерпретатор `M68kState` + `RemakeMemory`); звук `AudioEngine`/`SongSynthesizer`
+  (YM2612 FM + SN76489 PSG + DAC, WebAudio AudioWorklet/fallback); `?demo=1` —
+  детерминированный скриптованный реплей.
+- **Ограничения (итог)**: это не эмулятор ROM и не побитовая эмуляция железа —
+  физика/правила/синтез являются детерминированными моделями; VDP-растры/HInt,
+  окно, точные тайминги 68k/Z80 и YM2612 (SSG-EG/special mode) не моделируются;
+  логика исполняется окнами инструкций из плана (`program.json`), а мост передаёт ввод
+  в entry point `input`, не заменяя игровую физику; новые игры требуют описания секций
+  конфига (и при необходимости адаптера в `src/games/`).
+- **Как добавить игру**: (1) описать адреса/форматы в
+  `workspace/games-configs/<game>.json` (минимум `graphics.titleScreen`; далее
+  `graphics.sprites`, `levels`, `sounds.music/sfx/patches`, `logic.functions/data`,
+  `gameplay`, `remake`); (2) выполнить `inspect`/`full-reverse`/`extract-all`, при
+  необходимости `extract-audio`, `analyze-gameplay`; (3) `build-remake <game>`
+  (или `build-remake <game> --serve` для предпросмотра); (4) для нестандартной игры —
+  зарегистрировать адаптер в `src/games/index.ts` (generic-адаптер покрывает игры с
+  `gameplay.json` и level-сценой); (5) для реального ROM опционально прогнать
+  `tests/remake-validation.test.ts` (skipIf-тест) и аудит пака.
+- **Тесты 7.8**: `tests/remake-build.test.ts` (сборка/`build.json`/детерминизм,
+  отсутствие внешних URL, headless-запуск собранного `runtime.js`, раздача
+  `/remake/<game>/` с CSP и ссылками, 404/traversal, CLI smoke `build-remake`/
+  `export-remake-pack` и валидация опций).

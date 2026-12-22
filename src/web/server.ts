@@ -71,6 +71,20 @@ const TEXT_EXTENSIONS = new Set([
 const HTML_CSP =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'";
 
+/** CSP для статической сборки ремейка: внешний self-скрипт runtime.js, data: изображения, без сети. */
+const REMAKE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'";
+
+/** Типы файлов статической сборки ремейка (extracted/<game>/remake/web/). */
+const REMAKE_CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".png": "image/png",
+  ".wasm": "application/wasm",
+};
+
 type SafeResolution =
   | { ok: true; realPath: string; kind: "file" | "directory"; size: number }
   | { ok: false; status: number; message: string };
@@ -214,6 +228,8 @@ async function listGames(extractedRoot: string): Promise<GameSummary[]> {
       fileCount: walked.files.length,
       hasManifest: names.has("manifest.json"),
       hasReport: names.has("report.md"),
+      hasRemakePack: names.has("remake/pack.json"),
+      hasRemakeWeb: names.has("remake/web/index.html"),
       ...(walked.truncated ? { filesTruncated: true } : {}),
     });
   }
@@ -424,9 +440,11 @@ async function handleGame(
     sendErrorPage(req, res, resolved.status, resolved.message);
     return;
   }
-  const [manifestText, reportMarkdown] = await Promise.all([
+  const [manifestText, reportMarkdown, remakePackCheck, remakeWebCheck] = await Promise.all([
     readOptionalText(extractedRoot, [game, "manifest.json"], MAX_MANIFEST_BYTES),
     readOptionalText(extractedRoot, [game, "report.md"], MAX_REPORT_BYTES),
+    resolveSafe(extractedRoot, [game, "remake", "pack.json"], "file"),
+    resolveSafe(extractedRoot, [game, "remake", "web", "index.html"], "file"),
   ]);
   const manifest = parseManifest(manifestText);
   const walked = await walkFiles(resolved.realPath);
@@ -436,10 +454,66 @@ async function handleGame(
     game,
     manifest,
     files,
+    remake: { hasPack: remakePackCheck.ok, hasWeb: remakeWebCheck.ok },
     ...(walked.truncated ? { filesTruncated: true } : {}),
     ...(reportMarkdown ? { reportMarkdown } : {}),
   });
   sendHtml(req, res, 200, html);
+}
+
+/** Раздаёт статическую сборку ремейка extracted/<game>/remake/web/ с отдельной CSP. */
+async function handleRemake(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+  relSegments: string[],
+): Promise<void> {
+  if (relSegments.length === 0) {
+    const resolved = await resolveSafe(extractedRoot, [game, "remake", "web", "index.html"], "file");
+    if (!resolved.ok) {
+      sendErrorPage(
+        req,
+        res,
+        404,
+        `Remake build not found for '${game}'. Run 'node dist/index.js build-remake ${game}' first.`,
+      );
+      return;
+    }
+    const body = await fs.readFile(resolved.realPath);
+    sendResponse(
+      req,
+      res,
+      200,
+      {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": REMAKE_CSP,
+        "Cache-Control": "no-store",
+      },
+      body,
+    );
+    return;
+  }
+
+  const relPath = relSegments.join("/");
+  const ext = path.extname(relPath).toLowerCase();
+  const contentType = REMAKE_CONTENT_TYPES[ext];
+  if (!contentType) {
+    sendErrorPage(req, res, 404, "Not found");
+    return;
+  }
+  const resolved = await resolveSafe(extractedRoot, [game, "remake", "web", ...relSegments], "file");
+  if (!resolved.ok) {
+    sendErrorPage(req, res, resolved.status, resolved.message);
+    return;
+  }
+  const body = await fs.readFile(resolved.realPath);
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+  };
+  if (ext === ".html") headers["Content-Security-Policy"] = REMAKE_CSP;
+  sendResponse(req, res, 200, headers, body);
 }
 
 async function handleView(
@@ -550,6 +624,10 @@ async function handleRequest(
     await handleRaw(req, res, extractedRoot, game, rest);
     return;
   }
+  if (route === "remake" && game) {
+    await handleRemake(req, res, extractedRoot, game, rest);
+    return;
+  }
   sendErrorPage(req, res, 404, "Not found");
 }
 
@@ -608,4 +686,4 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
 }
 
 // Реэкспорт URL-хелперов для удобства тестов и возможных внешних интеграций.
-export { gameUrl, rawUrl, viewUrl } from "./pages.js";
+export { gameUrl, rawUrl, remakeUrl, viewUrl } from "./pages.js";

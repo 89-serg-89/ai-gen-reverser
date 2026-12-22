@@ -453,7 +453,10 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   // Этап 7.4: SoundBank JSON (FM/PSG/PCM-патчи, ноты, SFX) для браузерного синтезатора.
   {
     const soundBankRel = `extracted/${game}/sounds/sound_bank.json`;
-    const soundBankBuffer = await readExtractedSource(soundBankRel, "sounds.sound_bank");
+    const soundBankExists = fs.existsSync(path.join(gameDirAbs, "sounds", "sound_bank.json"));
+    const soundBankBuffer = soundBankExists
+      ? await readExtractedSource(soundBankRel, "sounds.sound_bank")
+      : null;
     if (soundBankBuffer) {
       let parsedJson: unknown;
       let valid = false;

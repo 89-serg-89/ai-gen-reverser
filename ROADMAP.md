@@ -125,7 +125,7 @@
 - ~~Покрытие «универсальности» — фактически только Dune.~~ **Закрыто:** `tests/universal-formats.test.ts` прогоняет не-Dune игру через `AssetHunterAgent` без LLM/r2 на синтетическом ROM с реальными ассетами Sonic 1 — Nemesis XOR тайлы + Enigma-план и Kosinski тайлы + Enigma-план (конфиг только с адресами/форматами, без Dune-специфики), а также offset-плоскость с `tileBase` и прозрачной рамкой.
 - **Аудит Sonic 1 + 6.1 (review-opencode-20261221-1225):** закрыты P1-1…P1-3, P2-1…P2-6 — `decodeKosinskiWithInfo` получил `maxInputBytes`; `SoundDriverDetectorTool`/`detectSoundDriver` развели `size` (Z80-образ) и `romSize` (ROM-поток), добавили `compression: "kosinski"`, `decompressedSize`, `sizeSource`, ограничили эвристическую Kosinski-пробу входным окном и кэшем, минимальный пролог без IM1/JP допускается только для сжатых образов с доп. признаками, метаданные сжатия протянуты в `driver.json`/CLI/`report.md`; `tileBase` получил явную семантику (пустые/внеплоскостные ячейки прозрачны, индекс ниже базы — ошибка), `BaseAgent` использует общий `extractJsonObject`-парсинг и сохраняет исходный ответ при сбое финального schema-вызова; обновлены `knowledge/`, промпт `AssetHunterAgent`, `AGENTS.md`, `README.md`; добавлены тесты (`tests/games-configs.test.ts`, `tileBase`, Kosinski `consumedBytes`/metadata, негативные Z80-тесты, structured output).
 
-## Этап 7: Браузерный ремейк (запланировано)
+## ~~Этап 7: Браузерный ремейк~~ (реализовано)
 
 ### Анализ: что уже есть после Этапа 6
 
@@ -288,7 +288,7 @@
 - `tests/remake-validation.test.ts`: (1) детерминизм/сравнение трасс и hash; (2) аудит пака — ROM-сигнатуры, URL, ROM-поля, пропуски, лишние ассеты, бюджеты; (3) headless-прогон синтетического Dune-среза `?demo=1` до `victory` за 58 fixed-шагов: точное совпадение `traceFrames`/событий/`finalSnapshot` с записанной трассой `GameRuntime`, golden `traceHash`/`eventSummary`/скриншоты фаз `title→menu→level→victory`, отсутствие `fetch`/внешних URL в бандле, data-URL изображения, бюджеты времени загрузки/прогона и размера бандла, мост логики (`53` вызова `readInput`, `returned`) и аудио-события (`music:mainTheme`, `sfx:missionSelect`/`titleCue`), повторный прогон даёт идентичные состояние/события/скриншоты; (4) без `?demo=1` — `boot→title` без сети; (5) дифференциальная сверка `GameLogicBridge`/`RemakeLogicRuntime` и `runM68kEmulator` по маскам ввода (RAM/регистры/записи); (6) опциональный `skipIf`-тест реального `workspace/extracted/dune/remake/pack.json` — аудит/бюджеты, headless-демо до терминальной фазы без сети, детерминизм двух прогонов.
 - Документация: `knowledge/browser-remake.md` (раздел 7.7), `AGENTS.md`, `README.md`. Границы: headless-аналог проверяет реальный бандл и Canvas-растеризацию мока, но не настоящий браузерный WebAudio/GPU/шрифты; реальный ROM-тест опционален и скипается без `workspace/extracted`.
 
-#### Этап 7.8: Экспорт, упаковка и документация (2–3 дня)
+#### ~~Этап 7.8: Экспорт, упаковка и документация~~ (реализовано)
 
 **Что делаем:**
 
@@ -297,6 +297,14 @@
 - Финальная проверка этапа: `npm test`, `npm run typecheck`, `npm run build`, сборка web-рантайма и smoke-тест статической сборки.
 
 **Результат:** одной командой из ROM/конфига получается статический браузерный ремейк-пак и готовая к запуску сборка; документация описывает полный маршрут.
+
+**Реализовано (7.8):**
+
+- `src/core/remake-build.ts`: `buildRemakeWeb` экспортирует пак и собирает самодостаточный каталог `extracted/<game>/remake/web/{index.html, runtime.js, build.json}` — Vite IIFE-бандл со встроенными паком и ассетами (data URL), `buildRemakeIndexHtml`, `collectRemakeBundleAssets`, `bundleRemakeRuntime`; `build.json` (`RemakeWebBuildManifest`, `schemaVersion: 1`: `game/title/pack/packSha256/embedded/assets/index/runtime/warnings`) с SHA-256 и размерами; проверки путей/symlink внутри `extracted`, детерминированный вывод, без ROM/Node/сети.
+- CLI: `build-remake [game] [--serve] [--port <port>] [--host <host>]` (`--serve` поднимает локальный `startWebServer` и печатает `Remake preview: <url>/remake/<game>/`) и `export-remake-pack [game]` (алиас `remake` — только пак); npm-скрипты `build-remake`/`export-remake-pack`; `remake` больше не предупреждает об отсутствующем `sounds/sound_bank.json`.
+- `src/web/server.ts`/`pages.ts`: маршрут `/remake/<game>/` (и `/remake/<game>/<file>` с белым списком расширений) раздаёт `remake/web/` с отдельной CSP (`script-src 'self'`, `img-src data:`, `media-src data: blob:`, `connect-src data:`), 404 с подсказкой `build-remake`; `/game/<game>/` показывает карточку «Ремейк» со ссылкой или подсказкой, главная — бейджи `remake web`/`remake pack`; статический просмотрщик и рантайм не смешиваются.
+- Тесты `tests/remake-build.test.ts`: сборка/манифест/детерминизм, отсутствие внешних URL и data URL ассеты, headless-запуск собранного `runtime.js` без сети (фаза `title`), раздача через web-сервер (CSP, ссылки, 404, traversal), CLI smoke `build-remake`/`export-remake-pack` и валидация опций.
+- Документация: `knowledge/browser-remake.md` (раздел 7.8 — итоговый формат пака/рантайма, публикация/предпросмотр, ограничения, «как добавить игру»), `AGENTS.md`, `README.md`; извлечённые данные и `remake/web/` не коммитятся (копируются во внешний дистрибутив).
 
 ### Порядок и зависимости
 

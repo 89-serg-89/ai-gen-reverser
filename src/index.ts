@@ -29,6 +29,7 @@ import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
 import { exportRemakePack, type RemakeExportResult } from "./core/remake-export.js";
+import { buildRemakeWeb } from "./core/remake-build.js";
 import { GameplayAnalyzerAgent } from "./agents/gameplay-analyzer-agent.js";
 import { DataTableTool } from "./tools/data-table-tool.js";
 import { validateLogicDataConfig } from "./core/gameplay.js";
@@ -58,6 +59,8 @@ const KNOWN_COMMANDS = new Set([
   "emulate",
   "web",
   "remake",
+  "export-remake-pack",
+  "build-remake",
   "play",
 ]);
 
@@ -102,6 +105,10 @@ Usage:
     (веб-интерфейс просмотра workspace/extracted: игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
   node dist/index.js remake [game]
     (Этап 7.1: экспорт Remake Pack из уже извлечённых ассетов → extracted/<game>/remake/pack.json; ROM и LLM не требуются)
+  node dist/index.js export-remake-pack [game]
+    (Этап 7.8: алиас remake — только экспорт Remake Pack без сборки рантайма)
+  node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]
+    (Этап 7.8: экспорт пака + статическая сборка extracted/<game>/remake/web/{index.html,runtime.js,build.json}; --serve — локальный предпросмотр)
   node dist/index.js play [game] [--no-open]
     (сборка статического браузерного рантайма dist/web и запуск в браузере; pack экспортируется автоматически)
 
@@ -346,7 +353,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "remake") {
+  if (command === "remake" || command === "export-remake-pack") {
     const gameArg = process.argv[3]?.trim();
     try {
       const result = await exportRemakePack(gameArg ? { game: gameArg } : {});
@@ -354,6 +361,65 @@ async function main(): Promise<void> {
       console.log("Remake export completed");
     } catch (error) {
       console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "build-remake") {
+    const args = process.argv.slice(3);
+    let gameArg: string | undefined;
+    let serve = false;
+    let port = 3000;
+    let host = "127.0.0.1";
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--serve") {
+        serve = true;
+      } else if (arg === "--port") {
+        const value = args[++index];
+        port = Number(value);
+        if (value === undefined || !Number.isInteger(port) || port < 1 || port > 65535) {
+          console.error("Error: --port must be an integer in 1..65535");
+          process.exit(1);
+        }
+      } else if (arg === "--host") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          console.error("Error: --host requires a non-empty value");
+          process.exit(1);
+        }
+        host = value.trim();
+      } else if (arg.startsWith("--")) {
+        console.error(`Error: unknown option ${arg}`);
+        process.exit(1);
+      } else if (gameArg === undefined) {
+        gameArg = arg.trim();
+      } else {
+        console.error(`Error: unexpected argument ${arg}`);
+        process.exit(1);
+      }
+    }
+    try {
+      const result = await buildRemakeWeb(gameArg ? { game: gameArg } : {});
+      console.log(`Remake pack: workspace/${formatWorkspacePath(result.packPath)}`);
+      console.log(`Remake web build: workspace/${formatWorkspacePath(result.absoluteIndexPath)}`);
+      console.log(
+        `Remake runtime: workspace/${formatWorkspacePath(result.absoluteRuntimePath)} (${result.manifest.runtime.bytes} bytes, ${result.manifest.embedded.assets} embedded asset(s))`,
+      );
+      console.log(`Remake build manifest: workspace/${formatWorkspacePath(result.absoluteManifestPath)}`);
+      for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      console.log("Remake web build completed");
+
+      if (serve) {
+        const handle = await startWebServer({ host, port });
+        console.log(`Remake preview: ${handle.url}/remake/${encodeURIComponent(result.game)}/`);
+        console.log(`Web viewer: ${handle.url}`);
+        console.log("Press Ctrl+C to stop.");
+        return;
+      }
+    } catch (error) {
+      console.error(`Remake build failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

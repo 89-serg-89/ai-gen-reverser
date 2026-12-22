@@ -251,6 +251,11 @@ docker-compose run --rm ai-reverser extract-levels "./workspace/roms/dune/Dune -
 # Remake Pack из уже извлечённых ассетов (Этап 7.1; после full-reverse; ROM/LLM не нужны)
 docker-compose run --rm ai-reverser remake dune
 
+# Публикационная сборка: пак + статический рантайм extracted/dune/remake/web/ (Этап 7.8)
+docker-compose run --rm ai-reverser build-remake dune
+# Экспорт только пака (алиас remake)
+docker-compose run --rm ai-reverser export-remake-pack dune
+
 # Статическая сборка браузерного рантайма на хосте (dist/web/index.html с заглавным экраном Dune)
 npm run build:web
 
@@ -287,7 +292,8 @@ workspace/extracted/dune/
 │   └── gameplay.json # Этап 7.5: сущности/статы/таблицы/начальное состояние/entry points
 └── remake/ # Этап 7.1: Remake Pack
     ├── pack.json # Версионируемый контракт данных ремейка (zod-схема)
-    └── assets/ # Копии ассетов для рантайма (graphics/sounds/logic/gameplay)
+    ├── assets/ # Копии ассетов для рантайма (graphics/sounds/logic/gameplay)
+    └── web/ # Этап 7.8: публикационная статическая сборка (index.html, runtime.js, build.json)
 ```
 
 ### 📚 База знаний
@@ -394,7 +400,7 @@ node dist/index.js web
 node dist/index.js web 8080 0.0.0.0
 ```
 
-Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста и бинарных файлов, а для MIDI — страницу со скачиванием и ссылкой raw; `/raw/<game>/<path>` — сырой файл потоком. Клиентского JS нет, весь пользовательский текст экранируется; `manifest.json` валидируется по структуре (битый/частичный не роняет страницу), path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+Формат вызова: `web [port] [host]`. Сервер читает только `workspace/extracted/` и отдаёт: главную со списком игр; `/game/<game>/` — сводку из `manifest.json` (графика/звук/логика), карточку «Ремейк» со ссылкой на `/remake/<game>/` (если собрана статическая сборка) или подсказкой `build-remake`, миниатюры PNG, все файлы и безопасно отрендеренный `report.md`; `/view/<game>/<path>` — превью PNG, палитр свотчами, pretty JSON, Markdown, TypeScript/текста и бинарных файлов, а для MIDI — страницу со скачиванием и ссылкой raw; `/raw/<game>/<path>` — сырой файл потоком; `/remake/<game>/` — статическую сборку `remake/web/` (index.html/runtime.js/build.json) с отдельной CSP `script-src 'self'` и data: для изображений (просмотрщик и рантайм не смешиваются). Клиентского JS у просмотрщика нет, весь пользовательский текст экранируется; `manifest.json` валидируется по структуре (битый/частичный не роняет страницу), path traversal, выход через symlink, лишние HTTP-методы и отдача неизвестных файлов как HTML заблокированы. Для Docker с доступом с хоста: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
 
 #### Быстрый маршрут: `extract-all` и `play`
 
@@ -469,6 +475,25 @@ npm run play
 - `src/core/remake-validation.ts` (браузерно-безопасно): `recordGameReplay` — покадровая трасса `GameReplayTrace` (`frames[{step, events, snapshot}]`, `events`, `eventSummary`, `finalSnapshot`, FNV-1a `hash`), `computeReplayTraceHash`, `compareReplayTraces` (diff путей + `hashEqual`), `formatGameEvent`/`summarizeGameEvents`; `auditRemakePack` — проверка отсутствующих/лишних ассетов, ROM-сигнатур/расширений/`romPath`, внешних URL и бюджетов размеров (`pack.json` 1 МБ, всего 8 МБ, ассет 4 МБ), `findExternalUrlReferences`.
 - Headless-валидация (`tests/helpers/headless-remake.ts`): Vite собирает реальный IIFE-бандл `src/remake/main.ts` с виртуальным паком, исполняет в `node:vm` с детерминированными DOM/Canvas2D/Image/RAF/fetch-моками (PNG через `pngjs`, программная растеризация Canvas 2D, хэши скриншотов, запросы/предупреждения, `runUntilTerminal`); `main.ts` отдаёт read-only `window.__remakeDebug` для снимков/событий/статуса.
 - Синтетическая фикстура (`tests/helpers/remake-fixture.ts`) + golden-метаданные (`tests/helpers/remake-golden.ts`): без реальных ROM/ассетов; тесты `tests/remake-validation.test.ts` проверяют трассы/сравнение, аудит пака, headless `?demo=1` до победы с совпадением эталонной трассы/событий/скриншотов/аудио-событий, отсутствие сети/внешних URL и бюджеты, детерминизм повтора, `title` без демо, сверку `GameLogicBridge`/`RemakeLogicRuntime` с `runM68kEmulator` по маскам ввода; реальный `workspace/extracted/dune/remake/pack.json` — опционально (`skipIf`). Подробности — `knowledge/browser-remake.md` (раздел 7.7).
+
+#### Реализовано (Этап 7.8): сборка для публикации и предпросмотр
+
+```bash
+# Публикационная сборка: экспорт пака + статический рантайм в extracted/<game>/remake/web/
+node dist/index.js build-remake dune
+# → workspace/extracted/dune/remake/web/{index.html, runtime.js, build.json}
+
+# Локальный предпросмотр через web-просмотрщик (ссылка из /game/dune/ и /remake/dune/)
+node dist/index.js build-remake dune --serve --port 3000 --host 127.0.0.1
+
+# Только экспорт Remake Pack (алиас remake)
+node dist/index.js export-remake-pack dune
+```
+
+- `src/core/remake-build.ts`: `buildRemakeWeb` собирает самодостаточный каталог `extracted/<game>/remake/web/` — IIFE `runtime.js` (Vite, встроенные пак и ассеты как data URL), `index.html` со скриптом `./runtime.js`, `build.json` (`schemaVersion: 1`, `packSha256`, `embedded { assets, assetBytes, dataUrlBytes }`, `index`/`runtime { file, bytes, sha256 }`, `warnings`); детерминированный вывод, проверки путей/symlink, нет ROM/Node/сети в артефакте. Готовый каталог открывается по `file://` или раздаётся статическим сервером; для публикации копируется вне репозитория (извлечённые данные не коммитятся).
+- CLI `build-remake [game] [--serve] [--port <port>] [--host <host>]` и `export-remake-pack [game]`, npm-скрипты `build-remake`/`export-remake-pack`.
+- `web`-просмотрщик: маршрут `/remake/<game>/` (и файлы `remake/web/*` по белому списку расширений) с отдельной CSP `script-src 'self'`/`img-src data:`/`connect-src data:`; карточка «Ремейк» в `/game/<game>/` со ссылкой или подсказкой `build-remake`; бейджи `remake web`/`remake pack` на главной.
+- Тесты `tests/remake-build.test.ts` (сборка/манифест/детерминизм, отсутствие внешних URL, headless-запуск собранного бандла, раздача через web-сервер/CSP/404/traversal, CLI smoke и валидация опций). Итоговая архитектура, ограничения и «как добавить игру» — `knowledge/browser-remake.md` (раздел 7.8).
 
 #### Работа с другой игрой
 
