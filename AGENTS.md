@@ -7,7 +7,7 @@
 
 - npm test — vitest (синтетическая фикстура ROM; r2/dune-сьюты скипаются без r2/ROM)
 - npm run typecheck — tsc -p tests/tsconfig.json (исходники packages/services + src + tests через paths)
-- npm run build — tsc -b tsconfig.json (project references: packages/*, services/*, затем корневой CLI → dist/index.js)
+- npm run build — tsc -b tsconfig.json (project references: packages/_, services/_, затем корневой CLI → dist/index.js)
 - npm run check:boundaries — только тест границ импортов монорепозитория (tests/boundaries.test.ts)
 - Интеграция с r2 и реальным ROM: docker-compose run --rm --entrypoint npm ai-reverser test
 - CLI: `node dist/index.js <command>` (в Docker: `docker-compose run --rm ai-reverser <command>`)
@@ -63,6 +63,8 @@
 - Перед работой сверяться с последним коммитом main
 - Коммиты: "step N: описание" (инфра — "chore: описание")
 - Брать в работу не весь этап, а конкретный шаг
+- После выполнения шага и зелёных `npm test` + `npm run typecheck` + `npm run build` main-агент обязан вызвать субагента `reviewer` (`.opencode/agents/reviewer.md`) с номером шага ROADMAP и диапазоном ревизий (обычно `<base>..HEAD` или рабочее дерево): при `CHANGES REQUESTED` — исправить P0/P1 и перезапустить ревью (не более 3 итераций), при `APPROVE` — финальный отчёт, при `BLOCKED` или исчерпании итераций — остановиться, перечислить оставшиеся замечания и ждать решения пользователя
+- Границы этапа дополнительно проверяет субагент `auditor` (`.opencode/agents/auditor.md`); оба субагента read-only (код правит только main-агент), аудитор пишет отчёт в `docs/audit-*.md`, ревьюер возвращает вердикт в основную сессию
 
 ## Карта кода
 
@@ -85,7 +87,7 @@
 - `services/builder/src/remake-build.ts` — Этап 7.8: Node-сборка статического ремейка для публикации — `buildRemakeWeb({ game?, workspaceRoot?, warnings? })` экспортирует пак, встраивает пак+ассеты (data URL) в IIFE `runtime.js` через Vite (`bundleRemakeRuntime`, `collectRemakeBundleAssets`, `buildRemakeIndexHtml`) и пишет `extracted/<game>/remake/web/{index.html,runtime.js,build.json}` (манифест сборки `schemaVersion: 1`: `game/title/pack/packSha256/embedded/assets/index/runtime/warnings`; проверка путей/symlink, ROM/r2/LLM не нужны)
 - `services/builder/src/remake-export.ts` — Node-экспортёр Remake Pack: читает `extracted/<game>/manifest.json` + `games-configs/<game>.json` (необязательный блок `remake`, `graphics.sprites`, `remake.sceneSprites`), копирует ассеты в `extracted/<game>/remake/assets/` с проверкой путей/symlink и SHA-256, пишет `remake/pack.json`; Этап 7.2: сканирует `extracted/<game>/graphics/sprites/*.json` (+ PNG), валидирует `spriteAtlasSchema`, добавляет `sprites[]`/`assets/sprites/` и размещения `sceneSprites` в `scenes[].sprites[]` с warnings; ROM/`romPath` в пак не попадают. Отсутствующий `sounds/sound_bank.json` не считается ошибкой (warning только для битого/небезопасного существующего файла)
 - `scripts/build-web.mjs` — Vite-сборка `dist/web` (IIFE `runtime.js` + `index.html`), встраивает пак и data URL ассетов через виртуальный модуль `virtual:remake-bundle` (для `play`/`npm run build:web`; публикационная сборка — `build-remake`)
-- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5, `compression-algorithms.md` для Этапа 6.5, `browser-remake.md` для Этапа 7); `workspace` — `roms/extracted/games-configs`
+- `tests` — vitest + фикстура `tests/helpers/fixture-rom.ts`; `knowledge` — справки по Genesis (включая `sound-drivers.md` для Этапа 4, `m68k-to-ts.md` и `logic-patterns.md` для Этапа 5, `compression-algorithms.md` для Этапа 6.5, `browser-remake.md` для Этапа 7); `workspace` — `roms/extracted/games-configs`; `.opencode/agents/{auditor,reviewer}.md` — агенты процесса разработки (аудит этапа и ревью шага)
 
 ## Этап 6: Structured outputs и RAG по knowledge/ (реализовано)
 
