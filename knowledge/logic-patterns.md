@@ -18,10 +18,10 @@ M68k-функций Sega Genesis, правила осмысленного име
    `LogicAnalyzerAgent.analyze()` (весь план или одну функцию, если передан
    `function-name`).
 3. `LogicAnalyzerAgent` дизассемблирует каждую функцию через r2 (`DisassemblerTool`),
-   переводит её детерминированным конвертером (`LogicConverterTool` / `src/core/m68k.ts`),
+   переводит её детерминированным конвертером (`LogicConverterTool` / `services/extractor/src/core/m68k.ts`),
    передавая `callTargets` (адреса/имена всех функций плана) для именованных
    комментариев прямых вызовов, строит межфункциональный `callGraph`
-   (`src/core/call-graph.ts`), добавляет в шапку TS `Description` и
+   (`services/extractor/src/core/call-graph.ts`), добавляет в шапку TS `Description` и
    `Note: Detected signature ...`, пишет
    `extracted/<game>/logic/<snake_name>.ts` и регистрирует ассет `type: "logic"`.
 4. Все функции сначала конвертируются в память и только потом атомарно записываются
@@ -59,7 +59,7 @@ node dist/index.js analyze-logic <rom-path> readJoystickInput  # одна фун
 - `description` — необязательный комментарий (попадает в шапку TS).
 - Ключи `sub_<hex>` запрещены схемой: назначение функции должно быть осмысленным.
 
-## Сигнатуры, которые ищет `src/core/logic.ts`
+## Сигнатуры, которые ищет `services/extractor/src/core/logic.ts`
 
 | Сигнатура | Признаки в дизассемблере | Авто-имя (если LLM не задал) |
 | --- | --- | --- |

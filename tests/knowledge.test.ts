@@ -11,11 +11,11 @@ import {
   retrieveKnowledgeContext,
   searchKnowledge,
   tokenizeKnowledgeText,
-} from "../src/core/knowledge.js";
-import { KnowledgeSearchTool } from "../src/tools/knowledge-search-tool.js";
-import { LogicAnalyzerAgent } from "../src/agents/logic-analyzer-agent.js";
-import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
-import { SoundHunterAgent } from "../src/agents/sound-hunter-agent.js";
+} from "@ai-gen-reverser/extractor/core/knowledge.js";
+import { KnowledgeSearchTool } from "@ai-gen-reverser/extractor/tools/knowledge-search-tool.js";
+import { LogicAnalyzerAgent } from "@ai-gen-reverser/extractor/agents/logic-analyzer-agent.js";
+import { AssetHunterAgent } from "@ai-gen-reverser/extractor/agents/asset-hunter-agent.js";
+import { SoundHunterAgent } from "@ai-gen-reverser/extractor/agents/sound-hunter-agent.js";
 import { removeDirQuietly } from "./helpers/fixture-rom.js";
 
 let tmpRoot: string;

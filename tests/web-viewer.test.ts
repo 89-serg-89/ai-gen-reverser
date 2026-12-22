@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
-import { startWebServer, type WebServerHandle } from "../src/web/server.js";
+import { startWebServer, type WebServerHandle } from "@ai-gen-reverser/studio/server.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;
 let handle: WebServerHandle;

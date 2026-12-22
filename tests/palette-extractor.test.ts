@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PaletteExtractorTool } from "../src/tools/palette-extractor-tool.js";
+import { PaletteExtractorTool } from "@ai-gen-reverser/extractor/tools/palette-extractor-tool.js";
 import { makeTmpWorkspace, ROM_SIZE } from "./helpers/fixture-rom.js";
 
 const tool = new PaletteExtractorTool();

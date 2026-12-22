@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { RomInspectorAgent } from "../src/agents/rom-inspector-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
+import { RomInspectorAgent } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;

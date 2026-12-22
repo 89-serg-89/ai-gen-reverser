@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as path from "path";
-import { commandPolicy } from "../src/tools/command-policy.js";
+import { commandPolicy } from "@ai-gen-reverser/extractor/tools/command-policy.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;

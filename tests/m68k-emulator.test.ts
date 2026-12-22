@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runM68kEmulator, type EmulatorOptions } from "../src/core/m68k-emulator.js";
+import { runM68kEmulator, type EmulatorOptions } from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
 
 /** Собирает минимальный ROM: векторы SSP/PC + слова кода с 0x200. */
 function romWith(words: number[], extra: Record<number, Buffer> = {}): Buffer {

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { RomParserTool } from "../src/tools/rom-parser-tool.js";
+import { RomParserTool } from "@ai-gen-reverser/extractor/tools/rom-parser-tool.js";
 import {
   makeTmpWorkspace,
   buildFixtureRom,

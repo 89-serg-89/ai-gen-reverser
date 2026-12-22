@@ -27,9 +27,11 @@ RUN npm ci --production=false
 
 # Исходный код
 COPY src/ ./src/
+COPY packages/ ./packages/
+COPY services/ ./services/
 COPY scripts/ ./scripts/
 COPY tests/ ./tests/
-COPY tsconfig.json ./
+COPY tsconfig.json tsconfig.base.json ./
 
 # База знаний для RAG
 COPY knowledge/ ./knowledge/

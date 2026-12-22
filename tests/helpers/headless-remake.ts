@@ -11,12 +11,12 @@ import * as path from "path";
 import {
   fnv1a64Hex,
   type ReplayTraceFrame,
-} from "../../src/core/remake-validation.js";
+} from "@ai-gen-reverser/runtime/core/remake-validation.js";
 import type {
   GameEvent,
   GamePhase,
   GameRuntimeSnapshot,
-} from "../../src/remake/game-runtime.js";
+} from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 
 export interface RemakeBundleInput {
   pack: unknown;
@@ -56,7 +56,7 @@ export async function buildRemakeRuntimeCode(bundle: RemakeBundleInput): Promise
         target: "es2022",
         sourcemap: false,
         lib: {
-          entry: path.resolve(repoRoot, "src/remake/main.ts"),
+          entry: path.resolve(repoRoot, "packages/runtime/src/remake/main.ts"),
           name: "RemakeRuntime",
           formats: ["iife"],
           fileName: () => "runtime.js",

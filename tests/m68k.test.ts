@@ -11,7 +11,7 @@ import {
   parseM68kOperand,
   parseM68kRegister,
   splitM68kOperands,
-} from "../src/core/m68k.js";
+} from "@ai-gen-reverser/extractor/core/m68k.js";
 
 function checkTypeScript(source: string): ts.Diagnostic[] {
   const result = ts.transpileModule(source, {

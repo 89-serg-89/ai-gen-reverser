@@ -1,12 +1,58 @@
 {
-  "extends": "../tsconfig.json",
+  "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "..",
     "noEmit": true,
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@ai-gen-reverser/contracts/*": [
+        "../packages/contracts/src/*"
+      ],
+      "@ai-gen-reverser/runtime/*": [
+        "../packages/runtime/src/*"
+      ],
+      "@ai-gen-reverser/sdk/*": [
+        "../packages/sdk/src/*"
+      ],
+      "@ai-gen-reverser/extractor/*": [
+        "../services/extractor/src/*"
+      ],
+      "@ai-gen-reverser/studio/*": [
+        "../services/studio/src/*"
+      ],
+      "@ai-gen-reverser/builder/*": [
+        "../services/builder/src/*"
+      ],
+      "@ai-gen-reverser/contracts": [
+        "../packages/contracts/src/index.ts"
+      ],
+      "@ai-gen-reverser/runtime": [
+        "../packages/runtime/src/index.ts"
+      ],
+      "@ai-gen-reverser/sdk": [
+        "../packages/sdk/src/index.ts"
+      ],
+      "@ai-gen-reverser/extractor": [
+        "../services/extractor/src/index.ts"
+      ],
+      "@ai-gen-reverser/studio": [
+        "../services/studio/src/index.ts"
+      ],
+      "@ai-gen-reverser/builder": [
+        "../services/builder/src/index.ts"
+      ]
+    }
   },
-  "include": ["../src/**/*", "./**/*"]
+  "include": [
+    "../src/**/*",
+    "../packages/**/*",
+    "../services/**/*",
+    "./**/*"
+  ]
 }

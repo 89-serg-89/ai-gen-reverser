@@ -1,8 +1,8 @@
 # VDP Genesis: регистры, спрайты (SAT), тайлмапы и DMA
 
 Справочник для Этапа 7 (браузерный ремейк). Здесь описаны спрайты/SAT (7.2) и базовые
-сведения о тайлмапах/скролле/DMA для 7.3. Реализация: `src/core/sprites.ts`,
-`src/core/gfx.ts`, `src/remake/sprite-runtime.ts`.
+сведения о тайлмапах/скролле/DMA для 7.3. Реализация: `services/extractor/src/core/sprites.ts`,
+`services/extractor/src/core/gfx.ts`, `packages/runtime/src/remake/sprite-runtime.ts`.
 
 ## Спрайты и Sprite Attribute Table (SAT)
 
@@ -53,7 +53,7 @@ word3 = (20 + 128) & 0x1FF = 0x0094           ; X=20
 
 Извлечённый спрайт (один или несколько SAT-кадров) сохраняется в
 `workspace/extracted/<game>/graphics/sprites/<name>.png` + `<name>.json`.
-JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
+JSON валидируется `spriteAtlasSchema` (`packages/contracts/src/remake-pack.ts`):
 
 ```json
 {
@@ -192,7 +192,7 @@ JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
   (обратное — `reverse: true`).
 
 Ассет уровня (`workspace/extracted/<game>/levels/<name>.json`, валидируется `levelSchema`
-в `src/core/remake-pack.ts`) хранит: `widthTiles/heightTiles/tileWidth/tileHeight`,
+в `packages/contracts/src/remake-pack.ts`) хранит: `widthTiles/heightTiles/tileWidth/tileHeight`,
 `tileCount`, `tilesBase64` (4bpp тайлы, 32 байта/тайл), `paletteLines` (hex-цвета),
 `layers[]` (`id`, `role`, `width`, `height`, `words[]`, `offsetX/offsetY`, `tileBase?`,
 `transparentColor0`, `skipZeroCells`, `scroll`), `collision?`, `paletteCycles[]`, `spawn?`.
@@ -200,11 +200,11 @@ JSON валидируется `spriteAtlasSchema` (`src/core/remake-pack.ts`):
 
 ### Рантайм уровня (7.3)
 
-- `src/remake/level-renderer.ts` — программный детерминированный рендер кадра в RGBA:
+- `packages/runtime/src/remake/level-renderer.ts` — программный детерминированный рендер кадра в RGBA:
   слои в порядке `background → foreground → hud`, тайлы 8×8 с flips, палитровыми линиями и
   прозрачным 0; камера умножается на `factor` слоя, добавляются `offset` и `auto * time`,
   `wrap` зацикливает координаты; `applyPaletteCycles` вращает цвета линий по `timeMs`.
-- `src/remake/level-runtime.ts` — `createLevelRuntime` (viewport/камера/spawn),
+- `packages/runtime/src/remake/level-runtime.ts` — `createLevelRuntime` (viewport/камера/spawn),
   `advanceLevelRuntime(dt, inputMask)` (время + камера стрелками/WASD, clamp к границам
   уровня), `renderLevelRuntime`, коллизии `isSolidLevelTile`/`isSolidLevelPixel`/
   `levelRectCollides`/`moveLevelRect` (пошагово ≤1 px, раздельно по X и Y).

@@ -1,5 +1,5 @@
 // Этап 7.1: статическая сборка браузерного рантайма ремейка (npm run build:web).
-// Требует предварительный `npm run build`: импортирует dist/core/remake-export.js,
+// Требует предварительный `npm run build`: импортирует services/builder/dist/remake-export.js,
 // экспортирует Remake Pack из workspace/extracted/<game>/remake/pack.json и
 // встраивает пак + ассеты (data URL) в один IIFE-бандл dist/web/runtime.js.
 // dist/web/index.html открывается без сервера, Node.js и ROM.
@@ -13,9 +13,9 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const outDir = path.resolve(repoRoot, "dist", "web");
 const game = process.argv[2] ?? process.env.REMAKE_GAME ?? "dune";
 
-const exportModulePath = path.resolve(repoRoot, "dist", "core", "remake-export.js");
+const exportModulePath = path.resolve(repoRoot, "services", "builder", "dist", "remake-export.js");
 if (!fs.existsSync(exportModulePath)) {
-  console.error("dist/core/remake-export.js not found. Run 'npm run build' first.");
+  console.error("services/builder/dist/remake-export.js not found. Run 'npm run build' first.");
   process.exit(1);
 }
 const { exportRemakePack } = await import(pathToFileURL(exportModulePath).href);
@@ -68,7 +68,7 @@ await build({
     target: "es2022",
     sourcemap: false,
     lib: {
-      entry: path.resolve(repoRoot, "src/remake/main.ts"),
+      entry: path.resolve(repoRoot, "packages/runtime/src/remake/main.ts"),
       name: "RemakeRuntime",
       formats: ["iife"],
       fileName: () => "runtime.js",
@@ -76,7 +76,7 @@ await build({
   },
 });
 
-const templatePath = path.resolve(repoRoot, "src", "remake", "index.html");
+const templatePath = path.resolve(repoRoot, "packages", "runtime", "src", "remake", "index.html");
 const template = fs.readFileSync(templatePath, "utf-8");
 const html = template.replace("<!-- RUNTIME_SCRIPT -->", '<script src="./runtime.js"></script>');
 fs.writeFileSync(path.join(outDir, "index.html"), html, "utf-8");

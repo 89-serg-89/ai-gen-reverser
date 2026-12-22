@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { renderHeaderMarkdown } from "../src/core/report-renderer.js";
-import { RomInfo } from "../src/types/index.js";
+import { renderHeaderMarkdown } from "@ai-gen-reverser/extractor/core/report-renderer.js";
+import { RomInfo } from "@ai-gen-reverser/contracts/types.js";
 
 function sampleInfo(overrides: Partial<RomInfo> = {}): RomInfo {
   return {

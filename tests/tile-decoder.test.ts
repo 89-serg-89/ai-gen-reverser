@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { PNG } from "pngjs";
-import { TileDecoderTool } from "../src/tools/tile-decoder-tool.js";
+import { TileDecoderTool } from "@ai-gen-reverser/extractor/tools/tile-decoder-tool.js";
 import { makeTmpWorkspace, ROM_SIZE } from "./helpers/fixture-rom.js";
 
 const tool = new TileDecoderTool();

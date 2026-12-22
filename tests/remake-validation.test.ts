@@ -15,13 +15,13 @@ import {
   recordGameReplay,
   summarizeGameEvents,
   REPLAY_TRACE_SCHEMA_VERSION,
-} from "../src/core/remake-validation.js";
+} from "@ai-gen-reverser/runtime/core/remake-validation.js";
 import {
   parseLogicProgramJson,
   parseRemakePackJson,
-} from "../src/core/remake-pack.js";
-import { GameRuntime, type GameEvent } from "../src/remake/game-runtime.js";
-import { createDuneSlice } from "../src/games/dune/index.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { GameRuntime, type GameEvent } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
+import { createDuneSlice } from "@ai-gen-reverser/runtime/games/dune/index.js";
 import {
   buildSyntheticRemakeFixture,
   SYNTHETIC_DEMO_SCRIPT,
@@ -29,10 +29,10 @@ import {
 } from "./helpers/remake-fixture.js";
 import { startHeadlessRemake } from "./helpers/headless-remake.js";
 import { SYNTHETIC_REMAKE_GOLDEN } from "./helpers/remake-golden.js";
-import { RemakeLogicRuntime } from "../src/core/remake-logic.js";
-import { GameLogicBridge } from "../src/remake/logic-bridge.js";
-import { runM68kEmulator } from "../src/core/m68k-emulator.js";
-import { INPUT_A, INPUT_RIGHT } from "../src/remake/input.js";
+import { RemakeLogicRuntime } from "@ai-gen-reverser/runtime/core/remake-logic.js";
+import { GameLogicBridge } from "@ai-gen-reverser/runtime/remake/logic-bridge.js";
+import { runM68kEmulator } from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
+import { INPUT_A, INPUT_RIGHT } from "@ai-gen-reverser/runtime/remake/input.js";
 import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 function referenceTrace() {

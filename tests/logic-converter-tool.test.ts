@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { LogicConverterTool, type DisassemblerLike } from "../src/tools/logic-converter-tool.js";
+import { LogicConverterTool, type DisassemblerLike } from "@ai-gen-reverser/extractor/tools/logic-converter-tool.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const R2_DISASSEMBLY = [

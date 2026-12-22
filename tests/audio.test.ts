@@ -12,7 +12,7 @@ import {
   parseGemsPatchTable,
   parseGemsPsgTable,
   renderSoundBankSongToWav,
-} from "../src/core/audio-extract.js";
+} from "@ai-gen-reverser/extractor/core/audio-extract.js";
 import {
   egRateSecondsToFullSwing,
   encodeWavPcm16,
@@ -20,8 +20,8 @@ import {
   softLimitSample,
   SongSynthesizer,
   velocityGain,
-} from "../src/core/audio-synth.js";
-import { parseGemsSongDetailed } from "../src/core/midi.js";
+} from "@ai-gen-reverser/runtime/core/audio-synth.js";
+import { parseGemsSongDetailed } from "@ai-gen-reverser/extractor/core/midi.js";
 import {
   parseSoundBank,
   parseSoundBankJson,
@@ -30,10 +30,10 @@ import {
   type SoundBank,
   type SoundBankNote,
   type SoundPatch,
-} from "../src/core/sound-bank.js";
-import { AudioEngine, type AudioEngineState } from "../src/remake/audio-runtime.js";
-import { parseAddress } from "../src/core/gfx.js";
-import { exportRemakePack } from "../src/core/remake-export.js";
+} from "@ai-gen-reverser/contracts/sound-bank.js";
+import { AudioEngine, type AudioEngineState } from "@ai-gen-reverser/runtime/remake/audio-runtime.js";
+import { parseAddress } from "@ai-gen-reverser/extractor/core/gfx.js";
+import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
 
 function fmRecord(
   overrides: Partial<{ lfo: number; fbAlg: number; tl: number; panFms: number; op: (op: number) => Partial<Record<string, number>> }> = {},

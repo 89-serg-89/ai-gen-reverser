@@ -6,12 +6,12 @@ import {
   extractLogicJsonObject,
   isMeaningfulLogicName,
   validateLogicFunctionsConfig,
-} from "../src/agents/logic-analyzer-agent.js";
-import { TeamLeadAgent } from "../src/agents/team-lead-agent.js";
-import { RomInspectorAgent } from "../src/agents/rom-inspector-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
-import { LLMProvider, LLMResponse } from "../src/core/llm-provider.js";
-import { Message, Tool } from "../src/types/index.js";
+} from "@ai-gen-reverser/extractor/agents/logic-analyzer-agent.js";
+import { TeamLeadAgent } from "@ai-gen-reverser/extractor/agents/team-lead-agent.js";
+import { RomInspectorAgent } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
+import { LLMProvider, LLMResponse } from "@ai-gen-reverser/extractor/core/llm-provider.js";
+import { Message, Tool } from "@ai-gen-reverser/contracts/types.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;

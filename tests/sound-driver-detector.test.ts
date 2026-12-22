@@ -10,8 +10,8 @@ import {
   findCopyReferencedDrivers,
   findZ80EntrySignatures,
   inferDriverSizeFromRom,
-} from "../src/core/sound.js";
-import { SoundDriverDetectorTool } from "../src/tools/sound-driver-detector-tool.js";
+} from "@ai-gen-reverser/extractor/core/sound.js";
+import { SoundDriverDetectorTool } from "@ai-gen-reverser/extractor/tools/sound-driver-detector-tool.js";
 import { DUNE_PATH, REPO_WORKSPACE, buildFixtureRom, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const tool = new SoundDriverDetectorTool();

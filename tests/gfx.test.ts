@@ -11,7 +11,7 @@ import {
   parseCramBuffer,
   renderViewport,
   RGB,
-} from "../src/core/gfx.js";
+} from "@ai-gen-reverser/extractor/core/gfx.js";
 import { PNG } from "pngjs";
 
 function pngPixels(pngBytes: Buffer) {

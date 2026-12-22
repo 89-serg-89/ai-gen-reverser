@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { SharedContextManager } from "../src/core/shared-context.js";
-import { MessageBus } from "../src/core/message-bus.js";
+import { SharedContextManager } from "@ai-gen-reverser/extractor/core/shared-context.js";
+import { MessageBus } from "@ai-gen-reverser/extractor/core/message-bus.js";
 
 describe("SharedContextManager", () => {
   it("сохраняет RomInfo, игру, конфиг и извлечённые ассеты", () => {

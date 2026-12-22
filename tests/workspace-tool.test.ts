@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { WorkspaceTool } from "../src/tools/workspace-tool.js";
+import { WorkspaceTool } from "@ai-gen-reverser/extractor/tools/workspace-tool.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const tool = new WorkspaceTool();

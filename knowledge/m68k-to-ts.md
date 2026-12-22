@@ -1,6 +1,6 @@
 # M68k → TypeScript: детерминированный перевод логики (Этап 5.1)
 
-Документ описывает, как `LogicConverterTool` и `src/core/m68k.ts` переводят
+Документ описывает, как `LogicConverterTool` и `services/extractor/src/core/m68k.ts` переводят
 дизассемблированную функцию Motorola 68000 из Sega Genesis ROM в TypeScript,
 какие инструкции поддержаны, как читать сгенерированный код и где проходят
 границы этапа. Поиск/именование ключевых функций (`LogicAnalyzerAgent`,
@@ -48,7 +48,7 @@ node dist/index.js analyze-function \
   `{ romPath, address, instructionCount?, name?, description?, callTargets?, outputPath? }` →
   `{ savedPath, name, address, endAddress, instructionCount, typescript, warnings, analysisWarnings, signatures, suggestedName, calls }`.
   `warnings` — неподдерживаемые инструкции конвертера (собираются напрямую из `translateInstruction`),
-  `analysisWarnings` — предупреждения анализа сигнатур (`src/core/logic.ts`, также попадают в шапку TS как `Note: Analysis warning: ...`),
+  `analysisWarnings` — предупреждения анализа сигнатур (`services/extractor/src/core/logic.ts`, также попадают в шапку TS как `Note: Analysis warning: ...`),
   `signatures`/`suggestedName` — найденные сигнатуры и предложенное авто-имя.
   `callTargets: [{ address, name }]` — необязательная карта известных прямых целей вызовов
   (`address` — hex/число, `name` — валидный TS-идентификатор); `calls` — извлечённые из окна
@@ -168,11 +168,11 @@ export function sub_4000(memory: M68kMemory): void {
 
 ## Именованные цели вызовов и межфункциональный граф (Этап 6.6)
 
-- `resolveDirectTransferTarget(inst)` (экспорт `src/core/m68k.ts`) возвращает
+- `resolveDirectTransferTarget(inst)` (экспорт `services/extractor/src/core/m68k.ts`) возвращает
   абсолютный адрес цели прямого `BRA`/`BSR`/`JMP`/`JSR` (абсолютный адрес,
   immediate или PC-relative с учётом r2-синтаксиса) либо `null` для косвенных
   форм (`jsr (a0)`, `jmp d16(a0, d0.w*4)`, jump-таблицы).
-- `src/core/call-graph.ts` — чистый детерминированный модуль:
+- `services/extractor/src/core/call-graph.ts` — чистый детерминированный модуль:
   - `extractM68kCallSites(instructions)` — прямые `jsr`/`bsr` (`kind: "call"`) и
     прямые `jmp` (`kind: "tail"`);
   - `buildCallGraph(functions)` — узлы `{ key, name, address, endAddress, calls, callers }`
@@ -277,7 +277,7 @@ length/source/destination, регистры `0x80..0x9F`) полезно све�
 
 ## Расширение конвертера
 
-1. Добавьте разбор мнемоники в `translateInstruction` (`src/core/m68k.ts`) и
+1. Добавьте разбор мнемоники в `translateInstruction` (`services/extractor/src/core/m68k.ts`) и
    при необходимости — эффективный адрес/хелпер в шапку `generateTypeScript`.
 2. Покройте инструкцию тестом в `tests/m68k.test.ts` (строка вывода r2,
    проверка фрагментов TS и синтаксиса через `typescript.transpileModule`).

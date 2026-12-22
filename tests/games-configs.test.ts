@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { validateSceneConfig } from "../src/agents/asset-hunter-agent.js";
-import { validateSpriteConfigs } from "../src/tools/sprite-extractor-tool.js";
-import { validateLevelConfigs } from "../src/tools/level-extractor-tool.js";
-import { parseAddress } from "../src/core/gfx.js";
+import { validateSceneConfig } from "@ai-gen-reverser/extractor/agents/asset-hunter-agent.js";
+import { validateSpriteConfigs } from "@ai-gen-reverser/extractor/tools/sprite-extractor-tool.js";
+import { validateLevelConfigs } from "@ai-gen-reverser/extractor/tools/level-extractor-tool.js";
+import { parseAddress } from "@ai-gen-reverser/extractor/core/gfx.js";
 import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 const CONFIG_DIR = path.join(REPO_WORKSPACE, "games-configs");

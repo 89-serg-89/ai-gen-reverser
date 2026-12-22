@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { PNG } from "pngjs";
-import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
+import { AssetHunterAgent } from "@ai-gen-reverser/extractor/agents/asset-hunter-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import {
   loadGoldenCompression,

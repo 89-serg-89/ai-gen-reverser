@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { BaseAgent } from "../src/core/agent.js";
-import { toOpenAIMessages, LLMProvider, LLMResponse, ChatOptions } from "../src/core/llm-provider.js";
-import { Message, Tool, ToolCall } from "../src/types/index.js";
+import { BaseAgent } from "@ai-gen-reverser/extractor/core/agent.js";
+import { toOpenAIMessages, LLMProvider, LLMResponse, ChatOptions } from "@ai-gen-reverser/extractor/core/llm-provider.js";
+import { Message, Tool, ToolCall } from "@ai-gen-reverser/contracts/types.js";
 
 class FakeLLM implements LLMProvider {
   requests: Message[][] = [];

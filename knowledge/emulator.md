@@ -1,6 +1,6 @@
 # M68k-эмулятор для валидации гипотез (Этап 6.3)
 
-Встроенный детерминированный эмулятор подмножества Motorola 68000 (`src/core/m68k-emulator.ts`,
+Встроенный детерминированный эмулятор подмножества Motorola 68000 (`packages/runtime/src/core/m68k-emulator.ts`,
 инструмент `EmulatorStateTool` / `emulate_m68k`, CLI `emulate`). Он нужен не для запуска игры, а для
 быстрой проверки гипотез агента о конкретной функции: как меняется состояние процессора, какие адреса
 читает и пишет код, какие порты видеочипа и контроллера он трогает, куда ведут ветви.
@@ -117,8 +117,8 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 
 ## Связанные модули
 
-- `src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, типы результата);
-- `src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией и
+- `packages/runtime/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, типы результата);
+- `services/extractor/src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией и
   записью JSON в `workspace/extracted/`;
-- `src/core/m68k.ts` — детерминированный перевод M68k→TS (Этап 5.1);
+- `services/extractor/src/core/m68k.ts` — детерминированный перевод M68k→TS (Этап 5.1);
 - `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md` — соглашения по логике и шаблонам.

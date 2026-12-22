@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AssetExtractorTool } from "../src/tools/asset-extractor-tool.js";
+import { AssetExtractorTool } from "@ai-gen-reverser/extractor/tools/asset-extractor-tool.js";
 import { makeTmpWorkspace, CODE_HEX, ROM_SIZE } from "./helpers/fixture-rom.js";
 
 const tool = new AssetExtractorTool();

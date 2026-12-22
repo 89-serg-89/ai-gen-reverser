@@ -10,10 +10,10 @@ import {
   type LevelAsset,
   type RemakePack,
   type SpriteAtlas,
-} from "../../src/core/remake-pack.js";
-import { buildGameplayAsset, type GameplayAsset } from "../../src/core/gameplay.js";
-import { INPUT_A, INPUT_RIGHT, INPUT_START } from "../../src/remake/input.js";
-import type { GameReplaySegment } from "../../src/remake/game-runtime.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { buildGameplayAsset, type GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
+import { INPUT_A, INPUT_RIGHT, INPUT_START } from "@ai-gen-reverser/runtime/remake/input.js";
+import type { GameReplaySegment } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 
 export const SYNTHETIC_DEMO_SCRIPT: readonly GameReplaySegment[] = [
   { frames: 2, input: 0 },
@@ -324,8 +324,8 @@ export function buildSyntheticRemakeFixture(): SyntheticRemakeFixture {
 
   const files: Array<{
     path: string;
-    kind: import("../../src/core/remake-pack.js").RemakeAsset["kind"];
-    mediaType: import("../../src/core/remake-pack.js").RemakeAsset["mediaType"];
+    kind: import("@ai-gen-reverser/contracts/remake-pack.js").RemakeAsset["kind"];
+    mediaType: import("@ai-gen-reverser/contracts/remake-pack.js").RemakeAsset["mediaType"];
     bytes: Uint8Array;
   }> = [
     { path: "assets/graphics/title.png", kind: "title-screen", mediaType: "image/png", bytes: makeTitlePng() },

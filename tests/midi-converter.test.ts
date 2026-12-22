@@ -11,8 +11,8 @@ import {
   driverTickSeconds,
   parseGemsSong,
   tempoIncrementFromValue,
-} from "../src/core/midi.js";
-import { MidiConverterTool } from "../src/tools/midi-converter-tool.js";
+} from "@ai-gen-reverser/extractor/core/midi.js";
+import { MidiConverterTool } from "@ai-gen-reverser/extractor/tools/midi-converter-tool.js";
 import { DUNE_PATH, REPO_WORKSPACE, buildFixtureRom, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const tool = new MidiConverterTool();

@@ -3,7 +3,7 @@ import {
   analyzeM68kDisassembly,
   logicAnalysisComments,
   scanRomForSignatureCandidates,
-} from "../src/core/logic.js";
+} from "@ai-gen-reverser/extractor/core/logic.js";
 
 const CONTROLLER_DISASM = [
   "0x00000200      103900a10003  move.b 0xa10003.l, d0",

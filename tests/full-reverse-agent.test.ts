@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { FullReverseAgent } from "../src/agents/full-reverse-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
+import { FullReverseAgent } from "@ai-gen-reverser/extractor/agents/full-reverse-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;

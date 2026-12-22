@@ -6,16 +6,16 @@ import {
   parseToolArguments,
   toOpenAIMessages,
   toOpenAIResponseFormat,
-} from "../src/core/llm-provider.js";
+} from "@ai-gen-reverser/extractor/core/llm-provider.js";
 import {
   LOGIC_FUNCTIONS_STRUCTURED_OUTPUT,
   MUSIC_TRACKS_STRUCTURED_OUTPUT,
   TITLE_SCREEN_STRUCTURED_OUTPUT,
-} from "../src/core/structured-output.js";
-import { Message, Tool } from "../src/types/index.js";
-import { validateLogicFunctionsConfig } from "../src/agents/logic-analyzer-agent.js";
-import { validateMusicTracksConfig } from "../src/agents/sound-hunter-agent.js";
-import { validateSceneConfig } from "../src/agents/asset-hunter-agent.js";
+} from "@ai-gen-reverser/extractor/core/structured-output.js";
+import { Message, Tool } from "@ai-gen-reverser/contracts/types.js";
+import { validateLogicFunctionsConfig } from "@ai-gen-reverser/extractor/agents/logic-analyzer-agent.js";
+import { validateMusicTracksConfig } from "@ai-gen-reverser/extractor/agents/sound-hunter-agent.js";
+import { validateSceneConfig } from "@ai-gen-reverser/extractor/agents/asset-hunter-agent.js";
 
 describe("toOpenAIMessages", () => {
   it("сериализует assistant toolCalls в tool_calls с JSON-строкой аргументов", () => {

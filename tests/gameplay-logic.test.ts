@@ -9,25 +9,25 @@ import {
   validateGameplayConfig,
   validateLogicDataConfig,
   validateGameplayAsset,
-} from "../src/core/gameplay.js";
-import { DataTableTool } from "../src/tools/data-table-tool.js";
-import { GameplayAnalyzerAgent } from "../src/agents/gameplay-analyzer-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
+} from "@ai-gen-reverser/contracts/gameplay.js";
+import { DataTableTool } from "@ai-gen-reverser/extractor/tools/data-table-tool.js";
+import { GameplayAnalyzerAgent } from "@ai-gen-reverser/extractor/agents/gameplay-analyzer-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
 import {
   RemakeLogicRuntime,
   RemakeMemory,
   hexToBytes,
-} from "../src/core/remake-logic.js";
+} from "@ai-gen-reverser/runtime/core/remake-logic.js";
 import {
   parseLogicProgram,
   parseLogicProgramJson,
   parseRemakePack,
   validateLogicProgram,
   validateRemakePack,
-} from "../src/core/remake-pack.js";
-import { exportRemakePack } from "../src/core/remake-export.js";
-import { runM68kEmulator } from "../src/core/m68k-emulator.js";
-import { buildM68kCodeImage, parseM68kDisassembly } from "../src/core/m68k.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
+import { runM68kEmulator } from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
+import { buildM68kCodeImage, parseM68kDisassembly } from "@ai-gen-reverser/extractor/core/m68k.js";
 import { makeTmpWorkspace, REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 /** Собирает 24-битный ROM с кодом по фиксированным адресам (hex-строки). */

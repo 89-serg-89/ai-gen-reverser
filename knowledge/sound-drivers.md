@@ -353,7 +353,7 @@ event immediately.
   Dune main theme). The parser has a `maxSteps` safety limit against
   zero-delay loops.
 
-MIDI conversion (`src/core/midi.ts`, `MidiConverterTool`):
+MIDI conversion (`services/extractor/src/core/midi.ts`, `MidiConverterTool`):
 
 - SMF format 1, PPQ = 480, **20 MIDI ticks per driver tick**.
 - Tempo meta event `FF 51 03 tt tt tt` with
@@ -418,7 +418,7 @@ noteCount, tempoEventCount, durationTicks, durationSeconds, tracks[] }`.
 
 ## 8. `SoundHunterAgent` — music discovery and batch extraction (Stage 4.3)
 
-`src/agents/sound-hunter-agent.ts` implements `SoundHunterAgent` (and
+`services/extractor/src/agents/sound-hunter-agent.ts` implements `SoundHunterAgent` (and
 `AssetHunterAgent.huntSounds` delegates to it). It turns the Stage 4.2
 converter into an agent pipeline:
 
@@ -566,19 +566,19 @@ loop-регион бесконечного цикла `0x64 0x7F ... 0x65` (`loo
 ```
 
 `extract-audio <rom> [track-or-sfx]` собирает единый `SoundBank` JSON
-(`src/core/sound-bank.ts`, `schemaVersion: 2`): `patchSets[]` (`patches[]`,
+(`packages/contracts/src/sound-bank.ts`, `schemaVersion: 2`): `patchSets[]` (`patches[]`,
 `psgInstruments?`, `dacSamples?`, `warnings[]`), `songs[]` (`id`, `kind: music|sfx`,
 `patchSet`, `frameClock`, `durationSeconds`, `loop`,
 `loopStartSeconds?`/`loopEndSeconds?`, `tempoEvents[]`, `notes[]` с
 `startSeconds/endSeconds/pitch/velocity/instrument/pan`, `sfxTriggers[]`,
 `events[]`, `warnings[]`), `warnings[]`. Результат пишется в
 `extracted/<game>/sounds/sound_bank.json`, WAV-рендер (PCM 16-bit stereo,
-44100 Hz, `src/core/audio-synth.ts`) — в `extracted/<game>/sounds/rendered/*.wav`.
+44100 Hz, `packages/runtime/src/core/audio-synth.ts`) — в `extracted/<game>/sounds/rendered/*.wav`.
 `SoundHunterAgent` при наличии `sounds.patches` также пишет `sound_bank.json`
 и возвращает `soundBankPath`/`sfx`/`patchSets`. `extract-midi`/`extract-music`
 продолжают сохранять MIDI.
 
-Ограничения синтезатора (`src/core/audio-synth.ts`): это детерминированная
+Ограничения синтезатора (`packages/runtime/src/core/audio-synth.ts`): это детерминированная
 приближённая модель. Моделируются FM-алгоритмы 0..7 (alg 6: `(O1→O2)+O3+O4`),
 feedback, DT/MUL, TL (0.75 дБ/ед.), дБ-огибающие AR/D1R/D2R/D1L/RR (D1R=0 и
 D2R=0 удерживают уровень, D1L до −93 дБ, release-хвост не обрезается через

@@ -5,8 +5,8 @@ import {
   callGraphSummary,
   extractM68kCallSites,
   type CallGraphFunctionInput,
-} from "../src/core/call-graph.js";
-import { convertM68kToTypeScript, parseM68kDisassembly, resolveDirectTransferTarget } from "../src/core/m68k.js";
+} from "@ai-gen-reverser/extractor/core/call-graph.js";
+import { convertM68kToTypeScript, parseM68kDisassembly, resolveDirectTransferTarget } from "@ai-gen-reverser/extractor/core/m68k.js";
 
 function r2Line(address: number, bytes: string, asm: string): string {
   return `0x${address.toString(16).padStart(8, "0")}      ${bytes}  ${asm}`;

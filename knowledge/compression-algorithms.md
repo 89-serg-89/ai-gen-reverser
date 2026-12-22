@@ -1,6 +1,6 @@
 ﻿# Алгоритмы сжатия graphics-данных Sega Genesis (Этап 6)
 
-Детерминированные декодеры реализованы в `src/core/gfx.ts` и доступны через `TileDecoderTool`
+Детерминированные декодеры реализованы в `services/extractor/src/core/gfx.ts` и доступны через `TileDecoderTool`
 (`format` в `graphics.titleScreen.tiles` / `planes[]` конфига игры или в аргументах инструмента):
 
 | `format`     | Что сжимает                                  | Выход декодера                         |

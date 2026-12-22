@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { DisassemblerTool } from "../src/tools/disassembler-tool.js";
+import { DisassemblerTool } from "@ai-gen-reverser/extractor/tools/disassembler-tool.js";
 import { makeTmpWorkspace, hasRadare2, DUNE_PATH, REPO_WORKSPACE, ENTRY_POINT } from "./helpers/fixture-rom.js";
 
 const tool = new DisassemblerTool();

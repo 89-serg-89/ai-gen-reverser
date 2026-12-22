@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { CommandTool } from "../src/tools/command-tool.js";
+import { CommandTool } from "@ai-gen-reverser/extractor/tools/command-tool.js";
 import { removeDirQuietly } from "./helpers/fixture-rom.js";
 
 let appRoot: string;

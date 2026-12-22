@@ -4,9 +4,9 @@
 
 Extract once → Remake Pack → Runtime.
 
-- **Экспорт (Node)**: `src/core/remake-export.ts` читает `workspace/extracted/<game>/manifest.json` и уже извлечённые ассеты (PNG заглавного экрана, `palette.json`, MIDI, TS-функции логики), копирует их в `workspace/extracted/<game>/remake/assets/` и пишет `remake/pack.json`. ROM, radare2 и LLM не нужны.
-- **Remake Pack (данные)**: версионируемый JSON (`schemaVersion: 1`) по zod-схеме `src/core/remake-pack.ts`. Содержит `game`, `title?`, `viewport`, `palettes`, `tilesets`, `sprites`, `scenes`, `levels`, `audio`, `logic`, `assets`, `warnings`. Пути ассетов — безопасные относительные POSIX-пути внутри пака; `romPath` и байты ROM в пак не попадают. Невалидный/частичный пак отклоняется с понятными ошибками (`RemakePackValidationError`), а отсутствующие при экспорте ассеты дают `warnings` и деградацию (например, пустой `scenes`).
-- **Runtime (браузер)**: `src/remake/` не импортирует Node-модули. Читает только пак и ассеты. Сборка `npm run build:web` встраивает пак и ассеты (data URL) в `dist/web/runtime.js` + `dist/web/index.html`; страница открывается без сервера, Node.js и ROM.
+- **Экспорт (Node)**: `services/builder/src/remake-export.ts` читает `workspace/extracted/<game>/manifest.json` и уже извлечённые ассеты (PNG заглавного экрана, `palette.json`, MIDI, TS-функции логики), копирует их в `workspace/extracted/<game>/remake/assets/` и пишет `remake/pack.json`. ROM, radare2 и LLM не нужны.
+- **Remake Pack (данные)**: версионируемый JSON (`schemaVersion: 1`) по zod-схеме `packages/contracts/src/remake-pack.ts`. Содержит `game`, `title?`, `viewport`, `palettes`, `tilesets`, `sprites`, `scenes`, `levels`, `audio`, `logic`, `assets`, `warnings`. Пути ассетов — безопасные относительные POSIX-пути внутри пака; `romPath` и байты ROM в пак не попадают. Невалидный/частичный пак отклоняется с понятными ошибками (`RemakePackValidationError`), а отсутствующие при экспорте ассеты дают `warnings` и деградацию (например, пустой `scenes`).
+- **Runtime (браузер)**: `packages/runtime/src/remake/` не импортирует Node-модули. Читает только пак и ассеты. Сборка `npm run build:web` встраивает пак и ассеты (data URL) в `dist/web/runtime.js` + `dist/web/index.html`; страница открывается без сервера, Node.js и ROM.
 
 ## Команды
 
@@ -42,7 +42,7 @@ node scripts/build-web.mjs sonic
 | `assets` | `[{ path, kind, mediaType, bytes, sha256 }]` | все бинарные/текстовые ассеты пака |
 | `warnings` | предупреждения экспорта/манифеста | — |
 
-## Рантайм-каркас (`src/remake/`)
+## Рантайм-каркас (`packages/runtime/src/remake/`)
 
 - `pack-loader.ts` — `loadRemakePack`, `createMapAssetStore`, `findMissingPackAssets`, `resolveScene` (сцена по id или первая `kind: "title"`).
 - `game-loop.ts` — `FixedStepLoop` с шагом 1/60 с и обрезкой долгого кадра (`maxFrameSeconds`, по умолчанию 0.25 с); детерминирован по последовательности `deltaSeconds`.
@@ -127,11 +127,11 @@ node scripts/build-web.mjs sonic
 ## Логика как исполняемая модель и данные игры (Этап 7.5)
 
 - **Программа логики (`extracted/<game>/logic/program.json`)** — версионируемый JSON (`remakeLogicProgramSchema`, `schemaVersion: 1`, `game`, `functions[{ key, name, address, endAddress, instructionCount, codeHex }]`, `unresolvedTargets`, `warnings`). `LogicAnalyzerAgent` (и `TeamLeadAgent`/`analyze-logic`) собирает `codeHex` из `buildM68kCodeImage` (только байты окна функции, не ROM целиком) и пишет файл рядом с `.ts`; `remake` копирует его в `assets/logic/program.json` и ставит `logic.program`.
-- **Исполняемая модель (`src/core/remake-logic.ts`, браузерно-безопасно)**:
+- **Исполняемая модель (`packages/runtime/src/core/remake-logic.ts`, браузерно-безопасно)**:
   - `RemakeMemory` (`M68kMemoryBus`): 64KB work RAM `0xFF0000–0xFFFFFF`, загружаемые регионы кода/данных по оригинальным адресам, контроллеры `0xA10003/05/07`, I/O-бэкенд `{ readController?, readVdp?/writeVdp?, readSound?/writeSound?, read?, write?, onFrame? }`, `tickFrame()` (счётчик VBlank в RAM, по умолчанию `0xFF0006`, + `onFrame`), снимки RAM (`snapshotRamBase64`), `ioReadList`/`ioWriteList`.
   - `RemakeLogicRuntime(program, options)`: загружает окна кода функций в `RemakeMemory` и вызывает функцию по ключу/имени/адресу через `callFunction(target, { maxSteps?, maxCycles?, registers?, preserveRegisters? })`. Исполнение идёт тем же детерминированным `M68kState` (подмножество 68000, что и у эмулятора): реальные `JSR`/`BSR`/`RTS` между функциями по адресам, прямые и косвенные `JMP (An)`/`JSR (An)`, jump-таблицы через `loadDataRegion(address, bytes)`; `RTS` на сентинел `0` завершает вызов (`stopReason: "returned"`), возвращаются регистры/флаги/`trace`/предупреждения. Неподдерживаемые инструкции/выход за окно кода дают останов (`unsupported-opcode`/`address-error`), а не молчаливый `TODO`.
   - Тот же сценарий в `runM68kEmulator` (ROM + `initialMemory` + `inputFrames`) даёт идентичные RAM/регистры — это используется в тестах как эталонная сверка.
-- **Данные игры (`src/core/gameplay.ts`)** — секции конфига:
+- **Данные игры (`packages/contracts/src/gameplay.ts`)** — секции конфига:
   - `gameplay`: `entities` (статы/спрайт/фракция/speed/attackRange/размеры), `initialState` (`level?`, `entities[{ id?, type, x, y, stats? }]`, `variables`), `rules` (`player?`, `damageFormula?`, `victoryCondition?`, `defeatCondition?`);
   - `logic.data`: `tables` (`{ address, entrySize, count, fields[{ name, offset, type }] }`, типы `u8/i8/u16/i16/u32/i32`), `constants`, `entryPoints` (`{ function? | address?, description? }`);
   - `node dist/index.js extract-data-table <rom> [table]` (`DataTableTool`, `extract_data_table`) → `extracted/<game>/logic/data_tables.json`; `node dist/index.js analyze-gameplay <rom>` (`GameplayAnalyzerAgent`) → `extracted/<game>/gameplay/gameplay.json` (`gameplayAssetSchema`); `extract-all` запускает агента, если секции заданы; `remake` копирует файл в `assets/gameplay/gameplay.json` и ставит `logic.gameplay`. Битые/несовпадающие файлы → `warnings` и деградация пака.
@@ -149,11 +149,11 @@ node scripts/build-web.mjs sonic
 - Экспорт `remake <game>` копирует `sound_bank.json` в `assets/sounds/`, заполняет
   `audio.soundBank`, `audio.sfx[]` и `audio.patches[]`; сцена выбирает музыку через `scene.music`
   (id песни SoundBank). MIDI-треки остаются в `audio.tracks[]`.
-- Рантайм (`src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл с возвратом в
+- Рантайм (`packages/runtime/src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл с возвратом в
   `loopStartSeconds`/`resetToLoop()`, смена/пауза), SFX по событиям и громкостью, применяет один
   мягкий лимитер на общем выходе; `attachBrowserAudioOutput` подключает его к WebAudio
   (`AudioWorkletNode` с fallback на AudioBuffer, `resume()` по первому жесту).
-  `src/core/audio-synth.ts` — общий детерминированный синтезатор для Node-WAV (44100 Гц) и
+  `packages/runtime/src/core/audio-synth.ts` — общий детерминированный синтезатор для Node-WAV (44100 Гц) и
   браузера: FM-алгоритмы 0..7 (alg 6 исправлен), feedback, DT/MUL, TL 0.75 дБ/ед., огибающие в
   дБ-домене (D1R=0/D2R=0 удерживают, D1L до −93 дБ, release не обрезается через 0.35 с), KS,
   LFO enable/rate, AMS/FMS, стерео-биты `panFms`, PSG tone/noise с 4-битным аттенюатором
@@ -167,7 +167,7 @@ node scripts/build-web.mjs sonic
 
 ## Игровой слой и вертикальный срез (Этап 7.6)
 
-- **`src/remake/game-runtime.ts`** (браузерно-безопасно, без Node/DOM):
+- **`packages/runtime/src/remake/game-runtime.ts`** (браузерно-безопасно, без Node/DOM):
   - `GameRuntime(definition)` — детерминированный конечный автомат фаз:
     `boot → title → menu → level ⇄ pause → victory/gameOver → рестарт/возврат`.
     Ввод — битовая маска `INPUT_*`, «нажатие» определяется по фронту (бит появился
@@ -197,7 +197,7 @@ node scripts/build-web.mjs sonic
   - `runGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })`,
     `replayInputAt(script, step)`, `replayLength(script)` — детерминированные скриптованные
     прогоны (фиксированные отрезки `{ frames, input }`), основа для 7.7 и `?demo=1`.
-- **Адаптеры `src/games/`**:
+- **Адаптеры `packages/runtime/src/games/`**:
   - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
     выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и
     констант/переменных (`goalX/Y/Width/Height`, `missionMs`), выбирает level-сцену/ассет
@@ -215,7 +215,7 @@ node scripts/build-web.mjs sonic
 - **Рантайм/браузер**: `entity-renderer.ts` рисует сущности из атласов (`drawAtlasFrame`,
   анимация по `animationMs`, камера, origin, hflip) и снаряды; `overlay.ts` — HUD-панель
   с полупрозрачным фоном и подсказками; текст рисуется встроенным пиксельным шрифтом 5x7
-  (`src/remake/pixel-font.ts`, `fillRect`-пиксели, ASCII + кириллица, перенос по словам),
+  (`packages/runtime/src/remake/pixel-font.ts`, `fillRect`-пиксели, ASCII + кириллица, перенос по словам),
   а не `fillText`, поэтому строки HUD остаются чёткими при целочисленном масштабировании
   канваса и не зависят от системных шрифтов; `logic-bridge.ts` (`GameLogicBridge`) на каждом кадре
   уровня передаёт маску ввода в контроллер `RemakeMemory` и вызывает entry point `input`
@@ -229,7 +229,7 @@ node scripts/build-web.mjs sonic
 
 ## Дифференциальная валидация и регрессии (Этап 7.7)
 
-- **`src/core/remake-validation.ts`** (браузерно-безопасно, без Node-зависимостей):
+- **`packages/runtime/src/core/remake-validation.ts`** (браузерно-безопасно, без Node-зависимостей):
   - `recordGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })` — покадровая
     трасса `GameReplayTrace` (`schemaVersion: 1`, `frames[{ step, events, snapshot }]`,
     агрегированные `events`, `eventSummary`, `finalSnapshot`, 64-битный FNV-1a `hash`);
@@ -242,12 +242,12 @@ node scripts/build-web.mjs sonic
     поля `romPath`/`romFile` в JSON, внешние URL в `pack.json`/текстовых ассетах,
     бюджеты размеров (`DEFAULT_REMAKE_SIZE_BUDGETS`: `pack.json` 1 МБ, суммарно 8 МБ,
     один ассет 4 МБ) и статистика `bytes` по каждому ассету.
-- **Отладочный мост `window.__remakeDebug`** (только чтение) в `src/remake/main.ts`:
+- **Отладочный мост `window.__remakeDebug`** (только чтение) в `packages/runtime/src/remake/main.ts`:
   `getSnapshot`, `getPhase`, `getEvents`, `getStatus`, `getError`, `getFixedSteps`,
   `getLogicState`, `getAudioState` — используется headless-валидацией; события,
   применённые к аудио/игре, дополнительно копятся в `recordedEvents`.
 - **Headless-рантайм (`tests/helpers/headless-remake.ts`)** — аналог Playwright без
-  браузера: Vite собирает реальный IIFE-бандл `src/remake/main.ts` в память с виртуальным
+  браузера: Vite собирает реальный IIFE-бандл `packages/runtime/src/remake/main.ts` в память с виртуальным
   паком (`virtual:remake-bundle`), код исполняется в `node:vm` с детерминированными
   DOM/Canvas2D/Image/RAF/fetch-моками. Canvas-мок программно растеризует `fillRect`,
   `drawImage` (source/dest rect, translate/scale, flips, alpha-blend), `putImageData`,
@@ -275,11 +275,11 @@ node scripts/build-web.mjs sonic
 
 ## Экспорт, упаковка и публикация (Этап 7.8)
 
-- **`src/core/remake-build.ts`** (Node-only) — публикационная сборка:
+- **`services/builder/src/remake-build.ts`** (Node-only) — публикационная сборка:
   - `buildRemakeWeb({ game?, workspaceRoot?, warnings? })` экспортирует Remake Pack
     (`exportRemakePack`) и собирает всё в `workspace/extracted/<game>/remake/web/`:
-    `runtime.js` (IIFE-бандл `src/remake/main.ts` через Vite, с встроенным паком и
-    ассетами как data URL), `index.html` (шаблон `src/remake/index.html` с
+    `runtime.js` (IIFE-бандл `packages/runtime/src/remake/main.ts` через Vite, с встроенным паком и
+    ассетами как data URL), `index.html` (шаблон `packages/runtime/src/remake/index.html` с
     `<script src="./runtime.js"></script>`) и `build.json`.
   - `build.json` (`schemaVersion: 1`, `game`, `title?`, `pack: "pack.json"`,
     `packSha256`, `embedded { assets, assetBytes, dataUrlBytes }`,
@@ -303,7 +303,7 @@ node scripts/build-web.mjs sonic
     алиас `remake`: только экспорт `extracted/<game>/remake/pack.json` + `assets/...`,
     без сборки рантайма. `npm run build:web`/`play` по-прежнему собирают `dist/web`
     (`scripts/build-web.mjs`) для быстрого запуска на хосте.
-- **Предпросмотр и связка с `web`-просмотрщиком** (`src/web/server.ts`/`pages.ts`):
+- **Предпросмотр и связка с `web`-просмотрщиком** (`services/studio/src/server.ts`/`pages.ts`):
   - Маршрут `/remake/<game>/` раздаёт `extracted/<game>/remake/web/index.html`, а
     `/remake/<game>/<file>` — только файлы из `remake/web/` с белым списком расширений
     (`.html`, `.js`, `.json`, `.css`, `.png`, `.wasm`) через общий `resolveSafe`
@@ -325,18 +325,18 @@ node scripts/build-web.mjs sonic
 
 ### Итог: формат Remake Pack и архитектура рантайма
 
-- **Remake Pack** (`src/core/remake-pack.ts`, `schemaVersion: 1`, zod-валидация):
+- **Remake Pack** (`packages/contracts/src/remake-pack.ts`, `schemaVersion: 1`, zod-валидация):
   `game`, `title?`, `viewport`, `palettes[]`, `tilesets[]`, `sprites[]` (PNG+JSON
   атласа), `scenes[]` (title/menu/level, фон/музыка/спрайты/`levelId`), `levels[]`
   (JSON тайлового уровня), `audio { tracks[], sfx[], patches[], soundBank? }`,
   `logic { functions[], callGraph?, program?, gameplay? }`, `assets[]` (path/kind/
   mediaType/bytes/sha256), `warnings[]`. Все ссылки — на безопасные относительные пути
   внутри пака; ROM/`romPath` отсутствуют.
-- **Рантайм** (`src/remake/`, без Node/LLM/сети): Canvas 2D 320×224 с целочисленным
+- **Рантайм** (`packages/runtime/src/remake/`, без Node/LLM/сети): Canvas 2D 320×224 с целочисленным
   масштабированием и фиксированным шагом 1/60 с; загрузка пака/ассетов из встроенного
   бандла; сцены/спрайты/уровни (`sprite-runtime.ts`, `level-renderer.ts`,
   `level-runtime.ts`); `GameRuntime` (фазы boot→title→menu→level⇄pause→victory/
-  gameOver, сущности/физика/камера/правила/HUD/события) и адаптеры `src/games/`
+  gameOver, сущности/физика/камера/правила/HUD/события) и адаптеры `packages/runtime/src/games/`
   (Dune + generic); исполняемая логика `RemakeLogicRuntime`/`GameLogicBridge` (M68k-
   интерпретатор `M68kState` + `RemakeMemory`); звук `AudioEngine`/`SongSynthesizer`
   (YM2612 FM + SN76489 PSG + DAC, WebAudio AudioWorklet/fallback); `?demo=1` —
@@ -346,14 +346,14 @@ node scripts/build-web.mjs sonic
   окно, точные тайминги 68k/Z80 и YM2612 (SSG-EG/special mode) не моделируются;
   логика исполняется окнами инструкций из плана (`program.json`), а мост передаёт ввод
   в entry point `input`, не заменяя игровую физику; новые игры требуют описания секций
-  конфига (и при необходимости адаптера в `src/games/`).
+  конфига (и при необходимости адаптера в `packages/runtime/src/games/`).
 - **Как добавить игру**: (1) описать адреса/форматы в
   `workspace/games-configs/<game>.json` (минимум `graphics.titleScreen`; далее
   `graphics.sprites`, `levels`, `sounds.music/sfx/patches`, `logic.functions/data`,
   `gameplay`, `remake`); (2) выполнить `inspect`/`full-reverse`/`extract-all`, при
   необходимости `extract-audio`, `analyze-gameplay`; (3) `build-remake <game>`
   (или `build-remake <game> --serve` для предпросмотра); (4) для нестандартной игры —
-  зарегистрировать адаптер в `src/games/index.ts` (generic-адаптер покрывает игры с
+  зарегистрировать адаптер в `packages/runtime/src/games/index.ts` (generic-адаптер покрывает игры с
   `gameplay.json` и level-сценой); (5) для реального ROM опционально прогнать
   `tests/remake-validation.test.ts` (skipIf-тест) и аудит пака.
 - **Тесты 7.8**: `tests/remake-build.test.ts` (сборка/`build.json`/детерминизм,

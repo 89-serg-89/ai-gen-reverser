@@ -3,8 +3,8 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { PNG } from "pngjs";
-import { AssetHunterAgent } from "../src/agents/asset-hunter-agent.js";
-import { sharedContext } from "../src/core/shared-context.js";
+import { AssetHunterAgent } from "@ai-gen-reverser/extractor/agents/asset-hunter-agent.js";
+import { sharedContext } from "@ai-gen-reverser/extractor/core/shared-context.js";
 import { DUNE_PATH, REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 let prev: string | undefined;

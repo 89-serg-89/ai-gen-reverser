@@ -5,7 +5,7 @@ import {
   decodeKosinski,
   decodeKosinskiWithInfo,
   decodeNemesis,
-} from "../src/core/gfx.js";
+} from "@ai-gen-reverser/extractor/core/gfx.js";
 import {
   loadGoldenCompression,
   type CompressionGoldenVector,

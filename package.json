@@ -4,8 +4,12 @@
   "description": "AI agents system for reverse engineering Sega Genesis ROMs",
   "type": "module",
   "main": "dist/index.js",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -b tsconfig.json",
     "dev": "node --loader ts-node/esm src/index.ts",
     "start": "node dist/index.js",
     "inspect": "node dist/index.js inspect",
@@ -28,6 +32,7 @@
     "build:web": "npm run build && node scripts/build-web.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:boundaries": "vitest run tests/boundaries.test.ts",
     "typecheck": "tsc -p tests/tsconfig.json"
   },
   "keywords": [

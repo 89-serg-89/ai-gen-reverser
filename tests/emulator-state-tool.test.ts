@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { EmulatorStateTool } from "../src/tools/emulator-state-tool.js";
+import { EmulatorStateTool } from "@ai-gen-reverser/extractor/tools/emulator-state-tool.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 let ws: ReturnType<typeof makeTmpWorkspace>;

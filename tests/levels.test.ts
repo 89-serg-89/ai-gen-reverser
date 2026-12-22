@@ -10,19 +10,19 @@ import {
   validateLevel,
   validateRemakePack,
   type LevelAsset,
-} from "../src/core/remake-pack.js";
-import { buildLevelFromConfig } from "../src/core/levels.js";
-import { exportRemakePack } from "../src/core/remake-export.js";
-import type { LevelConfig } from "../src/types/index.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { buildLevelFromConfig } from "@ai-gen-reverser/extractor/core/levels.js";
+import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
+import type { LevelConfig } from "@ai-gen-reverser/contracts/types.js";
 import {
   LevelExtractorTool,
   validateLevelConfig,
   validateLevelConfigs,
-} from "../src/tools/level-extractor-tool.js";
+} from "@ai-gen-reverser/extractor/tools/level-extractor-tool.js";
 import {
   applyPaletteCycles,
   renderLevelFrame,
-} from "../src/remake/level-renderer.js";
+} from "@ai-gen-reverser/runtime/remake/level-renderer.js";
 import {
   advanceLevelRuntime,
   clampLevelCamera,
@@ -33,8 +33,8 @@ import {
   moveLevelRect,
   renderLevelRuntime,
   setLevelCamera,
-} from "../src/remake/level-runtime.js";
-import { INPUT_LEFT, INPUT_RIGHT } from "../src/remake/input.js";
+} from "@ai-gen-reverser/runtime/remake/level-runtime.js";
+import { INPUT_LEFT, INPUT_RIGHT } from "@ai-gen-reverser/runtime/remake/input.js";
 import { buildFixtureRom, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 // ---- Синтетическая фикстура уровня ----

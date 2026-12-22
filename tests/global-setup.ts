@@ -6,5 +6,5 @@ import * as path from "path";
 export default function setup(): void {
   const repoRoot = process.cwd();
   const tscBin = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
-  execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync(process.execPath, [tscBin, "-b", "tsconfig.json"], { cwd: repoRoot, stdio: "pipe" });
 }

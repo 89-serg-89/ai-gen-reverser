@@ -9,7 +9,7 @@ import {
   parseSpriteAtlasJson,
   validateSpriteAtlas,
   validateRemakePack,
-} from "../src/core/remake-pack.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
 import {
   buildSpriteAtlas,
   buildSpriteAtlasFromConfig,
@@ -19,10 +19,10 @@ import {
   parseSatTable,
   readPaletteLinesFromRom,
   type SatEntry,
-} from "../src/core/sprites.js";
-import { exportRemakePack } from "../src/core/remake-export.js";
-import type { RGB } from "../src/core/gfx.js";
-import { SpriteExtractorTool, validateSpriteConfigs } from "../src/tools/sprite-extractor-tool.js";
+} from "@ai-gen-reverser/extractor/core/sprites.js";
+import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
+import type { RGB } from "@ai-gen-reverser/extractor/core/gfx.js";
+import { SpriteExtractorTool, validateSpriteConfigs } from "@ai-gen-reverser/extractor/tools/sprite-extractor-tool.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import {
   advanceSceneSprites,
@@ -34,8 +34,8 @@ import {
   drawSceneWithSprites,
   resolveSpriteAnimationFrame,
   sortSceneSprites,
-} from "../src/remake/sprite-runtime.js";
-import type { RemakeDrawContext } from "../src/remake/renderer.js";
+} from "@ai-gen-reverser/runtime/remake/sprite-runtime.js";
+import type { RemakeDrawContext } from "@ai-gen-reverser/runtime/remake/renderer.js";
 
 function makeTiles(patterns: number[][]): Buffer {
   const tiles = Buffer.alloc(patterns.length * 32);

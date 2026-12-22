@@ -9,15 +9,15 @@ import {
   parseRemakePack,
   parseRemakePackJson,
   validateRemakePack,
-} from "../src/core/remake-pack.js";
-import { exportRemakePack } from "../src/core/remake-export.js";
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
 import {
   createMapAssetStore,
   findMissingPackAssets,
   loadRemakePack,
   resolveScene,
-} from "../src/remake/pack-loader.js";
-import { FixedStepLoop } from "../src/remake/game-loop.js";
+} from "@ai-gen-reverser/runtime/remake/pack-loader.js";
+import { FixedStepLoop } from "@ai-gen-reverser/runtime/remake/game-loop.js";
 import {
   INPUT_A,
   INPUT_DOWN,
@@ -29,8 +29,8 @@ import {
   attachKeyboardInput,
   gamepadMask,
   keyboardCodeToButton,
-} from "../src/remake/input.js";
-import { computeIntegerScale, drawScene, type RemakeDrawContext } from "../src/remake/renderer.js";
+} from "@ai-gen-reverser/runtime/remake/input.js";
+import { computeIntegerScale, drawScene, type RemakeDrawContext } from "@ai-gen-reverser/runtime/remake/renderer.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 function minimalPack(overrides: Record<string, unknown> = {}): Record<string, unknown> {
