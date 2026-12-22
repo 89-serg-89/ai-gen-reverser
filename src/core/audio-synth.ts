@@ -16,7 +16,6 @@ import type {
   DacSample,
   FmOperator,
   FmPatch,
-  PsgInstrument,
   PsgPatch,
   SoundBank,
   SoundBankNote,
@@ -29,7 +28,6 @@ import { DEFAULT_DAC_SAMPLE_RATE } from "./sound-bank.js";
 export const DEFAULT_SYNTH_SAMPLE_RATE = 44100;
 export const PSG_CLOCK_HZ = 3579545;
 const DEFAULT_LOOP_FADE_SECONDS = 0.005;
-const MAX_EG_DB = 96;
 
 const SINE_SIZE = 4096;
 const SINE_TABLE = (() => {
@@ -87,15 +85,26 @@ export function softLimitSample(value: number): number {
   return sign * (0.85 + 0.15 * Math.tanh((magnitude - 0.85) / 0.15));
 }
 
-/** GEMS volume (1..127) → нелинейный gain без насыщения на 64. */
+/**
+ * Громкость velocity (1..127, 127 — громко) → gain без насыщения на 64.
+ * Оставлено как общая кривая громкости; GEMS-ноты FM используют точную
+ * модель драйвера (затухание TL несущих, см. gemsCarrierTl).
+ */
 export function velocityGain(velocity: number): number {
   const v = clamp(velocity, 0, 127) / 127;
   return Math.pow(v, 1.5);
 }
 
-function tlGain(tl: number): number {
-  const attenuation = clamp(tl, 0, 255) * 0.75;
-  return Math.pow(10, -attenuation / 20);
+/**
+ * Драйвер Dune GEMS (0x15D2) при key-on масштабирует TL несущих операторов:
+ *   effectiveTl = tl + floor(2 * (127 - tl) * volume / 256),
+ * где volume = clamp(global + channel, 0, 127) — это ЗАТУХАНИЕ (0 — громко,
+ * 127 — почти тишина), а не громкость. В SoundBank velocity = 127 - volume.
+ */
+export function gemsCarrierTl(tl: number, velocity: number): number {
+  const baseTl = clamp(tl, 0, 127);
+  const attenuation = clamp(127 - clamp(velocity, 1, 127), 0, 127);
+  return Math.min(127, baseTl + Math.floor((2 * (127 - baseTl) * attenuation) / 256));
 }
 
 /** Поправка detune (DT1) и множитель оператора. */
@@ -108,121 +117,162 @@ function operatorFrequency(pitch: number, dtMul: number, pitchModSemitones = 0):
 }
 
 // ---------------------------------------------------------------------------
-// YM2612 envelope generator (дБ-домен)
+// YM2612 envelope generator (10-битный счётчик затухания, как в ymfm/OPN)
 // ---------------------------------------------------------------------------
 
+/** Частота клока EG YM2612: внутренние 53267 Гц / 3 (делитель OPN). */
+const ENV_CLOCK_HZ = 53267 / 3;
+/** Один шаг 10-битного затухания: 96 дБ / 1023 ≈ 0.09375 дБ (TL-шаг = 8 шагов). */
+const ENV_UNIT_DB = 96 / 1024;
+const EG_MAX_ATT = 0x3ff;
+
+const ATTENUATION_INCREMENT_TABLE = [
+  0x00000000, 0x00000000, 0x10101010, 0x10101010,
+  0x10101010, 0x10101010, 0x11101110, 0x11101110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x10101010, 0x10111010, 0x11101110, 0x11111110,
+  0x11111111, 0x21112111, 0x21212121, 0x22212221,
+  0x22222222, 0x42224222, 0x42424242, 0x44424442,
+  0x44444444, 0x84448444, 0x84848484, 0x88848884,
+  0x88888888, 0x88888888, 0x88888888, 0x88888888,
+];
+
+function attenuationIncrement(rate: number, index: number): number {
+  return (ATTENUATION_INCREMENT_TABLE[clamp(rate, 0, 63)] >>> (4 * index)) & 0x0f;
+}
+
 /**
- * Приблизительная таблица времени полного свинга 96 дБ для внутренней EG-скорости
- * (1..63): rate 31 ≈ 33 мс, rate 15 ≈ 0.53 с, rate 4 ≈ 3.6 с, rate 1 ≈ 6 с.
- * rate=0 означает «без изменения» (удержание/бесконечность).
+ * Среднее время полного свинга 96 дБ для 6-битной EG-скорости (1..63)
+ * по таблице инкрементов ymfm/OPN. rate=0 — без изменения (Infinity).
  */
 export function egRateSecondsToFullSwing(rate: number): number {
   if (rate <= 0) return Infinity;
-  return 6.0 * Math.pow(2, -(rate - 1) / 4);
+  const r = clamp(Math.round(rate), 0, 63);
+  let sum = 0;
+  for (let index = 0; index < 8; index++) sum += attenuationIncrement(r, index);
+  const average = sum / 8;
+  if (average <= 0) return Infinity;
+  const shift = r >> 2;
+  const gating = shift <= 11 ? Math.pow(2, 11 - shift) : 1;
+  const perClock = average / gating;
+  return 1024 / perClock / ENV_CLOCK_HZ;
 }
 
-function effectiveEgRate(regRate: number, ksAr: number, pitch: number): number {
-  const rate = clamp(regRate, 0, 31);
-  if (rate === 0) return 0;
-  const ks = (ksAr >> 6) & 0x03;
-  const ksr = (ksAr >> 5) & 0x01;
-  const keyCode = Math.max(0, Math.floor((pitch + 12) / 12));
-  const keyScale = ksr ? keyCode >> (3 - ks) : 0;
-  return clamp(rate + keyScale, 1, 63);
+function opKeycode(pitch: number): number {
+  const note = pitch - 12; // driverNote: 0x30 = C4 (MIDI 60)
+  const block = clamp(Math.floor(note / 12), 0, 7);
+  const semitone = ((note % 12) + 12) % 12;
+  // YM2612 FNUM-таблица драйвера (0x116A): 0x284 * 2^(s/12); keycode = block*4 + FNUM[10:8].
+  const fnum = 0x284 * Math.pow(2, semitone / 12);
+  const fnumHigh = clamp(Math.floor(fnum / 256), 0, 7);
+  return clamp(block * 4 + fnumHigh, 0, 31);
+}
+
+/** 6-битная EG-скорость OPN: rawRate*2 + keycode>>(KS^3), как в ymfm. */
+function effectiveEgRate(rawRate: number, ksrBits: number, ksrval: number): number {
+  if (rawRate <= 0) return 0;
+  return Math.min(63, rawRate * 2 + ksrval);
 }
 
 interface OperatorState {
   phase: number;
   prevOut: number;
-  /** Текущее затухание, дБ: 0 = максимум, 96 = тишина. */
-  attenDb: number;
-  stage: "attack" | "decay1" | "decay2" | "release" | "off";
+  /** 10-битное затухание 0..0x3ff (0 = максимум, 0x3ff ≈ 96 дБ). */
+  envAtten: number;
+  stage: "attack" | "decay" | "sustain" | "release" | "off";
   dtMul: number;
   tl: number;
   arRate: number;
   d1rRate: number;
   d2rRate: number;
   rrRate: number;
-  sustainDb: number;
+  sustainUnits: number;
+  envCounter: number;
+  envClockPhase: number;
 }
 
 function makeOperator(patchOp: FmOperator, pitch: number): OperatorState {
   const ksAr = patchOp.ksAr;
+  const ksrBits = (ksAr >> 6) & 0x03;
+  const keycode = opKeycode(pitch);
+  const ksrval = keycode >> (ksrBits ^ 3);
   const arReg = ksAr & 0x1f;
   const d1rReg = patchOp.amD1r & 0x1f;
   const d2rReg = patchOp.d2r & 0x1f;
   const d1l = (patchOp.d1lRr >> 4) & 0x0f;
   const rrReg = patchOp.d1lRr & 0x0f;
-  const arRate = effectiveEgRate(arReg, ksAr, pitch);
+  const arRate = effectiveEgRate(arReg, ksrBits, ksrval);
+  // D1L: 4 бита, но 15 трактуется как 31 (5 бит), затем <<5.
+  let sustainLevel = d1l;
+  sustainLevel |= (sustainLevel + 1) & 0x10;
+  const sustainUnits = sustainLevel << 5;
   return {
     phase: 0,
     prevOut: 0,
-    attenDb: MAX_EG_DB,
-    stage: arRate === 0 ? "off" : "attack",
+    // При AR>=62 атака мгновенная (как EG_ATTACK_FULL в ymfm).
+    envAtten: arReg > 0 && arRate >= 62 ? 0 : EG_MAX_ATT,
+    stage: arReg > 0 ? "attack" : "off",
     dtMul: patchOp.dtMul,
     tl: patchOp.tl,
     arRate,
-    d1rRate: effectiveEgRate(d1rReg, ksAr, pitch),
-    d2rRate: effectiveEgRate(d2rReg, ksAr, pitch),
-    rrRate: rrReg === 0 ? 1 : clamp(rrReg * 2, 1, 63),
-    // D1L — экспоненциальный уровень: 15 → почти −93 дБ.
-    sustainDb: d1l * 6.2,
+    d1rRate: effectiveEgRate(d1rReg, ksrBits, ksrval),
+    d2rRate: effectiveEgRate(d2rReg, ksrBits, ksrval),
+    rrRate: Math.min(63, rrReg * 4 + 2 + ksrval),
+    sustainUnits,
+    envCounter: 0,
+    envClockPhase: 0,
   };
 }
 
-function advanceEnvelope(op: OperatorState, dt: number): void {
-  switch (op.stage) {
-    case "attack": {
-      if (op.arRate === 0) {
-        op.stage = "off";
-        break;
-      }
-      const seconds = egRateSecondsToFullSwing(op.arRate);
-      op.attenDb -= (MAX_EG_DB * dt) / seconds;
-      if (op.attenDb <= 0) {
-        op.attenDb = 0;
-        op.stage = "decay1";
-      }
-      break;
-    }
-    case "decay1": {
-      if (op.d1rRate === 0) {
-        // D1R=0 — без затухания на первой стадии.
-        op.stage = "decay2";
-        break;
-      }
-      if (op.attenDb >= op.sustainDb) {
-        op.stage = "decay2";
-        break;
-      }
-      const seconds = egRateSecondsToFullSwing(op.d1rRate);
-      op.attenDb = Math.min(op.sustainDb, op.attenDb + (MAX_EG_DB * dt) / seconds);
-      if (op.attenDb >= op.sustainDb) op.stage = "decay2";
-      break;
-    }
-    case "decay2": {
-      if (op.d2rRate === 0) break; // D2R=0 — sustain удерживается бесконечно.
-      const seconds = egRateSecondsToFullSwing(op.d2rRate);
-      op.attenDb += (MAX_EG_DB * dt) / seconds;
-      if (op.attenDb >= MAX_EG_DB) {
-        op.attenDb = MAX_EG_DB;
-        op.stage = "off";
-      }
-      break;
-    }
-    case "release": {
-      const rate = op.rrRate > 0 ? op.rrRate : 1;
-      const seconds = egRateSecondsToFullSwing(rate);
-      op.attenDb += (MAX_EG_DB * dt) / seconds;
-      if (op.attenDb >= MAX_EG_DB) {
-        op.attenDb = MAX_EG_DB;
-        op.stage = "off";
-      }
-      break;
-    }
-    default:
-      break;
+function clockEnvelope(op: OperatorState): void {
+  if (op.stage === "off") return;
+  op.envCounter = (op.envCounter + 1) >>> 0;
+  // Переходы состояний до вычисления инкремента (как в ymfm clock_envelope).
+  if (op.stage === "attack" && op.envAtten === 0) op.stage = "decay";
+  if (op.stage === "decay" && op.envAtten >= op.sustainUnits) op.stage = "sustain";
+  const rate =
+    op.stage === "attack"
+      ? op.arRate
+      : op.stage === "decay"
+        ? op.d1rRate
+        : op.stage === "sustain"
+          ? op.d2rRate
+          : op.rrRate;
+  if (rate <= 0) return;
+  const rateShift = rate >> 2;
+  const shifted = (op.envCounter << rateShift) >>> 0;
+  if ((shifted & 0x7ff) !== 0) return;
+  const relevantBits = (shifted >>> (rateShift <= 11 ? 11 : rateShift)) & 0x07;
+  const increment = attenuationIncrement(rate, relevantBits);
+  if (increment === 0) return;
+  if (op.stage === "attack") {
+    // rate >= 62 уже сброшен в 0 при key-on; иначе экспоненциальная атака.
+    op.envAtten = Math.max(0, op.envAtten - ((((op.envAtten + 1) * increment) >> 4) >>> 0));
+    if (op.envAtten === 0) op.stage = "decay";
+  } else {
+    op.envAtten = Math.min(EG_MAX_ATT, op.envAtten + increment);
+    if (op.stage === "release" && op.envAtten >= EG_MAX_ATT) op.stage = "off";
   }
+}
+
+function advanceEnvelope(op: OperatorState, dt: number): void {
+  if (op.stage === "off") return;
+  op.envClockPhase += ENV_CLOCK_HZ * dt;
+  // Защита от больших dt: не более 64 клоков за кадр.
+  let guard = 0;
+  while (op.envClockPhase >= 1 && guard++ < 64) {
+    op.envClockPhase -= 1;
+    clockEnvelope(op);
+  }
+  if (op.envClockPhase >= 1) op.envClockPhase = 0;
 }
 
 /** Худшее время релиза операторов (для расчёта момента удаления голоса). */
@@ -273,17 +323,20 @@ interface Voice {
   psgNoisePhase?: number;
   psgNoiseOutput?: number;
   psgPhaseIncrement?: number;
-  psgAttackSeconds?: number;
-  psgDecaySeconds?: number;
-  psgReleaseSeconds?: number;
-  psgSustainAtten?: number;
-  psgReleaseStartAtten?: number;
-  // PSG pitch envelope (из psgInstruments)
-  psgEnvelope?: PsgInstrument["envelope"];
-  psgEnvStepIndex?: number;
-  psgEnvStepRemainingTicks?: number;
+  /**
+   * 8-битная громкость драйвера (0x00..0xFF): старшая тетрада — аттенюатор
+   * SN76489 0..15 (0 = громко, 15 = тихо), как в драйвере Dune (IY+4).
+   */
+  psgVolume?: number;
+  /** Состояние PSG-огибающей драйвера: 1 attack, 2 fade-to-target, 3 hold, 4 release, 0 off. */
+  psgEnvState?: 0 | 1 | 2 | 3 | 4;
+  psgAttackStep?: number;
+  psgDecayTarget?: number;
+  psgDecayStep?: number;
+  psgSustainLevel?: number;
+  psgReleaseStep?: number;
+  psgEnvelopePhase?: number;
   psgPitchOffset?: number;
-  psgTickSeconds?: number;
   // DAC
   dacData?: Uint8Array;
   dacPos?: number;
@@ -313,8 +366,8 @@ export interface RenderedPcm {
   samples: Int16Array;
 }
 
-const FM_MASTER_GAIN = 0.42;
-const PSG_MASTER_GAIN = 0.95;
+const FM_MASTER_GAIN = 0.7;
+const PSG_MASTER_GAIN = 0.3;
 const DAC_MASTER_GAIN = 0.9;
 
 function lfoFrequencyHz(rateBits: number): number {
@@ -343,7 +396,6 @@ export class SongSynthesizer {
   private readonly dacByIndex = new Map<number, DacSample>();
   private readonly decodedDac = new Map<number, Uint8Array>();
   private readonly patchesByIndex = new Map<number, SoundPatch>();
-  private readonly psgById = new Map<number, PsgInstrument>();
   private readonly fadeSamples: number;
   private fadeInRemaining = 0;
   private readonly loopCrossfadeSamples: number;
@@ -385,9 +437,6 @@ export class SongSynthesizer {
     for (const sample of patchSet.dacSamples ?? []) {
       this.dacByIndex.set(sample.index, sample);
     }
-    for (const instrument of patchSet.psgInstruments ?? []) {
-      this.psgById.set(instrument.index, instrument);
-    }
   }
 
   /** Текущая позиция рендера в сэмплах (для тестов/диагностики). */
@@ -418,19 +467,6 @@ export class SongSynthesizer {
     }
     this.noteCursor = cursor;
     this.fadeInRemaining = this.fadeSamples;
-  }
-
-  private tickSecondsAt(time: number): number {
-    if (this.song.frameClock) return 1 / 60;
-    let value = 0x50;
-    let found = false;
-    for (const event of this.song.tempoEvents) {
-      if (event.timeSeconds > time + 1e-9) break;
-      value = event.value;
-      found = true;
-    }
-    if (!found && this.song.tempoEvents.length > 0) value = this.song.tempoEvents[0].value;
-    return 256 / (60 * driverIncrementFromValue(value));
   }
 
   private decodeDacSample(sample: DacSample): Uint8Array {
@@ -541,7 +577,6 @@ export class SongSynthesizer {
     const patch = note.instrument !== null && note.instrument !== undefined
       ? this.patchesByIndex.get(note.instrument)
       : undefined;
-    const gain = velocityGain(note.velocity);
     this.stealTrackVoices(note.track, startSample);
     if (!patch) {
       this.voices.push({
@@ -550,7 +585,7 @@ export class SongSynthesizer {
         startSample,
         endSample,
         removeSample: endSample,
-        gain,
+        gain: 1,
         panLeft,
         panRight,
         pitch: note.pitch,
@@ -559,14 +594,14 @@ export class SongSynthesizer {
       return;
     }
     if (patch.kind === "fm") {
-      this.startFmNote(note, patch, startSample, endSample, gain, panLeft, panRight);
+      this.startFmNote(note, patch, startSample, endSample, panLeft, panRight);
       return;
     }
     if (patch.kind === "dac") {
-      this.startDacNote(note, startSample, endSample, gain, panLeft, panRight);
+      this.startDacNote(note, startSample, endSample, panLeft, panRight);
       return;
     }
-    this.startPsgNote(note, patch, startSample, endSample, gain, panLeft, panRight);
+    this.startPsgNote(note, patch, startSample, endSample, panLeft, panRight);
   }
 
   private startFmNote(
@@ -574,11 +609,17 @@ export class SongSynthesizer {
     patch: FmPatch,
     startSample: number,
     endSample: number,
-    gain: number,
     panLeft: number,
     panRight: number,
   ): void {
     const ops = patch.operators.map((op) => makeOperator(op, note.pitch));
+    const algorithm = patch.feedbackAlgorithm & 0x07;
+    // Громкость в GEMS — затухание TL несущих; применяем точно как драйвер (0x15D2).
+    for (let i = 0; i < 4; i++) {
+      if (this.isCarrier(algorithm, i)) {
+        ops[i].tl = gemsCarrierTl(ops[i].tl, note.velocity);
+      }
+    }
     const leftEnabled = (patch.panFms & 0x80) !== 0;
     const rightEnabled = (patch.panFms & 0x40) !== 0;
     const ams = (patch.panFms >> 4) & 0x03;
@@ -593,13 +634,13 @@ export class SongSynthesizer {
       startSample,
       endSample,
       removeSample,
-      gain: gain * FM_MASTER_GAIN,
+      gain: FM_MASTER_GAIN,
       panLeft: panLeft * (leftEnabled ? 1 : 0),
       panRight: panRight * (rightEnabled ? 1 : 0),
       pitch: note.pitch,
       released: false,
       ops,
-      algorithm: patch.feedbackAlgorithm & 0x07,
+      algorithm,
       feedback: (patch.feedbackAlgorithm >> 3) & 0x07,
       feedbackSample: 0,
       lfoEnabled,
@@ -614,7 +655,6 @@ export class SongSynthesizer {
     note: SoundBankNote,
     startSample: number,
     endSample: number,
-    gain: number,
     panLeft: number,
     panRight: number,
   ): void {
@@ -630,7 +670,7 @@ export class SongSynthesizer {
         startSample,
         endSample,
         removeSample: endSample,
-        gain,
+        gain: 1,
         panLeft,
         panRight,
         pitch: note.pitch,
@@ -651,7 +691,8 @@ export class SongSynthesizer {
       startSample,
       endSample,
       removeSample,
-      gain: gain * DAC_MASTER_GAIN,
+      // Драйвер копирует PCM в DAC без масштабирования громкостью канала.
+      gain: DAC_MASTER_GAIN,
       panLeft,
       panRight,
       pitch: note.pitch,
@@ -668,33 +709,31 @@ export class SongSynthesizer {
     patch: PsgPatch,
     startSample: number,
     endSample: number,
-    gain: number,
     panLeft: number,
     panRight: number,
   ): void {
     const params = patch.params;
     const variant = patch.variant;
-    const decayParam = clamp(params[2] ?? 0x0f, 0, 15);
-    const sustainParam = clamp(params[3] ?? 0x07, 0, 15);
-    const releaseParam = clamp(params[4] ?? 0x05, 0, 15);
-    const attackSeconds = 0.004;
-    const decaySeconds = 0.015 + 0.03 * (15 - decayParam);
-    const releaseSeconds = 0.015 + 0.025 * (15 - releaseParam);
-    const sustainAtten = sustainParam;
-    const envelopeIndex = (params[0] ?? 0) & 0xff;
-    const psgInstrument = this.psgById.get(envelopeIndex);
-    const envelope = psgInstrument && psgInstrument.envelope.length > 0 ? psgInstrument.envelope : undefined;
-    const initialOffset = psgInstrument ? psgInstrument.offset / 64 : 0;
-    const tickSeconds = this.tickSecondsAt(note.startSeconds);
-    const removeSample = endSample + Math.ceil((releaseSeconds + 0.02) * this.sampleRate);
-    const psgIncrement = (notePitchToFrequency(note.pitch) * Math.pow(2, initialOffset / 12)) / this.sampleRate;
+    // Раскладка параметров PSG-патча Dune (драйвер 0x12C6, IX = patch+1):
+    //   params[1] -> шаг атаки (0xFF — мгновенно к params[3]<<4),
+    //   params[2] -> цель второй стадии (<<4), params[3] -> уровень после атаки (<<4),
+    //   params[4] -> шаг второй стадии, params[5] -> шаг release.
+    const attackStep = clamp(params[1] ?? 0xff, 0, 255);
+    const decayTarget = clamp(params[2] ?? 0x0f, 0, 15) << 4;
+    const sustainLevel = clamp(params[3] ?? 0x07, 0, 15) << 4;
+    const decayStep = clamp(params[4] ?? 0x05, 0, 255);
+    const releaseStep = clamp(params[5] ?? 0x05, 0, 255);
+    const releaseTicks = releaseStep > 0 ? Math.ceil(256 / releaseStep) : 0;
+    const removeSample = endSample + Math.ceil((releaseTicks / 60 + 0.05) * this.sampleRate);
+    const psgIncrement = notePitchToFrequency(note.pitch) / this.sampleRate;
     this.voices.push({
       kind: "psg",
       track: note.track,
       startSample,
       endSample,
       removeSample,
-      gain: gain * PSG_MASTER_GAIN,
+      // PSG-громкость задаётся патчем/огибающей, а не CVOL/глобальной громкостью GEMS.
+      gain: PSG_MASTER_GAIN,
       panLeft,
       panRight,
       pitch: note.pitch,
@@ -706,25 +745,25 @@ export class SongSynthesizer {
       psgLfsr: 0x7fff,
       psgNoisePhase: 0,
       psgNoiseOutput: 0.5,
-      psgAttackSeconds: attackSeconds,
-      psgDecaySeconds: decaySeconds,
-      psgReleaseSeconds: releaseSeconds,
-      psgSustainAtten: sustainAtten,
-      psgReleaseStartAtten: undefined,
-      psgEnvelope: envelope,
-      psgEnvStepIndex: 0,
-      psgEnvStepRemainingTicks: envelope ? envelope[0]?.durationTicks : undefined,
-      psgPitchOffset: initialOffset,
-      psgTickSeconds: tickSeconds,
+      // На key-on драйвер выставляет 0xFF (тишина) и запускает attack.
+      psgVolume: 0xff,
+      psgEnvState: 1,
+      psgAttackStep: attackStep,
+      psgDecayTarget: decayTarget,
+      psgDecayStep: decayStep,
+      psgSustainLevel: sustainLevel,
+      psgReleaseStep: releaseStep,
+      psgEnvelopePhase: 0,
+      psgPitchOffset: 0,
     });
   }
 
   private renderVoice(voice: Voice, time: number): number {
     if (voice.startSample > this.sampleIndex) return 0;
     if (!voice.released && this.sampleIndex >= voice.endSample) {
-      if (voice.kind === "psg") {
-        // Фиксируем аттенюацию до перевода в release (пока голос ещё не released).
-        voice.psgReleaseStartAtten = this.psgEnvelopeAtten(voice);
+      if (voice.kind === "psg" && (voice.psgEnvState ?? 0) !== 0) {
+        // Драйвер (0x00A7) переводит голос в release (state 4).
+        voice.psgEnvState = 4;
       }
       voice.released = true;
       if (voice.kind === "fm" && voice.ops) {
@@ -814,8 +853,13 @@ export class SongSynthesizer {
       const phase = op.phase + mod[i] * 0.45;
       op.phase += phaseIncrement;
       if (op.phase >= 1) op.phase -= Math.floor(op.phase);
-      const envGain = Math.pow(10, -(op.attenDb + amDepthDb) / 20);
-      const value = sine(phase) * envGain * tlGain(op.tl);
+      // Суммарное затухание в 10-битных EG-единицах: конверт + TL (8 ед. = 0.75 дБ) + AM.
+      const totalUnits = Math.min(
+        EG_MAX_ATT,
+        op.envAtten + clamp(op.tl, 0, 127) * 8 + amDepthDb / ENV_UNIT_DB,
+      );
+      const envGain = totalUnits >= EG_MAX_ATT ? 0 : Math.pow(10, -(totalUnits * ENV_UNIT_DB) / 20);
+      const value = sine(phase) * envGain;
       op.prevOut = value;
       if (this.isCarrier(alg, i)) sum += value;
     }
@@ -840,50 +884,70 @@ export class SongSynthesizer {
     }
   }
 
-  /** Аттенюация PSG (0..15, шаг 2 дБ) как функция времени жизни голоса. */
-  private psgEnvelopeAtten(voice: Voice): number {
-    if (voice.released) {
-      const startAtten = voice.psgReleaseStartAtten ?? 0;
-      const elapsed = (this.sampleIndex - voice.endSample) / this.sampleRate;
-      const release = Math.max(0.001, voice.psgReleaseSeconds ?? 0.05);
-      return clamp(startAtten + ((15 - startAtten) * elapsed) / release, 0, 15);
+  /** Один тик 60Hz-огибающей PSG-драйвера Dune (routine 0x0066). */
+  private advancePsgEnvelopeTick(voice: Voice): void {
+    const state = voice.psgEnvState ?? 0;
+    if (state === 1) {
+      // Attack: volume -= params[1] до уровня params[3]<<4.
+      const next = (voice.psgVolume ?? 0xff) - (voice.psgAttackStep ?? 0xff);
+      const target = voice.psgSustainLevel ?? 0;
+      if (next < 0 || next <= target) {
+        voice.psgVolume = target;
+        voice.psgEnvState = 2;
+      } else {
+        voice.psgVolume = next;
+      }
+    } else if (state === 2) {
+      // Вторая стадия: линейно к params[2]<<4 шагом params[4]; затем hold (3).
+      const target = voice.psgDecayTarget ?? 0;
+      const step = voice.psgDecayStep ?? 0;
+      let volume = voice.psgVolume ?? 0;
+      if (volume < target) {
+        volume += step;
+        if (volume > 255 || volume >= target) {
+          voice.psgVolume = target;
+          voice.psgEnvState = 3;
+        } else {
+          voice.psgVolume = volume;
+        }
+      } else if (volume > target) {
+        volume -= step;
+        if (volume < 0 || volume <= target) {
+          voice.psgVolume = target;
+          voice.psgEnvState = 3;
+        } else {
+          voice.psgVolume = volume;
+        }
+      } else {
+        voice.psgVolume = target;
+        voice.psgEnvState = 3;
+      }
+    } else if (state === 4) {
+      // Release: volume += params[5]; переполнение → 0xFF (тишина) и state 0.
+      const next = (voice.psgVolume ?? 0) + (voice.psgReleaseStep ?? 0);
+      if (next > 255) {
+        voice.psgVolume = 0xff;
+        voice.psgEnvState = 0;
+      } else {
+        voice.psgVolume = next;
+      }
     }
-    const elapsed = (this.sampleIndex - voice.startSample) / this.sampleRate;
-    const attack = Math.max(0.0005, voice.psgAttackSeconds ?? 0.004);
-    if (elapsed < attack) return 15 - (15 * elapsed) / attack;
-    const decay = Math.max(0.001, voice.psgDecaySeconds ?? 0.05);
-    const sustain = clamp(voice.psgSustainAtten ?? 7, 0, 15);
-    if (elapsed < attack + decay) {
-      return (sustain * (elapsed - attack)) / decay;
-    }
-    return sustain;
   }
 
   private renderPsg(voice: Voice): number {
-    // Обновляем pitch-огибающую из PSG-таблицы (шаги в тиках драйвера).
-    if (voice.psgEnvelope) {
-      const dtTicks = 1 / this.sampleRate / Math.max(1e-6, voice.psgTickSeconds ?? 1 / 60);
-      let remaining = (voice.psgEnvStepRemainingTicks ?? 0) - dtTicks;
-      let index = voice.psgEnvStepIndex ?? 0;
-      let offset = voice.psgPitchOffset ?? 0;
-      while (voice.psgEnvelope && index < voice.psgEnvelope.length && remaining <= 0) {
-        const step = voice.psgEnvelope[index];
-        offset += step.delta / 64;
-        index += 1;
-        remaining += voice.psgEnvelope[index]?.durationTicks ?? Infinity;
-      }
-      voice.psgEnvStepIndex = index;
-      voice.psgEnvStepRemainingTicks = Number.isFinite(remaining) ? remaining : 0;
-      voice.psgPitchOffset = offset;
-      voice.psgPhaseIncrement =
-        (notePitchToFrequency(voice.pitch + offset) / this.sampleRate);
-      if (index >= voice.psgEnvelope.length) {
-        voice.psgEnvelope = undefined;
-      }
+    if ((voice.psgEnvState ?? 0) === 0) return 0;
+    // Драйвер обновляет PSG-огибающую каждый кадр (60 Гц), независимо от темпа.
+    let phase = (voice.psgEnvelopePhase ?? 0) + 60 / this.sampleRate;
+    let guard = 0;
+    while (phase >= 1 && guard++ < 8) {
+      phase -= 1;
+      this.advancePsgEnvelopeTick(voice);
+      if ((voice.psgEnvState ?? 0) === 0) return 0;
     }
-    const atten = this.psgEnvelopeAtten(voice);
-    if (voice.released && atten >= 15) return 0;
-    // 4-битный аттенюатор SN76489: 2 дБ на шаг.
+    if (phase >= 1) phase = 0;
+    voice.psgEnvelopePhase = phase;
+    // 4-битный аттенюатор SN76489 (старшая тетрада 8-битной громкости): 2 дБ на шаг.
+    const atten = clamp((voice.psgVolume ?? 0xff) >> 4, 0, 15);
     const attenGain = Math.pow(10, -(2 * atten) / 20);
     const amplitude = 0.5;
     let raw: number;
@@ -896,8 +960,8 @@ export class SongSynthesizer {
       let noisePhase = (voice.psgNoisePhase ?? 0) + clock / this.sampleRate;
       let lfsr = voice.psgLfsr ?? 0x7fff;
       let output = voice.psgNoiseOutput ?? 0.5;
-      let guard = 0;
-      while (noisePhase >= 1 && guard++ < 64) {
+      let guardNoise = 0;
+      while (noisePhase >= 1 && guardNoise++ < 64) {
         noisePhase -= 1;
         const feedback = (lfsr ^ (lfsr >> 1)) & 1;
         lfsr = (lfsr >> 1) | (feedback << 14);
@@ -909,10 +973,10 @@ export class SongSynthesizer {
       voice.psgNoiseOutput = output;
       raw = output;
     } else {
-      let phase = (voice.psgPhase ?? 0) + (voice.psgPhaseIncrement ?? 0);
-      phase -= Math.floor(phase);
-      voice.psgPhase = phase;
-      raw = phase < 0.5 ? amplitude : -amplitude;
+      let tonePhase = (voice.psgPhase ?? 0) + (voice.psgPhaseIncrement ?? 0);
+      tonePhase -= Math.floor(tonePhase);
+      voice.psgPhase = tonePhase;
+      raw = tonePhase < 0.5 ? amplitude : -amplitude;
     }
     return raw * attenGain * voice.gain;
   }
@@ -957,9 +1021,8 @@ export class SongSynthesizer {
         this.voices.splice(i, 1);
         continue;
       }
-      if (voice.kind === "psg" && voice.released) {
-        const atten = this.psgEnvelopeAtten(voice);
-        if (atten >= 15) this.voices.splice(i, 1);
+      if (voice.kind === "psg" && (voice.psgEnvState ?? 0) === 0) {
+        this.voices.splice(i, 1);
       }
     }
   }

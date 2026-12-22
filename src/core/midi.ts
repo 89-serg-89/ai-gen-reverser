@@ -130,6 +130,16 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/**
+ * GEMS volume (сумма global 0x72 04 и channel 0x72 05) — это затухание:
+ * драйвер добавляет к TL несущих `floor(2*(127-TL)*volume/256)` (0 — громко, 127 — почти тишина).
+ * Переводим в привычную громкость velocity (127 — громко, 1 — тихо) для MIDI/SoundBank.
+ */
+export function gemsVolumeToVelocity(volume: number): number {
+  const attenuation = clamp(volume, 0, 127);
+  return clamp(127 - attenuation, 1, 127);
+}
+
 function ensureRange(rom: Buffer, address: number, length: number, label: string): void {
   if (!Number.isInteger(address) || address < 0 || address + length > rom.length) {
     throw new Error(`${label} out of bounds: 0x${address.toString(16).toUpperCase()} (ROM size: ${rom.length})`);
@@ -502,7 +512,9 @@ export function parseGemsSong(rom: Buffer, options: ParseGemsSongOptions): GemsS
       startTick: note.startTick,
       endTick: note.endTick,
       pitch: clamp(note.pitch, 0, 127),
-      velocity: clamp(note.channelVolume + globalVolumeAt(note.startTick), 1, 127),
+      // GEMS 0x72 04/05 задаёт затухание (0 — громче всего, 127 — тише всего);
+      // MIDI/SoundBank velocity растёт с громкостью.
+      velocity: gemsVolumeToVelocity(note.channelVolume + globalVolumeAt(note.startTick)),
       instrument: note.instrument,
     }));
     return {
@@ -1131,7 +1143,8 @@ export function parseGemsSongDetailed(rom: Buffer, options: ParseGemsSongOptions
     notes: state.rawNotes.map(({ channelVolume, ...note }) => ({
       ...note,
       // Громкость канала на момент ноты, а не финальная после разбора всего трека.
-      velocity: clamp(channelVolume + globalVolumeAt(note.startTick), 1, 127),
+      // GEMS volume — затухание; velocity в SoundBank растёт с громкостью.
+      velocity: gemsVolumeToVelocity(channelVolume + globalVolumeAt(note.startTick)),
       frameClock: state.usesFrameClock,
     })),
     programChanges: state.programChanges,

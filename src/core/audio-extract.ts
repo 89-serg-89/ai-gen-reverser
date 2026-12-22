@@ -66,18 +66,27 @@ export function parseFmPatchRecord(record: Uint8Array, index: number): SoundPatc
     // Раскладка Dune GEMS (драйвер читает поля от patch+1):
     //   [1] LFO (0x22), [2] флаги (bit6 — special mode), [3] FB/ALG (0xB0),
     //   [4] AMS/FMS/pan (0xB4), [5..28] — 4 оператора × 6 байт.
-    const operators: FmOperator[] = [];
-    for (let op = 0; op < 4; op++) {
-      const base = 5 + op * 6;
-      operators.push({
+    // Записи операторов в GEMS идут в порядке слотов YM2612 S1, S3, S2, S4
+    // (регистры 0x30, 0x34, 0x38, 0x3C): т.е. группы patch[5..10]=OP1/S1,
+    // patch[11..16]=OP3/S3, patch[17..22]=OP2/S2, patch[23..28]=OP4/S4.
+    // В алгоритмах YM2612 OP1..OP4 — это S1..S4, поэтому OP2 и OP3 меняем местами.
+    const operatorGroup = (groupIndex: number): FmOperator => {
+      const base = 5 + groupIndex * 6;
+      return {
         dtMul: record[base],
         tl: record[base + 1],
         ksAr: record[base + 2],
         amD1r: record[base + 3],
         d2r: record[base + 4],
         d1lRr: record[base + 5],
-      });
-    }
+      };
+    };
+    const operators: FmOperator[] = [
+      operatorGroup(0), // S1 = OP1 (reg 0x30)
+      operatorGroup(2), // S2 = OP2 (reg 0x38)
+      operatorGroup(1), // S3 = OP3 (reg 0x34)
+      operatorGroup(3), // S4 = OP4 (reg 0x3C)
+    ];
     return {
       index,
       kind: "fm",
@@ -392,8 +401,8 @@ export function buildSoundBankSong(
     bankAddress,
     songId,
     durationTicks,
-    // 60Hz SFX-треки Dune не задают 0x72 04: громкость по умолчанию — полная.
-    defaultGlobalVolume: options.kind === "sfx" ? 0x7f : GEMS_DEFAULT_GLOBAL_VOLUME,
+    // 60Hz SFX-треки Dune не задают 0x72 04: затухание по умолчанию 0 (полная громкость).
+    defaultGlobalVolume: options.kind === "sfx" ? 0 : GEMS_DEFAULT_GLOBAL_VOLUME,
   });
   const warnings: string[] = [];
   const loopStartTick = detailed.loopStartTick;

@@ -481,7 +481,7 @@ describe("Этап 7.4: GEMS-патчи и SoundBank", () => {
     ]);
     buildBank(rom, 0x7c00, [[[track]]]);
     const song = buildSoundBankSong(rom, 0x7c00, 0, 60, { id: "dyn", kind: "music", patchSet: "main" });
-    expect(song.notes.map((note) => note.velocity)).toEqual([22, 52]);
+    expect(song.notes.map((note) => note.velocity)).toEqual([127 - 22, 127 - 52]);
     expect(song.notes[0].startSeconds).toBeLessThan(song.notes[1].startSeconds);
   });
 
@@ -537,7 +537,7 @@ describe("Этап 7.4: GEMS-патчи и SoundBank", () => {
     expect(commands).toEqual(expect.arrayContaining([0x66, 0x67, 0x69, 0x6b, 0x6c, 0x6e, 0x72]));
     expect(song.events.find((event) => event.command === 0x6c)!.args).toEqual([0x11, 0x22]);
     expect(song.events.find((event) => event.command === 0x72)!.args).toEqual([0x01, 0x02]);
-    expect(song.notes[0].velocity).toBe(10);
+    expect(song.notes[0].velocity).toBe(127 - 10);
   });
 
   it("короткая песня с ранним STOP не рендерит хвост тишины", () => {
@@ -791,13 +791,13 @@ describe("Этап 7.4: PSG и DAC", () => {
       index: 0,
       kind: "psg",
       variant: "tone",
-      params: [0, 0xff, 0x0f, 0x0f, 0x0f, 0],
+      params: [0, 0xff, 0x0f, 0x00, 0x0f, 0],
     };
     const bank = makeSingleSongBank([decayPatch], [makeNote({ endSeconds: 0.4 })], { durationSeconds: 0.4 });
     const samples = renderSongToPcm(bank, "song", { sampleRate: 8000 }).samples;
     expect(peakOf(samples)).toBeGreaterThan(0.05);
-    // sustain=15 → после decay громкость почти в ноль (сравниваем с sustain=0).
-    const loudPatch: SoundPatch = { ...decayPatch, params: [0, 0xff, 0x0f, 0x00, 0x0f, 0] };
+    // fadeTarget=15 (тишина) → после decay громкость почти в ноль (сравниваем с fadeTarget=0).
+    const loudPatch: SoundPatch = { ...decayPatch, params: [0, 0xff, 0x00, 0x00, 0x0f, 0] };
     const loudBank = makeSingleSongBank([loudPatch], [makeNote({ endSeconds: 0.4 })], { durationSeconds: 0.4 });
     const loudSamples = renderSongToPcm(loudBank, "song", { sampleRate: 8000 }).samples;
     expect(rmsRange(samples, 8000, 0.25, 0.4)).toBeLessThan(rmsRange(loudSamples, 8000, 0.25, 0.4) * 0.1);

@@ -189,11 +189,11 @@ describe("core/midi: Dune GEMS sequence parser", () => {
 
     const notes = song.tracks[0].notes;
     expect(notes.map((n) => [n.startTick, n.endTick, n.pitch, n.velocity])).toEqual([
-      [0, 6, 72, 12],
-      [6, 9, 74, 12],
-      [9, 12, 76, 12],
-      [21, 24, 78, 50],
-      [24, 27, 78, 50],
+      [0, 6, 72, 115],
+      [6, 9, 74, 115],
+      [9, 12, 76, 115],
+      [21, 24, 78, 77],
+      [24, 27, 78, 77],
     ]);
     expect(song.noteCount).toBe(5);
 
@@ -363,8 +363,8 @@ describe("core/midi: Dune GEMS sequence parser", () => {
     const song = parseGemsSong(rom, { bankAddress: 0x8000, songId: 0, durationTicks: 100 });
     expect(song.tempoEvents).toHaveLength(1);
     expect(song.tempoEvents[0].value).toBe(0x50);
-    expect(song.tracks[0].notes[0].velocity).toBe(0x28);
-    expect(song.tracks[1].notes[0].velocity).toBe(0x28);
+    expect(song.tracks[0].notes[0].velocity).toBe(127 - 0x28);
+    expect(song.tracks[1].notes[0].velocity).toBe(127 - 0x28);
   });
 
   it("пересчитывает durationSeconds при смене темпа в середине песни", () => {
@@ -466,11 +466,11 @@ describe("core/midi: SMF writer", () => {
     const noteOns = notesTrack.filter((e) => e.type === "noteOn");
     const noteOffs = notesTrack.filter((e) => e.type === "noteOff");
     expect(noteOns.map((e) => [e.tick, e.channel, e.pitch, e.velocity])).toEqual([
-      [0, 0, 72, 12],
-      [6 * MIDI_TICKS_PER_DRIVER_TICK, 0, 74, 12],
-      [9 * MIDI_TICKS_PER_DRIVER_TICK, 0, 76, 12],
-      [21 * MIDI_TICKS_PER_DRIVER_TICK, 0, 78, 50],
-      [24 * MIDI_TICKS_PER_DRIVER_TICK, 0, 78, 50],
+      [0, 0, 72, 115],
+      [6 * MIDI_TICKS_PER_DRIVER_TICK, 0, 74, 115],
+      [9 * MIDI_TICKS_PER_DRIVER_TICK, 0, 76, 115],
+      [21 * MIDI_TICKS_PER_DRIVER_TICK, 0, 78, 77],
+      [24 * MIDI_TICKS_PER_DRIVER_TICK, 0, 78, 77],
     ]);
     expect(noteOffs.map((e) => e.tick)).toEqual(
       [6, 9, 12, 24, 27].map((tick) => tick * MIDI_TICKS_PER_DRIVER_TICK),
