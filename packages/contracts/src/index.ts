@@ -34,3 +34,5 @@ export {
 } from "./gameplay.js";
 export * from "./call-graph.js";
 export * from "./full-report.js";
+export * from "./content-hash.js";
+export * from "./base-pack.js";

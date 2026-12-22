@@ -83,6 +83,14 @@
 
 Корневой `src/index.ts` — CLI-композиция; сборка `tsc -b tsconfig.json` собирает пакеты/сервисы (project references) и CLI в `dist/index.js`. Runtime и SDK не используют Node-builtins, Studio и Runtime не импортируют Extractor.
 
+### 🧬 Base Pack v2 (Этап 8.2)
+
+Неизменяемая база для Studio/Builder/Runtime описана в `packages/contracts/src/base-pack.ts` и `packages/contracts/src/content-hash.ts`:
+
+- `BasePack` (`schemaVersion: 2`): `game`, `title?`, `contentHash`, вложенный `remake` (текущий Remake Pack), `assets[]` со стабильными ID, `core` (точное ядро: режим/артефакт/функции/память), `openLogic` (открытая логика), `markup` (`entities/functions/bindings/hooks`), `traces[]` (эталонные трассы/отпечатки) и `quality` (паспорт качества A/B/C/D, метрики, возможности, проверки, пробелы).
+- Стабильные ID (`<kind>:<value>`, например `rom:0x000EC0`, `scene:title`, `asset:level:...`) и детерминированные `contentHash` (канонический JSON + чистый SHA-256) обязательны для элементов и верхнего уровня; `sealBasePack` пересчитывает хеши, `validateBasePack`/`parseBasePack` проверяют схему, ссылки, уникальность ID и целостность хешей.
+- `buildBasePackFromRemakePack(remake, options?)` собирает Base Pack из текущего Remake Pack: стабильные ID/хеши ассетов, разметка и открытая логика из `logic.functions`, базовая оценка паспорта качества; разметку/ядро/трассы/паспорт можно передать явно. ROM/`romPath` в Base Pack не попадают.
+
 ### 🔍 Анализ ROM (реализовано)
 
 - Парсинг заголовка Sega ROM (название, copyright, контрольная сумма, адреса ROM/RAM, region)
