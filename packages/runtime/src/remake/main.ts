@@ -4,6 +4,7 @@
 
 import { bundle } from "virtual:remake-bundle";
 import { createGameDemoScript, createGameSlice } from "virtual:remake-game";
+import { createRemakeMods } from "virtual:remake-mods";
 import {
   parseLevelJson,
   parseRemakePack,
@@ -275,10 +276,16 @@ async function boot(): Promise<void> {
   applyScale();
   window.addEventListener("resize", applyScale);
 
+  // Этап 8.6: SDK v0 — хост модов/хуков из Base Pack + Project (виртуальный модуль).
+  const mods = createRemakeMods({ pack, assets: store });
+  for (const warning of mods.warnings ?? []) console.warn(`Mods: ${warning}`);
+
   // Этап 7.6: игровой слой — адаптер игры + детерминированный GameRuntime.
   const game = new GameRuntime(
     createGameSlice({ pack, gameplay: gameplayAsset, levelAssets }),
+    { hooks: mods },
   );
+  mods.bindRuntime?.(game);
   const sceneById = (sceneId: string | undefined) =>
     sceneId !== undefined ? pack.scenes.find((scene) => scene.id === sceneId) : undefined;
   const titleDisplayScene = sceneById(game.definition.titleSceneId) ?? titleScene;
@@ -326,6 +333,7 @@ async function boot(): Promise<void> {
     // Браузерный движок не исполняет логику; поле сохранено для совместимости debug API.
     getLogicState: () => null,
     getAudioState: () => audioEngine?.state() ?? null,
+    getModsState: () => (mods.state?.() as Record<string, unknown> | undefined) ?? null,
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
 

@@ -3,6 +3,7 @@ export * from "./core/audio-synth.js";
 export * from "./remake/audio-runtime.js";
 export * from "./remake/entity-renderer.js";
 export * from "./remake/game-adapter.js";
+export * from "./remake/game-hooks.js";
 export * from "./remake/game-loop.js";
 export * from "./remake/game-runtime.js";
 export * from "./remake/input.js";

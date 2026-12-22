@@ -283,10 +283,11 @@ describe("Этап 8.1: границы монорепозитория", () => {
       expect(specs.some((s) => s.startsWith(`${PACKAGE_NAMES.extractor}/`) || s === PACKAGE_NAMES.extractor)).toBe(false);
     }
 
-    // Сборщик имеет право зависеть от Studio (адаптеры игры внедряются в бандл).
+    // Сборщик имеет право зависеть от Studio (адаптеры игры внедряются в бандл) и SDK (компиляция хуков).
     const builderManifest = JSON.parse(
       fs.readFileSync(path.join(repoRoot, PACKAGE_DIRS.builder, "package.json"), "utf8"),
     ) as { dependencies?: Record<string, string> };
     expect(builderManifest.dependencies?.[PACKAGE_NAMES.studio]).toBeDefined();
+    expect(builderManifest.dependencies?.[PACKAGE_NAMES.sdk]).toBeDefined();
   });
 });

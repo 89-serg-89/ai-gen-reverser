@@ -36,6 +36,7 @@ import {
   type RemakeLogicFunction,
   type RemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
+import type { RemakeModHook } from "@ai-gen-reverser/contracts/mods.js";
 import { isInside } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export class RemakeAssemblyError extends Error {
@@ -1117,6 +1118,42 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
   for (const key of [...files.keys()]) {
     if (!finalPaths.has(key)) files.delete(key);
   }
+
+  // Этап 8.6: разметка hooks (Base Pack + Project) попадает в pack.mods.hooks —
+  // SDK v0 компилирует обработчики в бандл на сборке; runtime не выполняет eval.
+  const modHooks: RemakeModHook[] = [];
+  for (const [id, hook] of markupHooks) {
+    const handler =
+      typeof hook.handler === "string" && hook.handler.length > 0 ? hook.handler : undefined;
+    const asset = typeof hook.asset === "string" ? hook.asset : undefined;
+    if (handler === undefined && asset === undefined) {
+      warnings.push(`hook '${id}' has no handler or asset and cannot be executed by SDK v0; skipped`);
+      continue;
+    }
+    if (asset !== undefined && !findAssetByPath(asset)) {
+      throw new RemakeAssemblyError(`Hook '${id}' references unknown asset '${asset}'`);
+    }
+    const rawKind = hook.kind;
+    const kind: RemakeModHook["kind"] =
+      rawKind === "after" || rawKind === "replace" || rawKind === "before" ? rawKind : "before";
+    modHooks.push({
+      id,
+      name: typeof hook.name === "string" ? hook.name : "",
+      point: typeof hook.point === "string" ? hook.point : "",
+      kind,
+      ...(typeof hook.targetId === "string" ? { targetId: hook.targetId } : {}),
+      ...(typeof hook.signature === "string" ? { signature: hook.signature } : {}),
+      ...(typeof hook.description === "string" ? { description: hook.description } : {}),
+      ...(handler !== undefined ? { handler } : {}),
+      ...(asset !== undefined ? { asset } : {}),
+    });
+  }
+  if (modHooks.length > 0) {
+    pack.mods = { hooks: modHooks, warnings: [] };
+  } else if (pack.mods !== undefined) {
+    delete pack.mods;
+  }
+
   pack.warnings = [...pack.warnings, ...warnings];
   const validated = parseRemakePack(pack);
 

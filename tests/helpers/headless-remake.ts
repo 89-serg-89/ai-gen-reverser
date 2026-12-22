@@ -17,6 +17,7 @@ import type {
   GamePhase,
   GameRuntimeSnapshot,
 } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
+import { createRemakeModsVitePlugin } from "@ai-gen-reverser/builder/remake-mods-bundle.js";
 
 export interface RemakeBundleInput {
   pack: unknown;
@@ -55,7 +56,7 @@ export async function buildRemakeRuntimeCode(bundle: RemakeBundleInput): Promise
       configFile: false,
       root: repoRoot,
       logLevel: "silent",
-      plugins: [plugin],
+      plugins: [plugin, createRemakeModsVitePlugin(bundle, { repoRoot })],
       build: {
         write: false,
         target: "es2022",
@@ -397,6 +398,7 @@ export interface RemakeDebugSnapshot {
   getFixedSteps(): number;
   getLogicState(): Record<string, unknown> | null;
   getAudioState(): Record<string, unknown> | null;
+  getModsState(): Record<string, unknown> | null;
 }
 
 export interface HeadlessFrameRecord {

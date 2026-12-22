@@ -16,3 +16,11 @@ declare module "virtual:remake-game" {
     game: string,
   ): readonly import("./game-runtime.js").GameReplaySegment[];
 }
+
+// Этап 8.6: сгенерированный сборщиком модуль SDK v0 (хуки из pack.mods).
+declare module "virtual:remake-mods" {
+  export function createRemakeMods(options: {
+    pack: import("@ai-gen-reverser/contracts/remake-pack.js").RemakePack;
+    assets: import("./pack-loader.js").RemakeAssetStore;
+  }): import("./game-hooks.js").GameModsRuntime;
+}

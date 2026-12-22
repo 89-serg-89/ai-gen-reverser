@@ -19,6 +19,9 @@ if (!fs.existsSync(exportModulePath)) {
   process.exit(1);
 }
 const { exportRemakePack } = await import(pathToFileURL(exportModulePath).href);
+const { createRemakeModsVitePlugin } = await import(
+  pathToFileURL(path.resolve(repoRoot, "services", "builder", "dist", "remake-mods-bundle.js")).href
+);
 
 let embeddedBundle = { pack: null, assets: {} };
 try {
@@ -64,7 +67,7 @@ await build({
   configFile: false,
   root: repoRoot,
   logLevel: "warn",
-  plugins: [virtualBundlePlugin],
+  plugins: [virtualBundlePlugin, createRemakeModsVitePlugin(embeddedBundle, { repoRoot })],
   build: {
     outDir,
     // dist/web также содержит скомпилированный веб-просмотрщик (dist/web/server.js из tsc):

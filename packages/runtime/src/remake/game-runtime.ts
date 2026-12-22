@@ -19,6 +19,25 @@ import {
   moveLevelRect,
   type Rect,
 } from "./level-runtime.js";
+import type {
+  GameDamageSource,
+  GameFrameAfterHookPayload,
+  GameFrameBeforeHookPayload,
+  GameHookDispatcher,
+  GameHookEntityPatch,
+  GameHookEntitySnapshot,
+  GameHookPayload,
+  GameHookPayloads,
+  GameHookProjectileSnapshot,
+  GameHookStateSnapshot,
+  GameInputHookPayload,
+} from "./game-hooks.js";
+import type { ModHookPoint } from "@ai-gen-reverser/contracts/mods.js";
+
+export interface GameRuntimeOptions {
+  /** Этап 8.6: диспетчер хуков SDK v0 (см. packages/sdk, virtual:remake-mods). */
+  hooks?: GameHookDispatcher | null;
+}
 
 export type GamePhase = "boot" | "title" | "menu" | "level" | "pause" | "gameOver" | "victory";
 export type GameFaction = "player" | "enemy" | "neutral";
@@ -201,6 +220,12 @@ export interface GameReplayResult {
 }
 
 const DEFAULT_ENTITY_SIZE = 16;
+const IDENTIFIER_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const RESERVED_FIELD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSafeFieldKey(key: string): boolean {
+  return IDENTIFIER_KEY_PATTERN.test(key) && !RESERVED_FIELD_KEYS.has(key);
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
@@ -259,10 +284,12 @@ export class GameRuntime {
   private totalEnemiesAtStart = 0;
   private totalCollectiblesAtStart = 0;
   private defeatReason: GameDefeatCondition | null = null;
+  private readonly hooks: GameHookDispatcher | null;
 
-  constructor(definition: GameSliceDefinition) {
+  constructor(definition: GameSliceDefinition, options: GameRuntimeOptions = {}) {
     validateDefinition(definition);
     this.definition = definition;
+    this.hooks = options.hooks ?? null;
   }
 
   get level(): LevelAsset | null {
@@ -289,12 +316,170 @@ export class GameRuntime {
     ).length;
   }
 
+  /**
+   * Свежий безопасный снимок состояния для SDK/хуков: копии сущностей/переменных/снарядов.
+   * Мутация возвращённых объектов не влияет на рантайм.
+   */
+  hookSnapshot(): GameHookStateSnapshot {
+    return {
+      game: this.definition.game,
+      phase: this.phase,
+      frame: this.frame,
+      timeMs: this.timeMs,
+      missionTimeMs: this.missionTimeMs,
+      camera: { x: this.camera.x, y: this.camera.y },
+      playerId: this.playerId,
+      variables: { ...this.variables },
+      entities: this.entities.map((entity): GameHookEntitySnapshot => ({
+        id: entity.id,
+        type: entity.type,
+        ...(entity.name !== undefined ? { name: entity.name } : {}),
+        ...(entity.sprite !== undefined ? { sprite: entity.sprite } : {}),
+        ...(entity.animation !== undefined ? { animation: entity.animation } : {}),
+        faction: entity.faction,
+        x: entity.x,
+        y: entity.y,
+        width: entity.width,
+        height: entity.height,
+        speed: entity.speed,
+        stats: { ...entity.stats },
+        hp: entity.hp,
+        maxHp: entity.maxHp,
+        alive: entity.alive,
+        hflip: entity.hflip,
+        vflip: entity.vflip,
+        zIndex: entity.zIndex,
+        ...(entity.attackRange !== undefined ? { attackRange: entity.attackRange } : {}),
+      })),
+      projectiles: this.projectiles.map((projectile): GameHookProjectileSnapshot => ({
+        id: projectile.id,
+        ownerId: projectile.ownerId,
+        faction: projectile.faction,
+        x: projectile.x,
+        y: projectile.y,
+        vx: projectile.vx,
+        vy: projectile.vy,
+        radius: projectile.radius,
+        damage: projectile.damage,
+        ttlMs: projectile.ttlMs,
+        alive: projectile.alive,
+      })),
+      enemiesLeft: this.getEnemyCount(),
+      collectiblesLeft: this.getCollectibleCount(),
+    };
+  }
+
+  private dispatchHook<P extends ModHookPoint>(point: P, payload: GameHookPayloads[P]): void {
+    const hooks = this.hooks;
+    if (!hooks) return;
+    try {
+      hooks.dispatch(point, payload as GameHookPayload);
+    } catch {
+      // Ошибки диспетчера/хуков изолированы: движок продолжает детерминированный шаг.
+    }
+  }
+
+  private emitHookEvents(events: readonly GameEvent[]): void {
+    const hooks = this.hooks;
+    if (!hooks || events.length === 0) return;
+    const emit = hooks.emitEvents;
+    if (typeof emit !== "function") return;
+    try {
+      emit.call(hooks, events.map((event) => ({ ...event }) as GameEvent), this.hookSnapshot());
+    } catch {
+      // Ошибки подписчиков событий не должны влиять на рантайм.
+    }
+  }
+
+  /** Валидирует и применяет управляемый патч сущности (frame:before). */
+  private applyEntityPatch(id: string, patch: GameHookEntityPatch): boolean {
+    if (typeof id !== "string" || id.length === 0 || patch === null || typeof patch !== "object") {
+      return false;
+    }
+    const entity = this.entities.find((candidate) => candidate.id === id);
+    if (!entity) return false;
+    const isFiniteNumber = (value: unknown): value is number =>
+      typeof value === "number" && Number.isFinite(value);
+    const numericFields = [
+      "x",
+      "y",
+      "width",
+      "height",
+      "speed",
+      "hp",
+      "maxHp",
+      "attackRange",
+      "zIndex",
+    ] as const;
+    const nextNumbers: Partial<Record<(typeof numericFields)[number], number>> = {};
+    for (const field of numericFields) {
+      const value = patch[field];
+      if (value === undefined) continue;
+      if (!isFiniteNumber(value)) return false;
+      nextNumbers[field] = value;
+    }
+    if (nextNumbers.width !== undefined && nextNumbers.width < 1) return false;
+    if (nextNumbers.height !== undefined && nextNumbers.height < 1) return false;
+    if (nextNumbers.speed !== undefined && nextNumbers.speed < 0) return false;
+    if (nextNumbers.maxHp !== undefined && nextNumbers.maxHp < 1) return false;
+    if (nextNumbers.hp !== undefined && nextNumbers.hp < 0) return false;
+    if (nextNumbers.attackRange !== undefined && nextNumbers.attackRange < 0) return false;
+    if (nextNumbers.zIndex !== undefined) nextNumbers.zIndex = Math.trunc(nextNumbers.zIndex);
+    if ((patch.hflip !== undefined && typeof patch.hflip !== "boolean") || (patch.vflip !== undefined && typeof patch.vflip !== "boolean")) {
+      return false;
+    }
+    const statsPatch: Record<string, number> = {};
+    if (patch.stats !== undefined) {
+      if (patch.stats === null || typeof patch.stats !== "object" || Array.isArray(patch.stats)) {
+        return false;
+      }
+      for (const [key, value] of Object.entries(patch.stats)) {
+        if (!isSafeFieldKey(key) || !isFiniteNumber(value)) return false;
+        statsPatch[key] = value;
+      }
+    }
+
+    // Применение после полной валидации (атомарно для патча).
+    if (nextNumbers.width !== undefined) entity.width = nextNumbers.width;
+    if (nextNumbers.height !== undefined) entity.height = nextNumbers.height;
+    if (nextNumbers.speed !== undefined) entity.speed = nextNumbers.speed;
+    if (nextNumbers.maxHp !== undefined) entity.maxHp = nextNumbers.maxHp;
+    if (nextNumbers.hp !== undefined) entity.hp = Math.min(nextNumbers.hp, entity.maxHp);
+    else if (entity.hp > entity.maxHp) entity.hp = entity.maxHp;
+    if (nextNumbers.attackRange !== undefined) entity.attackRange = nextNumbers.attackRange;
+    if (nextNumbers.zIndex !== undefined) entity.zIndex = nextNumbers.zIndex;
+    if (patch.hflip !== undefined) entity.hflip = patch.hflip;
+    if (patch.vflip !== undefined) entity.vflip = patch.vflip;
+    for (const [key, value] of Object.entries(statsPatch)) entity.stats[key] = value;
+    const arena = this.arenaSize;
+    if (nextNumbers.x !== undefined) {
+      entity.x = clamp(nextNumbers.x, 0, Math.max(0, arena.width - entity.width));
+    }
+    if (nextNumbers.y !== undefined) {
+      entity.y = clamp(nextNumbers.y, 0, Math.max(0, arena.height - entity.height));
+    }
+    return true;
+  }
+
+  /** Валидирует и устанавливает числовую переменную игры (frame:before). */
+  private applyVariablePatch(key: string, value: number): boolean {
+    if (typeof key !== "string" || !isSafeFieldKey(key)) return false;
+    if (typeof value !== "number" || !Number.isFinite(value)) return false;
+    this.variables[key] = value;
+    return true;
+  }
+
   private transition(next: GamePhase, events: GameEvent[]): void {
     if (this.phase === next) return;
     const previous = this.phase;
     this.phase = next;
     this.phaseTimeMs = 0;
     events.push({ type: "phase", phase: next, previous });
+    this.dispatchHook("phase:enter", {
+      state: this.hookSnapshot(),
+      phase: next,
+      previousPhase: previous,
+    });
   }
 
   private pushSfx(events: GameEvent[], id: string | undefined): void {
@@ -319,6 +504,7 @@ export class GameRuntime {
   boot(): GameEvent[] {
     const events: GameEvent[] = [];
     if (this.phase === "boot") this.enterTitle(events);
+    this.emitHookEvents(events);
     return events;
   }
 
@@ -328,6 +514,7 @@ export class GameRuntime {
     this.projectiles = [];
     this.defeatReason = null;
     this.enterTitle(events);
+    this.emitHookEvents(events);
     return events;
   }
 
@@ -393,6 +580,12 @@ export class GameRuntime {
       entity.id = id;
       usedIds.add(id);
       this.entities.push(entity);
+      this.dispatchHook("entity:spawn", {
+        state: this.hookSnapshot(),
+        entityId: entity.id,
+        entityType: entity.type,
+        faction: entity.faction,
+      });
     }
 
     const preferred = this.definition.playerType
@@ -421,6 +614,7 @@ export class GameRuntime {
   startMission(): GameEvent[] {
     const events: GameEvent[] = [];
     this.beginMission(events);
+    this.emitHookEvents(events);
     return events;
   }
 
@@ -477,12 +671,37 @@ export class GameRuntime {
     this.pushSfx(events, owner.faction === "player" ? this.definition.audio?.shotSfx : undefined);
   }
 
-  private damageEntity(entity: GameEntityState, amount: number, events: GameEvent[]): void {
+  private damageEntity(
+    entity: GameEntityState,
+    amount: number,
+    events: GameEvent[],
+    source: GameDamageSource = "other",
+  ): void {
     if (!entity.alive || !Number.isFinite(amount) || amount <= 0) return;
-    entity.hp = Math.max(0, entity.hp - amount);
+    let effectiveAmount = amount;
+    if (this.hooks) {
+      const payload = {
+        state: this.hookSnapshot(),
+        entityId: entity.id,
+        faction: entity.faction,
+        source,
+        getAmount: () => effectiveAmount,
+        setAmount: (next: number) => {
+          if (typeof next === "number" && Number.isFinite(next)) {
+            effectiveAmount = Math.max(0, Math.min(next, 1_000_000_000));
+          }
+        },
+      };
+      this.dispatchHook("entity:damage:before", payload);
+      effectiveAmount = payload.getAmount();
+    }
+    if (!Number.isFinite(effectiveAmount) || effectiveAmount <= 0) return;
+    entity.hp = Math.max(0, entity.hp - effectiveAmount);
     entity.hitMs = 120;
+    let defeated = false;
     if (entity.hp <= 0) {
       entity.alive = false;
+      defeated = true;
       events.push({ type: "entityDefeated", entityId: entity.id, faction: entity.faction });
       if (entity.faction === "player") {
         this.pushSfx(events, this.definition.audio?.defeatSfx);
@@ -491,6 +710,25 @@ export class GameRuntime {
       }
     } else {
       this.pushSfx(events, this.definition.audio?.hitSfx);
+    }
+    if (this.hooks) {
+      this.dispatchHook("entity:damage:after", {
+        state: this.hookSnapshot(),
+        entityId: entity.id,
+        faction: entity.faction,
+        source,
+        amount: effectiveAmount,
+        hpAfter: entity.hp,
+        defeated,
+      });
+      if (defeated) {
+        this.dispatchHook("entity:defeated", {
+          state: this.hookSnapshot(),
+          entityId: entity.id,
+          entityType: entity.type,
+          faction: entity.faction,
+        });
+      }
     }
   }
 
@@ -510,6 +748,21 @@ export class GameRuntime {
   }
 
   private simulate(dtSeconds: number, inputMask: number, events: GameEvent[]): void {
+    let mask = inputMask & 0xff;
+    if (this.hooks) {
+      const hookPayload: GameFrameBeforeHookPayload = {
+        state: this.hookSnapshot(),
+        dtSeconds,
+        getMask: () => mask,
+        setMask: (next: number) => {
+          if (typeof next === "number" && Number.isFinite(next)) mask = Math.trunc(next) & 0xff;
+        },
+        updateEntity: (id: string, patch: GameHookEntityPatch) => this.applyEntityPatch(id, patch),
+        setVariable: (key: string, value: number) => this.applyVariablePatch(key, value),
+      };
+      this.dispatchHook("frame:before", hookPayload);
+      mask = hookPayload.getMask() & 0xff;
+    }
     const dtMs = dtSeconds * 1000;
     this.missionTimeMs += dtMs;
     const arena = this.arenaSize;
@@ -525,9 +778,9 @@ export class GameRuntime {
     const player = this.player;
     if (player && player.alive) {
       const dx =
-        ((inputMask & INPUT_RIGHT) !== 0 ? 1 : 0) - ((inputMask & INPUT_LEFT) !== 0 ? 1 : 0);
+        ((mask & INPUT_RIGHT) !== 0 ? 1 : 0) - ((mask & INPUT_LEFT) !== 0 ? 1 : 0);
       const dy =
-        ((inputMask & INPUT_DOWN) !== 0 ? 1 : 0) - ((inputMask & INPUT_UP) !== 0 ? 1 : 0);
+        ((mask & INPUT_DOWN) !== 0 ? 1 : 0) - ((mask & INPUT_UP) !== 0 ? 1 : 0);
       if (dx !== 0 || dy !== 0) {
         const length = Math.hypot(dx, dy);
         this.moveEntity(player, (dx / length) * player.speed * dtSeconds, (dy / length) * player.speed * dtSeconds);
@@ -542,7 +795,7 @@ export class GameRuntime {
         player.stats.damage !== undefined ||
         player.stats.projectileSpeed !== undefined ||
         player.stats.fireCooldownMs !== undefined;
-      if ((inputMask & INPUT_A) !== 0 && canFire && player.fireCooldownMs <= 0) {
+      if ((mask & INPUT_A) !== 0 && canFire && player.fireCooldownMs <= 0) {
         const cooldown = player.stats.fireCooldownMs ?? 250;
         player.fireCooldownMs = cooldown;
         this.spawnProjectile(
@@ -611,7 +864,7 @@ export class GameRuntime {
         rectsOverlap(entityRect(entity), entityRect(player))
       ) {
         entity.contactCooldownMs = entity.stats.contactCooldownMs ?? 700;
-        this.damageEntity(player, contactDamage, events);
+        this.damageEntity(player, contactDamage, events, "contact");
       }
     }
 
@@ -657,7 +910,7 @@ export class GameRuntime {
           projectile.y - projectile.radius <= entity.y + entity.height;
         if (!hit) continue;
         projectile.alive = false;
-        this.damageEntity(entity, projectile.damage, events);
+        this.damageEntity(entity, projectile.damage, events, "projectile");
         break;
       }
     }
@@ -715,7 +968,18 @@ export class GameRuntime {
   step(dtSeconds: number, inputMask = 0): GameStepResult {
     const events: GameEvent[] = [];
     const previousPhase = this.phase;
-    const mask = inputMask & 0xff;
+    let mask = inputMask & 0xff;
+    if (this.hooks) {
+      const payload: GameInputHookPayload = {
+        state: this.hookSnapshot(),
+        getMask: () => mask,
+        setMask: (next: number) => {
+          if (typeof next === "number" && Number.isFinite(next)) mask = Math.trunc(next) & 0xff;
+        },
+      };
+      this.dispatchHook("input:before", payload);
+      mask = payload.getMask() & 0xff;
+    }
     const pressed = mask & ~this.prevInputMask;
     this.prevInputMask = mask;
     this.frame++;
@@ -740,7 +1004,17 @@ export class GameRuntime {
         if (accept(INPUT_START)) {
           this.transition("pause", events);
         } else if (Number.isFinite(dtSeconds) && dtSeconds > 0) {
+          const levelPhase = this.phase;
           this.simulate(dtSeconds, mask, events);
+          if (this.hooks) {
+            const afterPayload: GameFrameAfterHookPayload = {
+              state: this.hookSnapshot(),
+              dtSeconds,
+              previousPhase: levelPhase,
+              events: events.map((event) => ({ ...event }) as GameEvent),
+            };
+            this.dispatchHook("frame:after", afterPayload);
+          }
         }
         break;
       case "pause":
@@ -754,6 +1028,7 @@ export class GameRuntime {
         break;
     }
 
+    this.emitHookEvents(events);
     return {
       phase: this.phase,
       previousPhase,

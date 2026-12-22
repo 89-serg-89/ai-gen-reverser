@@ -2,6 +2,7 @@
 // Модуль браузерно-безопасен (только zod): его импортирует и Node-экспортёр, и рантайм в браузере.
 
 import { z } from "zod";
+import { remakeModsSchema } from "./mods.js";
 
 export const REMAKE_PACK_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_REMAKE_VIEWPORT = { width: 320, height: 224 } as const;
@@ -496,6 +497,8 @@ const remakePackBaseSchema = z.object({
   levels: z.array(remakeLevelSchema).default([]),
   audio: remakeAudioSchema.default({}),
   logic: remakeLogicSchema.default({}),
+  /** Этап 8.6: разметка хуков SDK v0 (Base Pack + Project hooks), компилируемая на сборке. */
+  mods: remakeModsSchema.optional(),
   assets: z.array(remakeAssetSchema).default([]),
   warnings: z.array(z.string()).default([]),
 });
@@ -603,6 +606,13 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
   requireAsset(pack.logic.program, "logic.program");
   requireAsset(pack.logic.gameplay, "logic.gameplay");
+
+  if (pack.mods) {
+    assertUniqueIds(pack.mods.hooks.map((hook) => hook.id), "mod hook id", issues, "mods.hooks");
+    pack.mods.hooks.forEach((hook, index) => {
+      requireAsset(hook.asset, `mods.hooks[${index}].asset`);
+    });
+  }
 
   for (const issue of issues) {
     const [path, ...rest] = issue.split(": ");

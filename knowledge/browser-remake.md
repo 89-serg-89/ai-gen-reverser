@@ -351,8 +351,9 @@ node scripts/build-web.mjs sonic
     `entity:<key>`/`data:<table>` в gameplay и элементам пака (`scene:<id>`,
     `level:<id>`, `sprite:<id>`, `palette:<id>`, `track:<id>`, `function:<slug>` и др.);
     обновляются `bytes`/`sha256` изменённых ассетов;
-  - `bindings`/`hooks` — обновляют разметку и возвращаются в `report.markup` (в Remake
-    Pack v1 не входят; пригодятся для SDK в 8.6);
+  - `bindings`/`hooks` — обновляют разметку и возвращаются в `report.markup`;
+    применённые `hooks` дополнительно попадают в `pack.mods.hooks` для SDK v0
+    (см. раздел 8.6), `bindings` в Remake Pack пока не входят;
   - `overrides` — `code` или существующий `asset` для функции открытой логики (создаёт
     запись `logic.functions` при необходимости);
   - `patches` — замена содержимого TS/text или применение unified diff к ассету функции;
@@ -366,6 +367,64 @@ node scripts/build-web.mjs sonic
   `exportRemakePack` дополнен `basePack`, `project`, `basePath`, `baseDir`,
   `projectPath`, `absoluteBasePath`, `absoluteBaseDir`, `absoluteProjectPath`, `assembly`.
 - Тесты: `tests/base-project-assembly.test.ts`, `tests/base-project-export.test.ts`.
+
+## SDK v0: моды и хуки (Этап 8.6)
+
+- **Раскладка:** `packages/contracts/src/mods.ts` — белый список точек/видов хуков
+  (`MOD_HOOK_REGISTRY`/`MOD_HOOK_POINTS`) и схемы `remakeModHookSchema`/`remakeModsSchema`;
+  `packages/sdk/src/mod-host.ts` (`@ai-gen-reverser/sdk`) — `createModHost`;
+  `packages/runtime/src/remake/game-hooks.ts` — типы снимков/payload'ов и `GameHookDispatcher`;
+  `services/builder/src/remake-mods-bundle.ts` — Vite-плагин компиляции хуков.
+- **Точки хуков (SDK v0):**
+  - `input:before` (`kind: "before"`, payload: `inputMask`, `setInputMask`, снимок состояния) —
+    до edge-детекции ввода в `GameRuntime.step`;
+  - `frame:before` (`before`: `inputMask`/`setInputMask`, `dtSeconds`, `updateEntity(id, patch)`,
+    `setEntityStat`, `setVariable`) — до симуляции кадра `level`;
+  - `frame:after` (`after`: `dtSeconds`, `previousPhase`, события шага) — после симуляции;
+  - `entity:spawn` (`after`), `entity:damage:before` (`before`: `amount`/`setAmount`, `source`),
+    `entity:damage:after` (`after`: `amount`, `hpAfter`, `defeated`), `entity:defeated` (`after`),
+    `phase:enter` (`after`: `previousPhase`).
+  Вид `replace` в SDK v0 зарезервирован и отклоняется. Неподдерживаемая точка/вид/без
+  обработчика — предупреждение и пропуск хука, движок продолжает работу.
+- **Безопасная регистрация:** `registerHook`/`validateModHookRegistration` проверяют
+  стабильный `id`, `name` (по тому же правилу, что схемы Project/BasePack/Remake Pack:
+  `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`), точку из белого списка и допустимый для неё `kind`
+  (дефолт `kind` — `"before"`, как в схеме пака; для after-точек вид указывается явно),
+  опциональный стабильный `targetId`, функцию-обработчик; дубликаты, лимит хуков/слушателей и
+  регистрация во время dispatch (`dispatchDepth > 0`) отклоняются `ModSdkError`. Ошибка
+  обработчика ловится: хук отключается (`enabled: false`, `disabledReason`, `errors`),
+  остальные хуки/рантайм продолжают детерминированный шаг. Снимки сущностей/состояния
+  заморожены (`Object.freeze`), мутации проходят только через валидируемые callbacks
+  payload (`updateEntity` проверяет типы/границы/ключи `stats`, `setAmount` ≥ 0 и ≤ 1e9,
+  `setVariable` — идентификатор + конечное число; `__proto__`/`constructor`/`prototype`
+  зарезервированы и запрещены). `assets` заморожен, `resolve` выдаёт URL только путей,
+  объявленных в `pack.assets`.
+- **Модель доверия:** `handler`/`asset` хука — это доверенный TS/JS-код проекта,
+  компилируемый в бандл на сборке и исполняемый с правами страницы (песочницы нет).
+  Белый список точек, валидация регистрации и изоляция ошибок ограничивают API движка,
+  но не защищают от вредоносного кода в самом хуке; ставьте в проект только свой код
+  или проверенные источники.
+- **События и ассеты:** `events.on(type | "*", (event, { state, assets }) => …)`, типы
+  `music/sfx/phase/victory/defeat/shot/entityDefeated`; ошибки слушателей изолируются и
+  отключают только его. `assets.list()/has()/info()/resolve()` отдают метаданные
+  `pack.assets[]` и URL из `RemakeAssetStore` (data URL в статической сборке).
+- **Интеграция сборки:** `assembleRemakePack` переносит итоговые `report.markup.hooks` в
+  `pack.mods.hooks` (id/name/point/kind/handler|asset; хук без обработчика/ассета даёт
+  warning; ссылка на отсутствующий ассет — `RemakeAssemblyError`). `createRemakeModsVitePlugin`
+  подменяет `virtual:remake-mods`: импортирует `createModHost` из `@ai-gen-reverser/sdk`
+  (пакет разрешается через зависимость `builder → sdk`), каждый `handler`
+  (или текст `asset` из встроенных data URL) компилируется в виртуальный TS-модуль
+  `virtual:remake-hook-<n>` и передаётся в `handlers` по `hook.id`; на runtime нет `eval`,
+  поэтому CSP `script-src 'self'` соблюдается. `scripts/build-web.mjs` использует плагин из
+  `services/builder/dist/remake-mods-bundle.js` (после `npm run build`).
+- **Тесты:** `tests/sdk-v0.test.ts` проверяет API, все точки хуков,
+  автозагрузку с предупреждениями и сценарий T1: Base Pack + Project со слоями
+  `assets`/`data`/`hooks` (включая хук-файл через `asset` из нового ассета) собирается
+  `assembleRemakePack` и запускается через `startHeadlessRemake(?demo=1)` и штатным
+  Vite-конвейером `bundleRemakeRuntime`. Неизменённое (база/отключённый слой) совпадает с
+  `SYNTHETIC_REMAKE_GOLDEN` (трасса/события/скриншоты), изменённое — меняет трассу, события,
+  скриншот title и `modsState` (`hookCount`, `invocations`, `errors: []`), повтор
+  детерминирован, сетевых запросов нет. Debug API рантайма получил `getModsState()`.
 
 ### Итог: формат Remake Pack и архитектура рантайма
 

@@ -2,3 +2,4 @@
 export * from "./remake-export.js";
 export * from "./remake-assemble.js";
 export * from "./remake-build.js";
+export * from "./remake-mods-bundle.js";

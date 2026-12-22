@@ -10,6 +10,7 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { build as viteBuild } from "vite";
 import { exportRemakePack } from "./remake-export.js";
+import { createRemakeModsVitePlugin } from "./remake-mods-bundle.js";
 import type { RemakeAsset, RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
@@ -159,7 +160,7 @@ export async function bundleRemakeRuntime(bundle: RemakeBundleInput): Promise<st
     configFile: false,
     root: appRoot,
     logLevel: "silent",
-    plugins: [plugin],
+    plugins: [plugin, createRemakeModsVitePlugin(bundle, { repoRoot: appRoot })],
     build: {
       write: false,
       target: "es2022",
