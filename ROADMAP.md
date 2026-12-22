@@ -252,7 +252,7 @@
 - Remake Pack (`src/core/remake-pack.ts`): `logic.program`/`logic.gameplay` (ссылки на ассеты) + zod-схема `remakeLogicProgramSchema`/`parseLogicProgram` (проверка ключей, диапазонов, длины `codeHex`); `remake-export.ts` копирует `assets/logic/program.json` и `assets/gameplay/gameplay.json`, битые файлы → `warnings` и деградация, предупреждения программы/неразрешённые цели попадают в `warnings` пака; `src/remake/main.ts` загружает оба ассета и создаёт `RemakeLogicRuntime` (статус показывает число функций/сущностей/таблиц)
 - Документация: `knowledge/browser-remake.md` (раздел 7.5: формат программы/данных, исполняемая модель, сверка с эмулятором, ограничения), `AGENTS.md`, `README.md`; тесты `tests/gameplay-logic.test.ts` (схемы/таблицы/инструмент/агент, `RemakeMemory`/I/O, исполнение JSR/косвенного JMP/jump-таблицы, равенство состояния с M68k-эмулятором, покадровый режим/снимки/entryHits/memoryTrace, экспорт в пак), CLI smoke `analyze-gameplay`/`extract-data-table`
 
-#### Этап 7.6: Игровой цикл и вертикальный срез (5–7 дней)
+#### ~~Этап 7.6: Игровой цикл и вертикальный срез (5–7 дней)~~
 
 **Что делаем:**
 
@@ -270,7 +270,7 @@
 - Рантайм/браузер: `src/remake/entity-renderer.ts` (отрисовка динамических сущностей из атласов с камерой/origin/flips/zIndex, снаряды), `overlay.ts` (HUD-панель/подсказки), `logic-bridge.ts` (`GameLogicBridge`: передача маски ввода в entry point `input` из `gameplay.entryPoints` и `RemakeLogicRuntime`), `main.ts` переписан на `GameRuntime` + адаптер: фазы/сцены/уровень/сущности/HUD/события аудио (музыка/пауза/SFX), статус с фазой/HP/врагами/логикой; `?demo=1` проигрывает скриптованный демо-реплей; `sprite-runtime.ts` экспортирует `drawAtlasFrame`/`resolveSpriteAnimationFrameAtTime`.
 - Тесты: `tests/game-slice.test.ts` (автомат фаз/пауза/рестарт, поражение/таймаут/дальний бой, коллизии/камера, детерминизм и реплеи, Dune-срез и демо до победы, fallback/поражение, generic-правила/level-сцена, рендер сущностей/HUD, мост логики, валидность конфига Dune); документация — `knowledge/browser-remake.md` (раздел 7.6), `AGENTS.md`, `README.md`.
 
-#### Этап 7.7: Дифференциальная валидация и регрессии (3–5 дней)
+#### ~~Этап 7.7: Дифференциальная валидация и регрессии (3–5 дней)~~ (реализовано)
 
 **Что делаем:**
 
@@ -278,6 +278,15 @@
 - Тесты: синтетическая фикстура в CI, реальный ROM — опционально (`skipIf`); визуальные/поведенческие регрессии, проверка отсутствия сетевых запросов и ROM в паке, бюджеты размера/времени загрузки.
 
 **Результат:** скриптованный реплей стабильно проходит в CI; изменения экстракторов или рантайма ловятся регрессионными тестами.
+
+**Реализовано (7.7):**
+
+- `src/core/remake-validation.ts` (браузерно-безопасно): запись детерминированной покадровой трассы реплея `recordGameReplay` (`GameReplayTrace`: `frames[{step, events, snapshot}]`, `events`, `eventSummary`, `finalSnapshot`, FNV-1a `hash`), `computeReplayTraceHash`, `compareReplayTraces` (рекурсивный diff с лимитом, `hashEqual`), `formatGameEvent`/`summarizeGameEvents`, `findExternalUrlReferences`; аудит пака `auditRemakePack(pack, assets, { budgets? })` — отсутствующие/лишние ассеты, ROM-сигнатуры (`SEGA GENESIS`/`MEGA DRIVE`/…), ROM-расширения и `romPath`/`romFile`, внешние URL в JSON/текстовых ассетах, бюджеты `DEFAULT_REMAKE_SIZE_BUDGETS` (`pack.json` 1 МБ, суммарно 8 МБ, ассет 4 МБ), статистика размеров.
+- `src/remake/main.ts`: read-only отладочный мост `window.__remakeDebug` (`getSnapshot`/`getPhase`/`getEvents`/`getStatus`/`getError`/`getFixedSteps`/`getLogicState`/`getAudioState`) для headless-валидации; копит применённые игровые события (`recordedEvents`).
+- `tests/helpers/remake-fixture.ts` + `remake-golden.ts`: синтетический Dune-подобный Remake Pack без реальных ROM/ассетов (PNG заглавного экрана/атласа, уровень 40×28 с коллизиями, gameplays с `missile`/`raider`, программа `readInput`, SoundBank, MIDI-заглушка) + golden-метаданные только с хэшами/длинами/сводкой событий.
+- `tests/helpers/headless-remake.ts`: аналог Playwright без браузера — Vite собирает реальный IIFE-бандл `src/remake/main.ts` в память с виртуальным паком, исполняет в `node:vm` с детерминированными DOM/Canvas2D/Image/RAF/fetch-моками (PNG через `pngjs`, программная растеризация `fillRect`/`drawImage`/`putImageData` с трансформациями/flips/alpha, хэш пикселей кадра, опциональный PNG); фиксирует `requests.images`/`requests.fetches`, `warnings`, `pendingFrames`, пошаговый `runUntilTerminal` (снимки, события, скриншоты на сменах фаз).
+- `tests/remake-validation.test.ts`: (1) детерминизм/сравнение трасс и hash; (2) аудит пака — ROM-сигнатуры, URL, ROM-поля, пропуски, лишние ассеты, бюджеты; (3) headless-прогон синтетического Dune-среза `?demo=1` до `victory` за 58 fixed-шагов: точное совпадение `traceFrames`/событий/`finalSnapshot` с записанной трассой `GameRuntime`, golden `traceHash`/`eventSummary`/скриншоты фаз `title→menu→level→victory`, отсутствие `fetch`/внешних URL в бандле, data-URL изображения, бюджеты времени загрузки/прогона и размера бандла, мост логики (`53` вызова `readInput`, `returned`) и аудио-события (`music:mainTheme`, `sfx:missionSelect`/`titleCue`), повторный прогон даёт идентичные состояние/события/скриншоты; (4) без `?demo=1` — `boot→title` без сети; (5) дифференциальная сверка `GameLogicBridge`/`RemakeLogicRuntime` и `runM68kEmulator` по маскам ввода (RAM/регистры/записи); (6) опциональный `skipIf`-тест реального `workspace/extracted/dune/remake/pack.json` — аудит/бюджеты, headless-демо до терминальной фазы без сети, детерминизм двух прогонов.
+- Документация: `knowledge/browser-remake.md` (раздел 7.7), `AGENTS.md`, `README.md`. Границы: headless-аналог проверяет реальный бандл и Canvas-растеризацию мока, но не настоящий браузерный WebAudio/GPU/шрифты; реальный ROM-тест опционален и скипается без `workspace/extracted`.
 
 #### Этап 7.8: Экспорт, упаковка и документация (2–3 дня)
 

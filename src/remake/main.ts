@@ -303,8 +303,10 @@ async function boot(): Promise<void> {
   const levelBackgroundScene = sceneById(game.definition.backgroundSceneId) ?? titleDisplayScene;
   const levelAsset = game.definition.level ?? null;
 
+  const recordedEvents: GameEvent[] = [];
   const applyGameEvents = (events: readonly GameEvent[]): void => {
     for (const event of events) {
+      recordedEvents.push(event);
       if (event.type === "music") {
         audioEngine?.playMusic(event.id);
       } else if (event.type === "sfx") {
@@ -327,6 +329,21 @@ async function boot(): Promise<void> {
   const loop = new FixedStepLoop();
   let lastTime = performance.now();
   let lastStatus = "";
+
+  // Этап 7.7: read-only отладочный снимок состояния для headless-валидации/регрессий.
+  const debugApi = {
+    version: 1,
+    demoMode,
+    getSnapshot: () => game.snapshot(),
+    getPhase: () => game.phase,
+    getEvents: () => recordedEvents.slice(),
+    getStatus: () => statusElement.textContent ?? "",
+    getError: () => document.getElementById("error")?.textContent ?? "",
+    getFixedSteps: () => loop.stepCount,
+    getLogicState: () => logicBridge?.state() ?? null,
+    getAudioState: () => audioEngine?.state() ?? null,
+  };
+  (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
 
   const drawLevelScene = (phase: GamePhase) => {
     if (levelAsset) {

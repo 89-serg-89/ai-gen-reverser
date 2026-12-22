@@ -464,6 +464,12 @@ npm run play
 - `src/remake/`: `entity-renderer.ts` (сущности из атласов с камерой/flips, снаряды), `overlay.ts` (HUD-панель/подсказки), `logic-bridge.ts` (`GameLogicBridge`: маска ввода → entry point `input` исполняемой логики), `main.ts` переведён на `GameRuntime` + адаптер (отрисовка фаз/уровня/сущностей/HUD, музыка/SFX/пауза по событиям, `?demo=1`).
 - Тесты: `tests/game-slice.test.ts` (автомат фаз/пауза/рестарт, поражение/таймаут/дальний бой, коллизии/камера, детерминизм/реплеи, Dune-срез и демо до победы, generic-правила/level-сцена, рендер/HUD, мост логики, валидность конфига Dune). Подробности и ограничения — `knowledge/browser-remake.md` (раздел 7.6).
 
+#### Реализовано (Этап 7.7): дифференциальная валидация и регрессии
+
+- `src/core/remake-validation.ts` (браузерно-безопасно): `recordGameReplay` — покадровая трасса `GameReplayTrace` (`frames[{step, events, snapshot}]`, `events`, `eventSummary`, `finalSnapshot`, FNV-1a `hash`), `computeReplayTraceHash`, `compareReplayTraces` (diff путей + `hashEqual`), `formatGameEvent`/`summarizeGameEvents`; `auditRemakePack` — проверка отсутствующих/лишних ассетов, ROM-сигнатур/расширений/`romPath`, внешних URL и бюджетов размеров (`pack.json` 1 МБ, всего 8 МБ, ассет 4 МБ), `findExternalUrlReferences`.
+- Headless-валидация (`tests/helpers/headless-remake.ts`): Vite собирает реальный IIFE-бандл `src/remake/main.ts` с виртуальным паком, исполняет в `node:vm` с детерминированными DOM/Canvas2D/Image/RAF/fetch-моками (PNG через `pngjs`, программная растеризация Canvas 2D, хэши скриншотов, запросы/предупреждения, `runUntilTerminal`); `main.ts` отдаёт read-only `window.__remakeDebug` для снимков/событий/статуса.
+- Синтетическая фикстура (`tests/helpers/remake-fixture.ts`) + golden-метаданные (`tests/helpers/remake-golden.ts`): без реальных ROM/ассетов; тесты `tests/remake-validation.test.ts` проверяют трассы/сравнение, аудит пака, headless `?demo=1` до победы с совпадением эталонной трассы/событий/скриншотов/аудио-событий, отсутствие сети/внешних URL и бюджеты, детерминизм повтора, `title` без демо, сверку `GameLogicBridge`/`RemakeLogicRuntime` с `runM68kEmulator` по маскам ввода; реальный `workspace/extracted/dune/remake/pack.json` — опционально (`skipIf`). Подробности — `knowledge/browser-remake.md` (раздел 7.7).
+
 #### Работа с другой игрой
 
 ```bash

@@ -222,3 +222,49 @@ node scripts/build-web.mjs sonic
 - **Тесты**: `tests/game-slice.test.ts`; ограничения — физика/правила являются
   детерминированной моделью рантайма, а не побитовой эмуляцией 68k; мост логики исполняет
   `input`, но не изменяет физику; точные тайминги/прерывания VDP не моделируются.
+
+## Дифференциальная валидация и регрессии (Этап 7.7)
+
+- **`src/core/remake-validation.ts`** (браузерно-безопасно, без Node-зависимостей):
+  - `recordGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })` — покадровая
+    трасса `GameReplayTrace` (`schemaVersion: 1`, `frames[{ step, events, snapshot }]`,
+    агрегированные `events`, `eventSummary`, `finalSnapshot`, 64-битный FNV-1a `hash`);
+    `computeReplayTraceHash`, `compareReplayTraces(expected, actual, { maxDifferences? })`
+    (рекурсивный diff путей с лимитом, `hashEqual`), `formatGameEvent`/`summarizeGameEvents`.
+  - `findExternalUrlReferences(text)` — поиск `http(s)://`/`ws(s)://`/`ftp://`.
+  - `auditRemakePack(pack, assets, { budgets? })` — аудит Remake Pack и ассетов:
+    отсутствующие/лишние ассеты (`warnings`), ROM-сигнатуры (`SEGA GENESIS`,
+    `SEGA MEGA DRIVE`, `SEGA 32X/PICO/CD`), ROM-расширения (`.gen/.smd/.md/.32x/.bin`) и
+    поля `romPath`/`romFile` в JSON, внешние URL в `pack.json`/текстовых ассетах,
+    бюджеты размеров (`DEFAULT_REMAKE_SIZE_BUDGETS`: `pack.json` 1 МБ, суммарно 8 МБ,
+    один ассет 4 МБ) и статистика `bytes` по каждому ассету.
+- **Отладочный мост `window.__remakeDebug`** (только чтение) в `src/remake/main.ts`:
+  `getSnapshot`, `getPhase`, `getEvents`, `getStatus`, `getError`, `getFixedSteps`,
+  `getLogicState`, `getAudioState` — используется headless-валидацией; события,
+  применённые к аудио/игре, дополнительно копятся в `recordedEvents`.
+- **Headless-рантайм (`tests/helpers/headless-remake.ts`)** — аналог Playwright без
+  браузера: Vite собирает реальный IIFE-бандл `src/remake/main.ts` в память с виртуальным
+  паком (`virtual:remake-bundle`), код исполняется в `node:vm` с детерминированными
+  DOM/Canvas2D/Image/RAF/fetch-моками. Canvas-мок программно растеризует `fillRect`,
+  `drawImage` (source/dest rect, translate/scale, flips, alpha-blend), `putImageData`,
+  PNG декодируется через `pngjs`; `screenshotHash()`/`screenshotPng()` дают эталон
+  кадра. `startHeadlessRemake({ bundle, search: "?demo=1" })` возвращает запросы
+  (`requests.images`/`requests.fetches`), `warnings`, `tick`, `runUntilTerminal` (снимки
+  по шагам, события, скриншоты на сменах фаз).
+- **Синтетическая фикстура (`tests/helpers/remake-fixture.ts`)**: генерируемый Dune-пак
+  без реальных ROM/ассетов — заглавный PNG, два спрайт-атласа, тайловый уровень 40×28 с
+  коллизиями, `gameplay.json` (`missile`/`raider`), программа `readInput`, SoundBank и
+  MIDI-заглушка; `tests/helpers/remake-golden.ts` хранит только golden-метаданные
+  (`traceHash`, длины, сводку событий, хэши скриншотов фаз) — без байтов ассетов.
+- **Регрессионные тесты (`tests/remake-validation.test.ts`)**: синтетический срез в CI
+  проходит `?demo=1` до победы (58 fixed-шагов), совпадает с записанной трассой
+  `GameRuntime` по шагам/событиям/снимкам, golden-скриншотам `title→menu→level→victory`
+  и аудио-событиям; проверяются отсутствие `fetch`/внешних URL в бандле, data-URL
+  картинок, бюджеты размера/времени, мост `readInput`, детерминизм повторного прогона,
+  режим без демо (остаётся `title`), аудит пака (ROM/URL/бюджеты), сверка
+  `GameLogicBridge` с `runM68kEmulator` по маскам ввода; реальный Dune-пак
+  (`workspace/extracted/dune/remake/pack.json`) проверяется опционально (`skipIf`).
+- **Ограничения**: headless-мок не заменяет настоящий браузер (WebAudio/AudioWorklet,
+  GPU/Canvas-блике, системные шрифты не проверяются; звук проверяется по событиям
+  `GameEvent` и состоянию `AudioEngine`); WebAudio в headless намеренно недоступен,
+  поэтому ожидаемы предупреждения `WebAudio недоступен`/`Аудио недоступно`.
