@@ -359,6 +359,64 @@ function parseM68kSourceOperand(raw: string): M68kOperand {
   return parseM68kOperand(text);
 }
 
+export interface M68kCodeImage {
+  startAddress: number;
+  endAddress: number;
+  /** Непрерывный образ окна инструкций (big-endian байты) в hex; пропуски/`..` заполняются нулями с warning. */
+  codeHex: string;
+  warnings: string[];
+}
+
+function encodeHexBytes(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+/**
+ * Этап 7.5: собирает образ кода окна инструкций (для исполняемой модели Remake Pack).
+ * Возвращает только байты окна функции (не ROM целиком).
+ */
+export function buildM68kCodeImage(instructions: M68kInstruction[]): M68kCodeImage {
+  if (instructions.length === 0) {
+    throw new Error("Cannot build M68k code image from an empty instruction list");
+  }
+  const startAddress = instructions[0].address >>> 0;
+  const last = instructions[instructions.length - 1];
+  const endAddress = (last.address + Math.max(2, Math.ceil(last.bytes.length / 2))) >>> 0;
+  if (endAddress < startAddress || endAddress - startAddress > 4 * 1024 * 1024) {
+    throw new Error("Invalid M68k code image range");
+  }
+  const image = new Uint8Array(endAddress - startAddress);
+  const warnings: string[] = [];
+  for (const inst of instructions) {
+    const raw = inst.bytes;
+    if (raw.includes(".")) {
+      warnings.push(
+        `Incomplete bytes '${raw}' at ${inst.address >>> 0 ? `0x${(inst.address >>> 0).toString(16).toUpperCase()}` : "0x0"} filled with zeros`,
+      );
+    }
+    const cleaned = raw.replace(/[^0-9a-fA-F]/g, "");
+    if (cleaned.length % 2 !== 0) {
+      warnings.push(
+        `Odd hex byte string '${raw}' at 0x${(inst.address >>> 0).toString(16).toUpperCase()} skipped`,
+      );
+      continue;
+    }
+    const offset = inst.address - startAddress;
+    if (offset < 0 || offset + cleaned.length / 2 > image.length) continue;
+    for (let i = 0; i < cleaned.length / 2; i++) {
+      image[offset + i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+    }
+  }
+  return {
+    startAddress,
+    endAddress,
+    codeHex: encodeHexBytes(image),
+    warnings,
+  };
+}
+
 /** Чистый парсер вывода `r2 ... pd N` (m68k, scr.color=0). */
 export function parseM68kDisassembly(disassembly: string): M68kInstruction[] {
   const instructions: M68kInstruction[] = [];

@@ -4,12 +4,15 @@
 import { bundle } from "virtual:remake-bundle";
 import {
   parseLevelJson,
+  parseLogicProgramJson,
   parseRemakePack,
   parseSpriteAtlasJson,
   type LevelAsset,
   type RemakePack,
   type SpriteAtlas,
 } from "../core/remake-pack.js";
+import { parseGameplayAssetJson, type GameplayAsset } from "../core/gameplay.js";
+import { RemakeLogicRuntime } from "../core/remake-logic.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
 import {
@@ -153,6 +156,27 @@ async function boot(): Promise<void> {
   );
   if (spriteRuntime.missing.length > 0) {
     console.warn(`Отсутствуют спрайты сцены: ${spriteRuntime.missing.join(", ")}`);
+  }
+
+  // Этап 7.5: исполняемая модель логики и данные игры из пака (браузерный M68k-рантайм).
+  let logicRuntime: RemakeLogicRuntime | null = null;
+  let gameplayAsset: GameplayAsset | null = null;
+  if (pack.logic.gameplay) {
+    const gameplayUrl = store.resolve(pack.logic.gameplay);
+    if (!gameplayUrl) throw new Error(`Не найден ассет данных игры: ${pack.logic.gameplay}`);
+    gameplayAsset = parseGameplayAssetJson(await loadTextAsset(gameplayUrl));
+    if (gameplayAsset.game !== pack.game) {
+      throw new Error(`Ассет gameplay относится к игре '${gameplayAsset.game}', а не '${pack.game}'`);
+    }
+  }
+  if (pack.logic.program) {
+    const programUrl = store.resolve(pack.logic.program);
+    if (!programUrl) throw new Error(`Не найден ассет программы логики: ${pack.logic.program}`);
+    const program = parseLogicProgramJson(await loadTextAsset(programUrl));
+    if (program.game !== pack.game) {
+      throw new Error(`Ассет логики относится к игре '${program.game}', а не '${pack.game}'`);
+    }
+    logicRuntime = new RemakeLogicRuntime(program);
   }
 
   // Этап 7.4: SoundBank + браузерный FM/PSG-синтезатор и аудио-менеджер.
@@ -319,11 +343,18 @@ async function boot(): Promise<void> {
           audioOutput ? ` [${audioOutput.context.state}]` : ""
         }${sfxIds.length > 0 ? ` · SFX: 1-${sfxIds.length}` : ""}`
       : "";
+    const logicStatus = logicRuntime
+      ? ` · Logic: ${logicRuntime.program.functions.length} fn${
+          gameplayAsset
+            ? `, entities: ${Object.keys(gameplayAsset.entities).length}, tables: ${gameplayAsset.tables.length}`
+            : ""
+        }`
+      : "";
     const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind})${levelStatus} · Sprites: ${
       spriteRuntime.handles.length
     } · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"
-    }${audioStatus}`;
+    }${logicStatus}${audioStatus}`;
     if (status !== lastStatus) {
       statusElement.textContent = status;
       lastStatus = status;

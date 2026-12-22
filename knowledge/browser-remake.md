@@ -34,7 +34,7 @@ node scripts/build-web.mjs sonic
 | `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music?, sprites: [...] }`; `sprites[]` — размещения анимированных спрайтов (7.2) | меню/уровни/катсцены |
 | `levels` | `[{ id, sceneId?, title, width, height, asset }]` (7.3: JSON-ассет уровня: тайлы, слои, коллизии, палитровые циклы, HUD) | — |
 | `audio` | `{ tracks: [{ id, asset, format: "midi"\|"wav"\|"soundbank", ... }], sfx: [{ id, asset, format? }], patches: [{ id, asset, format? }], soundBank?: asset }`; `soundBank` — ассет `assets/sounds/sound_bank.json` (7.4), `sfx`/`patches` ссылаются на него | — |
-| `logic` | функции из `manifest.logic.functions` + `callGraph?` | исполняемая модель (7.5) |
+| `logic` | функции из `manifest.logic.functions` + `callGraph?`; 7.5: `program?` (JSON исполняемой модели), `gameplay?` (JSON данных игры) | игровой цикл (7.6) |
 | `assets` | `[{ path, kind, mediaType, bytes, sha256 }]` | все бинарные/текстовые ассеты пака |
 | `warnings` | предупреждения экспорта/манифеста | — |
 
@@ -116,9 +116,23 @@ node scripts/build-web.mjs sonic
 - Анимации спрайтов/уровня задаются в конфиге, автоматическое восстановление из кода не
   реализовано; переключение анимаций логикой — 7.5–7.6.
 - Звук (7.4): в пак встраивается SoundBank JSON; браузерный рантайм синтезирует YM2612 4-op FM + SN76489 PSG + DAC-сэмплы через `AudioEngine`/`SongSynthesizer` (WebAudio ScriptProcessor). MIDI/WAV-ассеты остаются в паке для совместимости/внешних плееров; точное соответствие аппаратному YM2612 (LFO/SSG-EG/точные тайминги Z80) не моделируется, PSG-патчи Dune аппроксимированы (tone/noise + огибающая).
-- Логика включена в пак как исходники TS и граф вызовов без исполнения в рантайме — 7.5–7.6.
+- Логика (7.5): исполняемая модель `logic/program.json` загружается в браузерный `RemakeLogicRuntime` (браузерно-безопасный M68k-интерпретатор `M68kState` + `RemakeMemory`), но привязка к игровым событиям/сценам и игровой цикл — 7.6.
 - Игровой слой (меню/миссия/победа/поражение) и headless-регрессии — 7.6–7.7; экспорт одной командой — 7.8.
 - Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites`/`levels` в конфиг, выполнить `extract-sprites`/`extract-levels <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.
+
+## Логика как исполняемая модель и данные игры (Этап 7.5)
+
+- **Программа логики (`extracted/<game>/logic/program.json`)** — версионируемый JSON (`remakeLogicProgramSchema`, `schemaVersion: 1`, `game`, `functions[{ key, name, address, endAddress, instructionCount, codeHex }]`, `unresolvedTargets`, `warnings`). `LogicAnalyzerAgent` (и `TeamLeadAgent`/`analyze-logic`) собирает `codeHex` из `buildM68kCodeImage` (только байты окна функции, не ROM целиком) и пишет файл рядом с `.ts`; `remake` копирует его в `assets/logic/program.json` и ставит `logic.program`.
+- **Исполняемая модель (`src/core/remake-logic.ts`, браузерно-безопасно)**:
+  - `RemakeMemory` (`M68kMemoryBus`): 64KB work RAM `0xFF0000–0xFFFFFF`, загружаемые регионы кода/данных по оригинальным адресам, контроллеры `0xA10003/05/07`, I/O-бэкенд `{ readController?, readVdp?/writeVdp?, readSound?/writeSound?, read?, write?, onFrame? }`, `tickFrame()` (счётчик VBlank в RAM, по умолчанию `0xFF0006`, + `onFrame`), снимки RAM (`snapshotRamBase64`), `ioReadList`/`ioWriteList`.
+  - `RemakeLogicRuntime(program, options)`: загружает окна кода функций в `RemakeMemory` и вызывает функцию по ключу/имени/адресу через `callFunction(target, { maxSteps?, maxCycles?, registers?, preserveRegisters? })`. Исполнение идёт тем же детерминированным `M68kState` (подмножество 68000, что и у эмулятора): реальные `JSR`/`BSR`/`RTS` между функциями по адресам, прямые и косвенные `JMP (An)`/`JSR (An)`, jump-таблицы через `loadDataRegion(address, bytes)`; `RTS` на сентинел `0` завершает вызов (`stopReason: "returned"`), возвращаются регистры/флаги/`trace`/предупреждения. Неподдерживаемые инструкции/выход за окно кода дают останов (`unsupported-opcode`/`address-error`), а не молчаливый `TODO`.
+  - Тот же сценарий в `runM68kEmulator` (ROM + `initialMemory` + `inputFrames`) даёт идентичные RAM/регистры — это используется в тестах как эталонная сверка.
+- **Данные игры (`src/core/gameplay.ts`)** — секции конфига:
+  - `gameplay`: `entities` (статы/спрайт/фракция/speed/attackRange/размеры), `initialState` (`level?`, `entities[{ id?, type, x, y, stats? }]`, `variables`), `rules` (`player?`, `damageFormula?`, `victoryCondition?`, `defeatCondition?`);
+  - `logic.data`: `tables` (`{ address, entrySize, count, fields[{ name, offset, type }] }`, типы `u8/i8/u16/i16/u32/i32`), `constants`, `entryPoints` (`{ function? | address?, description? }`);
+  - `node dist/index.js extract-data-table <rom> [table]` (`DataTableTool`, `extract_data_table`) → `extracted/<game>/logic/data_tables.json`; `node dist/index.js analyze-gameplay <rom>` (`GameplayAnalyzerAgent`) → `extracted/<game>/gameplay/gameplay.json` (`gameplayAssetSchema`); `extract-all` запускает агента, если секции заданы; `remake` копирует файл в `assets/gameplay/gameplay.json` и ставит `logic.gameplay`. Битые/несовпадающие файлы → `warnings` и деградация пака.
+- **Эмулятор для валидации (7.5)** — `runM68kEmulator`/`emulate_m68k`: `maxFrames` + `cyclesPerFrame` (по умолчанию 127856 тактов/кадр, stop `frame-limit`), `inputFrames[{ controller1?, controller2?, controller3? }]`, `frameCounter { address, size }`, `snapshots[{ atStep?/atFrame?, label? }]` → `ramBase64`, `entryPoints` → `entryHits`, `memoryTrace { addresses?, includeReads?, includeWrites?, maxRecords? }`; всё детерминировано.
+- **Ограничения 7.5**: окна функций ограничены `instructionCount` (1..1000) и не содержат автоматически переходы между окнами/вызываемые вне плана функции — такие цели попадают в `unresolvedTargets`/останов; данные таблиц нужно загружать в `RemakeMemory` по их оригинальным адресам (в 7.6 это свяжет игровой слой); `gameplay`/`logic.data` пока описываются конфигом игры (LLM-автопоиск данных не реализован); `M68kState` по-прежнему не моделирует VDP/Z80/прерывания и точные тайминги.
 
 ## Звук ремейка (Этап 7.4): SoundBank, FM/PSG-синтез, SFX
 

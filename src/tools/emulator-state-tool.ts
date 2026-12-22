@@ -5,9 +5,13 @@ import { messageBus } from "../core/message-bus.js";
 import { parseAddress } from "../core/gfx.js";
 import {
   runM68kEmulator,
+  type EmulatorEntryPoint,
   type EmulatorInitialMemoryWrite,
+  type EmulatorInputFrame,
+  type EmulatorMemoryTraceOptions,
   type EmulatorRegisterName,
   type EmulatorSize,
+  type EmulatorSnapshotSpec,
   type M68kStopReason,
 } from "../core/m68k-emulator.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "./path-guard.js";
@@ -52,12 +56,13 @@ function parseInteger(value: unknown, label: string, min: number, max: number): 
   return parsed;
 }
 
-function formatResult(result: ReturnType<typeof runM68kEmulator>) {
+export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>) {
   const regs = result.registers;
   return {
     entryPoint: hex(result.entryPoint),
     steps: result.steps,
     cycles: result.cycles,
+    frames: result.frames,
     halted: result.halted,
     stopReason: result.stopReason as M68kStopReason,
     stopAddress: hex(result.stopAddress),
@@ -96,6 +101,28 @@ function formatResult(result: ReturnType<typeof runM68kEmulator>) {
       instruction: entry.instruction,
       cycles: entry.cycles,
     })),
+    snapshots: result.snapshots.map((snapshot) => ({
+      ...(snapshot.label !== undefined ? { label: snapshot.label } : {}),
+      step: snapshot.step,
+      frame: snapshot.frame,
+      pc: hex(snapshot.pc),
+      ramBase64: snapshot.ramBase64,
+    })),
+    entryHits: result.entryHits.map((hit) => ({
+      step: hit.step,
+      frame: hit.frame,
+      address: hex(hit.address),
+      ...(hit.name !== undefined ? { name: hit.name } : {}),
+    })),
+    memoryTrace: result.memoryTrace.map((entry) => ({
+      step: entry.step,
+      frame: entry.frame,
+      kind: entry.kind,
+      address: hex(entry.address),
+      size: entry.size,
+      value: hex(entry.value, entry.size * 2),
+    })),
+    memoryTraceTruncated: result.memoryTraceTruncated,
     warnings: result.warnings,
   };
 }
@@ -152,6 +179,66 @@ export class EmulatorStateTool implements Tool {
             size: { type: "number", enum: [1, 2, 4] },
           },
           required: ["address", "value"],
+        },
+      },
+      maxFrames: {
+        type: "number",
+        description: "Этап 7.5: остановиться после N кадров (покадровый режим, приблизительные такты cyclesPerFrame)",
+      },
+      cyclesPerFrame: {
+        type: "number",
+        description: "Этап 7.5: тактов на кадр (по умолчанию 127856 — NTSC 60 Гц)",
+      },
+      inputFrames: {
+        type: "array",
+        description: "Этап 7.5: инъекция ввода по кадрам: [{ controller1?, controller2?, controller3? }] (байт состояния порта)",
+        items: {
+          type: "object",
+          properties: {
+            controller1: { type: "number" },
+            controller2: { type: "number" },
+            controller3: { type: "number" },
+          },
+        },
+      },
+      frameCounter: {
+        type: "object",
+        description: "Этап 7.5: куда писать номер кадра в work RAM (big-endian): { address, size? }",
+        properties: {
+          address: { type: ["string", "number"] },
+          size: { type: "number", enum: [1, 2, 4] },
+        },
+        required: ["address"],
+      },
+      snapshots: {
+        type: "array",
+        description: "Этап 7.5: снимки 64KB RAM: [{ atStep?, atFrame?, label? }]",
+        items: {
+          type: "object",
+          properties: {
+            atStep: { type: "number" },
+            atFrame: { type: "number" },
+            label: { type: "string" },
+          },
+        },
+      },
+      entryPoints: {
+        type: "array",
+        description:
+          "Этап 7.5: точки входа для трассировки: [{ address, name? }] или числа/hex-строки адресов",
+        items: {
+          type: ["object", "number", "string"],
+        },
+      },
+      memoryTrace: {
+        type: "object",
+        description:
+          "Этап 7.5: трассировка чтений/записей памяти CPU: { addresses?: number[], includeReads?, includeWrites?, maxRecords? }",
+        properties: {
+          addresses: { type: "array", items: { type: ["string", "number"] } },
+          includeReads: { type: "boolean" },
+          includeWrites: { type: "boolean" },
+          maxRecords: { type: "number" },
         },
       },
       outputPath: {
@@ -266,6 +353,167 @@ export class EmulatorStateTool implements Tool {
       }
     }
 
+    let maxFrames: number | undefined;
+    if (args.maxFrames !== undefined) {
+      try {
+        maxFrames = parseInteger(args.maxFrames, "maxFrames", 1, 100000);
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
+    let cyclesPerFrame: number | undefined;
+    if (args.cyclesPerFrame !== undefined) {
+      try {
+        cyclesPerFrame = parseInteger(args.cyclesPerFrame, "cyclesPerFrame", 1, 10000000);
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
+    let inputFrames: EmulatorInputFrame[] | undefined;
+    if (args.inputFrames !== undefined) {
+      if (!Array.isArray(args.inputFrames)) return fail("inputFrames must be an array");
+      inputFrames = [];
+      for (let i = 0; i < args.inputFrames.length; i++) {
+        const raw = args.inputFrames[i];
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return fail(`inputFrames[${i}] must be an object { controller1?, controller2?, controller3? }`);
+        }
+        const item = raw as Record<string, unknown>;
+        const frame: EmulatorInputFrame = {};
+        for (const key of ["controller1", "controller2", "controller3"] as const) {
+          if (item[key] !== undefined) {
+            try {
+              frame[key] = parseInteger(item[key], `inputFrames[${i}].${key}`, 0, 255);
+            } catch (error) {
+              return fail(error instanceof Error ? error.message : String(error));
+            }
+          }
+        }
+        inputFrames.push(frame);
+      }
+    }
+    let frameCounter: { address: number; size?: 1 | 2 | 4 } | undefined;
+    if (args.frameCounter !== undefined) {
+      if (!args.frameCounter || typeof args.frameCounter !== "object" || Array.isArray(args.frameCounter)) {
+        return fail("frameCounter must be an object { address, size? }");
+      }
+      const raw = args.frameCounter as Record<string, unknown>;
+      let counterAddress: number;
+      try {
+        counterAddress = parseAddress(raw.address, "frameCounter.address");
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+      let counterSize: 1 | 2 | 4 | undefined;
+      if (raw.size !== undefined) {
+        if (raw.size !== 1 && raw.size !== 2 && raw.size !== 4) {
+          return fail("frameCounter.size must be 1, 2 or 4");
+        }
+        counterSize = raw.size;
+      }
+      frameCounter = { address: counterAddress, ...(counterSize !== undefined ? { size: counterSize } : {}) };
+    }
+    let snapshots: EmulatorSnapshotSpec[] | undefined;
+    if (args.snapshots !== undefined) {
+      if (!Array.isArray(args.snapshots)) return fail("snapshots must be an array");
+      snapshots = [];
+      for (let i = 0; i < args.snapshots.length; i++) {
+        const raw = args.snapshots[i];
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return fail(`snapshots[${i}] must be an object { atStep?, atFrame?, label? }`);
+        }
+        const item = raw as Record<string, unknown>;
+        const spec: EmulatorSnapshotSpec = {};
+        if (item.atStep !== undefined) {
+          try {
+            spec.atStep = parseInteger(item.atStep, `snapshots[${i}].atStep`, 0, 100000);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (item.atFrame !== undefined) {
+          try {
+            spec.atFrame = parseInteger(item.atFrame, `snapshots[${i}].atFrame`, 0, 100000);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (item.label !== undefined) {
+          if (typeof item.label !== "string" || item.label.length === 0) {
+            return fail(`snapshots[${i}].label must be a non-empty string`);
+          }
+          spec.label = item.label;
+        }
+        if (spec.atStep === undefined && spec.atFrame === undefined) {
+          return fail(`snapshots[${i}] requires atStep or atFrame`);
+        }
+        snapshots.push(spec);
+      }
+    }
+    let entryPoints: EmulatorEntryPoint[] | undefined;
+    if (args.entryPoints !== undefined) {
+      if (!Array.isArray(args.entryPoints)) return fail("entryPoints must be an array");
+      entryPoints = [];
+      for (let i = 0; i < args.entryPoints.length; i++) {
+        const raw = args.entryPoints[i];
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          const item = raw as Record<string, unknown>;
+          let entryAddress: number;
+          try {
+            entryAddress = parseAddress(item.address, `entryPoints[${i}].address`);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+          if (item.name !== undefined && (typeof item.name !== "string" || item.name.length === 0)) {
+            return fail(`entryPoints[${i}].name must be a non-empty string`);
+          }
+          entryPoints.push({
+            address: entryAddress,
+            ...(typeof item.name === "string" ? { name: item.name } : {}),
+          });
+        } else {
+          try {
+            entryPoints.push({ address: parseAddress(raw, `entryPoints[${i}]`) });
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+      }
+    }
+    let memoryTrace: EmulatorMemoryTraceOptions | undefined;
+    if (args.memoryTrace !== undefined) {
+      if (!args.memoryTrace || typeof args.memoryTrace !== "object" || Array.isArray(args.memoryTrace)) {
+        return fail("memoryTrace must be an object");
+      }
+      const raw = args.memoryTrace as Record<string, unknown>;
+      let addresses: number[] | undefined;
+      if (raw.addresses !== undefined) {
+        if (!Array.isArray(raw.addresses)) return fail("memoryTrace.addresses must be an array");
+        addresses = [];
+        for (let i = 0; i < raw.addresses.length; i++) {
+          try {
+            addresses.push(parseAddress(raw.addresses[i], `memoryTrace.addresses[${i}]`));
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+      }
+      let maxRecords: number | undefined;
+      if (raw.maxRecords !== undefined) {
+        try {
+          maxRecords = parseInteger(raw.maxRecords, "memoryTrace.maxRecords", 0, 10000);
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      }
+      memoryTrace = {
+        ...(addresses !== undefined ? { addresses } : {}),
+        ...(typeof raw.includeReads === "boolean" ? { includeReads: raw.includeReads } : {}),
+        ...(typeof raw.includeWrites === "boolean" ? { includeWrites: raw.includeWrites } : {}),
+        ...(maxRecords !== undefined ? { maxRecords } : {}),
+      };
+    }
+
     let absOut: string | null = null;
     if (args.outputPath !== undefined) {
       if (typeof args.outputPath !== "string" || args.outputPath.length === 0) {
@@ -289,8 +537,15 @@ export class EmulatorStateTool implements Tool {
         maxRecordedWrites,
         ...(initialRegisters && Object.keys(initialRegisters).length > 0 ? { initialRegisters } : {}),
         ...(initialMemory && initialMemory.length > 0 ? { initialMemory } : {}),
+        ...(maxFrames !== undefined ? { maxFrames } : {}),
+        ...(cyclesPerFrame !== undefined ? { cyclesPerFrame } : {}),
+        ...(inputFrames !== undefined ? { inputFrames } : {}),
+        ...(frameCounter !== undefined ? { frameCounter } : {}),
+        ...(snapshots !== undefined ? { snapshots } : {}),
+        ...(entryPoints !== undefined ? { entryPoints } : {}),
+        ...(memoryTrace !== undefined ? { memoryTrace } : {}),
       });
-      const data = formatResult(result);
+      const data = formatEmulatorResult(result);
 
       let savedPath: string | null = null;
       if (absOut) {

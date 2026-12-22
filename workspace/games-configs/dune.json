@@ -157,6 +157,48 @@
         "instructionCount": 108,
         "description": "Внешний игровой цикл сессии/миссии: инициализирует подсистемы, обрабатывает состояния 0xFFC14C и 0xFFC19C, вызывает обновление кадра и игровые подсистемы, повторяет итерации пока 0xFFC19C != 0."
       }
+    },
+    "data": {
+      "entryPoints": {
+        "input": {
+          "function": "readJoystickInput",
+          "description": "Чтение состояния джойстика (оба контроллера)."
+        },
+        "vblank": {
+          "function": "waitForVBlank",
+          "description": "Ожидание следующего кадра/VBlank."
+        },
+        "sessionLoop": {
+          "function": "runGameSessionLoop",
+          "description": "Внешний игровой цикл сессии/миссии."
+        }
+      }
+    }
+  },
+  "gameplay": {
+    "entities": {
+      "missile": {
+        "name": "Missile",
+        "sprite": "missile",
+        "faction": "neutral",
+        "stats": { "speed": 1 }
+      },
+      "explosion": {
+        "name": "Explosion",
+        "sprite": "explosion",
+        "faction": "neutral",
+        "stats": {}
+      }
+    },
+    "initialState": {
+      "entities": [
+        { "id": "title-explosion", "type": "explosion", "x": 250, "y": 80 },
+        { "id": "title-missile", "type": "missile", "x": 60, "y": 170 }
+      ],
+      "variables": {}
+    },
+    "rules": {
+      "player": "missile"
     }
   },
   "remake": {

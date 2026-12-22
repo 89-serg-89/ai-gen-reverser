@@ -15,6 +15,7 @@ import {
 } from "../core/m68k.js";
 import { scanRomForSignatureCandidates } from "../core/logic.js";
 import { buildCallGraph, type CallGraph, type M68kCallSite } from "../core/call-graph.js";
+import { parseLogicProgram } from "../core/remake-pack.js";
 import { extractJsonObject } from "../core/llm-json.js";
 import { LOGIC_FUNCTIONS_STRUCTURED_OUTPUT } from "../core/structured-output.js";
 import { buildKnowledgePromptSection } from "../core/knowledge.js";
@@ -76,6 +77,8 @@ export interface LogicAnalysisResult {
   functions: AnalyzedLogicFunction[];
   /** Межфункциональный граф прямых вызовов между проанализированными функциями. */
   callGraph?: CallGraph;
+  /** Этап 7.5: путь к JSON исполняемой модели логики (относительно workspace). */
+  programPath?: string;
 }
 
 const addressSchema = z.union([
@@ -463,6 +466,7 @@ export class LogicAnalyzerAgent {
       endAddress: string;
       instructionCount: number;
       typescript: string;
+      codeHex: string;
       warnings: string[];
       signatures: string[];
       calls: M68kCallSite[];
@@ -498,6 +502,7 @@ export class LogicAnalyzerAgent {
         endAddress: string;
         instructionCount: number;
         typescript: string;
+        codeHex?: string;
         warnings: string[];
         signatures?: string[];
         calls?: M68kCallSite[];
@@ -509,6 +514,7 @@ export class LogicAnalyzerAgent {
         endAddress: data.endAddress,
         instructionCount: data.instructionCount,
         typescript: data.typescript,
+        codeHex: data.codeHex ?? "",
         warnings: data.warnings ?? [],
         signatures: data.signatures ?? [],
         calls: data.calls ?? [],
@@ -559,6 +565,28 @@ export class LogicAnalyzerAgent {
       throw new Error(`Failed to write logic files: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    // Этап 7.5: исполняемая модель логики (окна кода функций + метаданные) в logic/program.json.
+    const programOutputPath = `extracted/${game}/logic/program.json`;
+    const absProgramOut = await resolveExtractedOutputPath(programOutputPath);
+    const program = parseLogicProgram({
+      schemaVersion: 1,
+      game,
+      functions: converted.map((item) => ({
+        key: item.key,
+        name: item.name,
+        address: item.address,
+        endAddress: item.endAddress,
+        instructionCount: item.instructionCount,
+        codeHex: item.codeHex,
+      })),
+      warnings: converted.flatMap((item) => item.warnings.map((warning) => `${item.key}: ${warning}`)),
+      unresolvedTargets: callGraph.unresolvedTargets,
+    });
+    fs.mkdirSync(path.dirname(absProgramOut), { recursive: true });
+    fs.writeFileSync(absProgramOut, `${JSON.stringify(program, null, 2)}\n`, "utf-8");
+    const programPath = path.relative(workspaceRoot, absProgramOut).split(path.sep).join("/");
+    messageBus.log(this.name, "info", `Logic program saved: ${absProgramOut}`);
+
     const functions: AnalyzedLogicFunction[] = [];
     for (const item of converted) {
       functions.push({
@@ -588,7 +616,7 @@ export class LogicAnalyzerAgent {
       });
     }
 
-    const result: LogicAnalysisResult = { game, source: plan.source, functions, callGraph };
+    const result: LogicAnalysisResult = { game, source: plan.source, functions, callGraph, programPath };
     messageBus.log(
       this.name,
       "info",

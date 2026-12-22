@@ -234,7 +234,7 @@
 - Документация: `knowledge/sound-drivers.md` (формат патчей/DAC/SFX и SoundBank), `knowledge/browser-remake.md`, `AGENTS.md`, `README.md`
 - Тесты: `tests/audio.test.ts` (патчи/таблицы переменной длины/unknown type/SoundBank v2/per-note velocity/loop/ранний STOP/события/огибающие/panFms/LFO/alg 6/PSG/DAC/детерминизм рендера/WAV/AudioEngine/экспорт + metadata-only golden Dune при наличии локального ROM), CLI smoke `extract-audio` в `tests/cli-sound.test.ts`, общий tsc-билд `tests/global-setup.ts`
 
-#### Этап 7.5: Логика как исполняемая модель и данные игры (5–7 дней)
+#### ~~Этап 7.5: Логика как исполняемая модель и данные игры~~ (реализовано)
 
 **Что делаем:**
 
@@ -243,6 +243,14 @@
 - Секции конфига `gameplay`/`logic.data`: описание сущностей, статов, таблиц, начального состояния уровня; zod-валидация; отчёт о непокрытых инструкциях/неразрешённых целях.
 
 **Результат:** ключевые механики (ввод → движение → коллизии/бой → HUD) исполняются в TS-рантайме, а трассы состояния/RAM совпадают с эталонным прогоном эмулятора на скриптованных входах в заданном допуске; в ключевых путях нет `TODO(unsupported)`.
+
+**Реализовано (7.5):**
+
+- `src/core/m68k-emulator.ts` сделан браузерно-безопасным (`Uint8Array` вместо Buffer, экспортируемые `M68kMemoryBus`/`M68kState`), добавлен покадровый режим (`maxFrames`/`cyclesPerFrame`, stop reason `frame-limit`), инъекция ввода контроллеров по кадрам (`inputFrames`, `frameCounter` в RAM), снимки 64KB RAM (`snapshots` с `ramBase64`), трассировка точек входа (`entryPoints` → `entryHits`) и чтений/записей памяти CPU (`memoryTrace` с фильтром адресов/лимитом); `EmulatorStateTool`/`emulate_m68k` принимает новые аргументы и отдаёт их в JSON
+- `src/core/remake-logic.ts` (браузерно-безопасно): `RemakeMemory` (64KB work RAM `0xFF0000–0xFFFFFF`, регионы кода/данных, контроллеры `0xA10003/05/07`, I/O-бэкенд input/VDP/sound, `tickFrame()` с VBlank-счётчиком и `onFrame`), `RemakeLogicRuntime` — загружает окна кода функций из `logic/program.json` и исполняет их тем же `M68kState` (реальные JSR/RTS между функциями, косвенные `JMP (An)` и jump-таблицы через регионы данных, сентинел возврата, `registers`/`trace`/остановы, снимки RAM); `LogicConverterTool` возвращает `codeHex` (образ окна инструкций из `buildM68kCodeImage` в `src/core/m68k.ts`), `LogicAnalyzerAgent` пишет `extracted/<game>/logic/program.json` (`functions[].codeHex`, `unresolvedTargets`, `warnings` без `TODO(unsupported)`-отчёта в ключевых путях)
+- `src/core/gameplay.ts` + `src/types/index.ts`: zod-схемы `gameplay` (`entities`/`initialState`/`rules`) и `logic.data` (`tables`/`constants`/`entryPoints`), `extractDataTable` (u8/i8/u16/i16/u32/i32, проверка границ ROM), `buildGameplayAsset`/`gameplayAssetSchema` (нормализованные сущности/размещения/таблицы/константы/точки входа + warnings о неизвестных типах); `DataTableTool` (`extract_data_table`, CLI `extract-data-table`) пишет `extracted/<game>/logic/data_tables.json`; `GameplayAnalyzerAgent` (CLI `analyze-gameplay`, шаг `extract-all`) пишет `extracted/<game>/gameplay/gameplay.json`
+- Remake Pack (`src/core/remake-pack.ts`): `logic.program`/`logic.gameplay` (ссылки на ассеты) + zod-схема `remakeLogicProgramSchema`/`parseLogicProgram` (проверка ключей, диапазонов, длины `codeHex`); `remake-export.ts` копирует `assets/logic/program.json` и `assets/gameplay/gameplay.json`, битые файлы → `warnings` и деградация, предупреждения программы/неразрешённые цели попадают в `warnings` пака; `src/remake/main.ts` загружает оба ассета и создаёт `RemakeLogicRuntime` (статус показывает число функций/сущностей/таблиц)
+- Документация: `knowledge/browser-remake.md` (раздел 7.5: формат программы/данных, исполняемая модель, сверка с эмулятором, ограничения), `AGENTS.md`, `README.md`; тесты `tests/gameplay-logic.test.ts` (схемы/таблицы/инструмент/агент, `RemakeMemory`/I/O, исполнение JSR/косвенного JMP/jump-таблицы, равенство состояния с M68k-эмулятором, покадровый режим/снимки/entryHits/memoryTrace, экспорт в пак), CLI smoke `analyze-gameplay`/`extract-data-table`
 
 #### Этап 7.6: Игровой цикл и вертикальный срез (5–7 дней)
 

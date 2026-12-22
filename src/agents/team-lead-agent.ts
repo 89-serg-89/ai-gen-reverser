@@ -27,6 +27,8 @@ export interface TeamLeadResult {
   source: LogicAnalysisSource;
   functions: AnalyzedLogicFunction[];
   callGraph?: CallGraph;
+  /** Этап 7.5: путь к JSON исполняемой модели логики. */
+  programPath?: string;
 }
 
 /**
@@ -75,6 +77,7 @@ export class TeamLeadAgent {
       source: plan.source,
       functions,
       ...(analyzed.callGraph ? { callGraph: analyzed.callGraph } : {}),
+      ...(analyzed.programPath ? { programPath: analyzed.programPath } : {}),
     };
     this.logger.log(
       this.name,

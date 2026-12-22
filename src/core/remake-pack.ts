@@ -39,6 +39,7 @@ const assetKindSchema = z.enum([
   "sprite-atlas",
   "level",
   "audio",
+  "gameplay",
   "other",
 ]);
 
@@ -413,9 +414,74 @@ export const remakeCallGraphSchema = z.object({
   cycles: z.array(z.array(z.string())).default([]),
 });
 
+/** Этап 7.5: функция исполняемой модели логики (извлечённый код функции в hex, не ROM целиком). */
+export const remakeLogicProgramFunctionSchema = z.object({
+  key: identifierSchema,
+  name: z.string().min(1),
+  address: z.string().min(1),
+  endAddress: z.string().min(1),
+  instructionCount: z.number().int().nonnegative(),
+  /** Байты инструкций в hex (порядок big-endian, как в ROM), только для окна функции. */
+  codeHex: z.string().regex(/^([0-9a-fA-F]{2})*$/, "expected even-length hex bytes"),
+});
+
+export const remakeLogicProgramSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    game: identifierSchema,
+    functions: z.array(remakeLogicProgramFunctionSchema).min(1),
+    /** Цели прямых JSR/BSR/JMP вне проанализированных окон (неразрешённые). */
+    unresolvedTargets: z.array(z.string()).default([]),
+    warnings: z.array(z.string()).default([]),
+  })
+  .superRefine((program, ctx) => {
+    const issues: string[] = [];
+    assertUniqueIds(
+      program.functions.map((fn) => fn.key),
+      "function key",
+      issues,
+      "functions",
+    );
+    const seenAddresses = new Map<number, string>();
+    program.functions.forEach((fn, index) => {
+      const start = Number.parseInt(fn.address, 16);
+      const end = Number.parseInt(fn.endAddress, 16);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+        issues.push(`functions[${index}]: invalid address range ${fn.address}..${fn.endAddress}`);
+        return;
+      }
+      const codeBytes = fn.codeHex.length / 2;
+      if (codeBytes <= 0) issues.push(`functions[${index}]: codeHex must not be empty`);
+      if (codeBytes > 0 && codeBytes !== end - start) {
+        issues.push(
+          `functions[${index}]: codeHex has ${codeBytes} byte(s), expected ${end - start} for ${fn.address}..${fn.endAddress}`,
+        );
+      }
+      if (start % 2 !== 0) issues.push(`functions[${index}]: function address must be even`);
+      const previous = seenAddresses.get(start);
+      if (previous) {
+        issues.push(`functions[${index}]: overlaps function '${previous}' at ${fn.address}`);
+      } else {
+        seenAddresses.set(start, fn.key);
+      }
+    });
+    for (const issue of issues) {
+      const [issuePath, ...rest] = issue.split(": ");
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath ? issuePath.split(".") : [],
+        message: rest.join(": ") || issue,
+      });
+    }
+  });
+
 export const remakeLogicSchema = z.object({
   functions: z.array(remakeLogicFunctionSchema).default([]),
   callGraph: remakeCallGraphSchema.optional(),
+  /** Этап 7.5: JSON-ассет исполняемой модели логики (окна кода функций + ключи). */
+  program: assetPathSchema.optional(),
+  /** Этап 7.5: JSON-ассет данных игры (сущности, таблицы, начальное состояние, константы). */
+  gameplay: assetPathSchema.optional(),
 });
 
 const remakePackBaseSchema = z.object({
@@ -535,6 +601,8 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.audio.patches.forEach((event, index) => requireAsset(event.asset, `audio.patches[${index}].asset`));
   requireAsset(pack.audio.soundBank, "audio.soundBank");
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
+  requireAsset(pack.logic.program, "logic.program");
+  requireAsset(pack.logic.gameplay, "logic.gameplay");
 
   for (const issue of issues) {
     const [path, ...rest] = issue.split(": ");
@@ -568,6 +636,8 @@ export type RemakeAudioTrack = z.infer<typeof remakeAudioTrackSchema>;
 export type RemakeAudio = z.infer<typeof remakeAudioSchema>;
 export type RemakeLogicFunction = z.infer<typeof remakeLogicFunctionSchema>;
 export type RemakeCallGraph = z.infer<typeof remakeCallGraphSchema>;
+export type RemakeLogicProgramFunction = z.infer<typeof remakeLogicProgramFunctionSchema>;
+export type RemakeLogicProgram = z.output<typeof remakeLogicProgramSchema>;
 export type RemakeLogic = z.infer<typeof remakeLogicSchema>;
 
 /** Тип Remake Pack (результат zod-валидации со всеми default-полями). */
@@ -690,4 +760,35 @@ export function parseRemakePackJson(text: string): RemakePack {
     ]);
   }
   return parseRemakePack(parsed);
+}
+
+export type LogicProgramValidationResult =
+  | { success: true; program: RemakeLogicProgram }
+  | { success: false; errors: string[] };
+
+/** Валидирует JSON-документ исполняемой программы логики (Этап 7.5). */
+export function validateLogicProgram(input: unknown): LogicProgramValidationResult {
+  const result = remakeLogicProgramSchema.safeParse(input);
+  if (result.success) {
+    return { success: true, program: result.data as unknown as RemakeLogicProgram };
+  }
+  return { success: false, errors: formatZodIssues(result.error) };
+}
+
+export function parseLogicProgram(input: unknown): RemakeLogicProgram {
+  const result = remakeLogicProgramSchema.safeParse(input);
+  if (!result.success) throw new RemakePackValidationError(formatZodIssues(result.error));
+  return result.data as unknown as RemakeLogicProgram;
+}
+
+export function parseLogicProgramJson(text: string): RemakeLogicProgram {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new RemakePackValidationError([
+      `JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+    ]);
+  }
+  return parseLogicProgram(parsed);
 }

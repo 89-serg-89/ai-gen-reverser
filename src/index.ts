@@ -29,6 +29,9 @@ import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT
 import { startWebServer } from "./web/server.js";
 import { callGraphSummary } from "./core/call-graph.js";
 import { exportRemakePack, type RemakeExportResult } from "./core/remake-export.js";
+import { GameplayAnalyzerAgent } from "./agents/gameplay-analyzer-agent.js";
+import { DataTableTool } from "./tools/data-table-tool.js";
+import { validateLogicDataConfig } from "./core/gameplay.js";
 
 config();
 
@@ -45,6 +48,8 @@ const KNOWN_COMMANDS = new Set([
   "extract-music",
   "extract-audio",
   "analyze-logic",
+  "analyze-gameplay",
+  "extract-data-table",
   "full-reverse",
   "extract-all",
   "extract-palette",
@@ -80,7 +85,11 @@ Usage:
   node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
     (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
   node dist/index.js analyze-logic <rom-path> [function-name]
-    (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM)
+    (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM; Этап 7.5: пишет logic/program.json)
+  node dist/index.js analyze-gameplay <rom-path>
+    (Этап 7.5: GameplayAnalyzerAgent — сущности/статы/таблицы/начальное состояние из gameplay/logic.data → extracted/<game>/gameplay/gameplay.json)
+  node dist/index.js extract-data-table <rom-path> [table-name]
+    (Этап 7.5: DataTableTool — таблицы logic.data.tables из ROM → extracted/<game>/logic/data_tables.json)
   node dist/index.js full-reverse <rom-path>
     (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
   node dist/index.js extract-all <rom-path>
@@ -831,11 +840,82 @@ async function main(): Promise<void> {
             console.log(`Unresolved call target: ${target}`);
           }
         }
+        if (result.programPath) {
+          console.log(`Logic program: workspace/${formatWorkspacePath(result.programPath)}`);
+        }
         console.log(`Logic analysis (${result.source}): ${result.functions.length} function(s)`);
       } catch (error) {
         console.error(`Logic analysis failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
+      break;
+    }
+    case "analyze-gameplay": {
+      messageBus.log("Main", "info", "Analyzing gameplay data...");
+      await new RomInspectorAgent().inspect(romPath);
+      try {
+        const result = await new GameplayAnalyzerAgent().analyze(romPath);
+        console.log(`Gameplay data saved: workspace/${formatWorkspacePath(result.absolutePath)}`);
+        console.log(`Game: ${result.game}`);
+        console.log(
+          `Entities: ${Object.keys(result.asset.entities).length}, placements: ${result.asset.initialState.entities.length}, tables: ${result.asset.tables.length}, constants: ${Object.keys(result.asset.constants).length}, entry points: ${result.asset.entryPoints.length}`,
+        );
+        for (const table of result.asset.tables) {
+          console.log(`Table '${table.id}': ${table.count} row(s), ${table.fields.length} field(s) at ${table.address}`);
+        }
+        for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      } catch (error) {
+        console.error(`Gameplay analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      break;
+    }
+    case "extract-data-table": {
+      messageBus.log("Main", "info", "Extracting data tables...");
+      await new RomInspectorAgent().inspect(romPath);
+      const context = sharedContext.getContext();
+      const game = context.currentGame;
+      if (!game) {
+        console.error("Error: current game is not resolved");
+        process.exit(1);
+      }
+      const logicData = context.gameConfig?.logic?.data;
+      if (!logicData?.tables || Object.keys(logicData.tables).length === 0) {
+        console.error(`Error: logic.data.tables is not defined in workspace/games-configs/${game}.json`);
+        process.exit(1);
+      }
+      const tableName = process.argv[4];
+      let tables: Record<string, unknown>;
+      try {
+        tables = validateLogicDataConfig(logicData).tables ?? {};
+      } catch (error) {
+        console.error(`Invalid logic.data: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      if (tableName && !Object.hasOwn(tables, tableName)) {
+        console.error(`Error: table '${tableName}' is not defined in logic.data.tables`);
+        process.exit(1);
+      }
+      const outputPath = `extracted/${game}/logic/data_tables.json`;
+      const result = await new DataTableTool().execute({
+        romPath,
+        game,
+        tables,
+        ...(tableName ? { id: tableName } : {}),
+        outputPath,
+      });
+      if (!result.success) {
+        console.error(`Data table extraction failed: ${result.error}`);
+        process.exit(1);
+      }
+      const data = result.data as {
+        tables: Array<{ id: string; count: number; fields: unknown[]; address: string }>;
+        savedPath?: string | null;
+      };
+      for (const table of data.tables) {
+        console.log(`Table '${table.id}': ${table.count} row(s), ${table.fields.length} field(s) at ${table.address}`);
+      }
+      if (data.savedPath) console.log(`Data tables saved: workspace/${formatWorkspacePath(data.savedPath)}`);
       break;
     }
     case "emulate": {
@@ -972,6 +1052,27 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Levels: levels is not defined; skipped");
+        }
+
+        const gameplayConfig = context.gameConfig?.gameplay;
+        const logicData = context.gameConfig?.logic?.data;
+        const hasGameplay =
+          (gameplayConfig !== undefined && Object.keys(gameplayConfig).length > 0) ||
+          (logicData !== undefined && Object.keys(logicData).length > 0);
+        if (hasGameplay) {
+          try {
+            const gameplayResult = await new GameplayAnalyzerAgent().analyze(romPath);
+            console.log(`Gameplay data saved: workspace/${formatWorkspacePath(gameplayResult.absolutePath)}`);
+            console.log(
+              `Gameplay: ${Object.keys(gameplayResult.asset.entities).length} entities, ${gameplayResult.asset.initialState.entities.length} placements, ${gameplayResult.asset.tables.length} table(s), ${gameplayResult.asset.entryPoints.length} entry point(s)`,
+            );
+            for (const warning of gameplayResult.warnings) console.log(`Warning: ${warning}`);
+          } catch (error) {
+            failed = true;
+            console.error(`Gameplay failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Gameplay: gameplay/logic.data is not defined; skipped");
         }
 
         try {

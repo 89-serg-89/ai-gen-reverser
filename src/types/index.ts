@@ -247,9 +247,86 @@ export interface LogicFunctionConfig {
   description?: string;
 }
 
+/** Этап 7.5: поле записи таблицы данных ROM (число со знаком/без знака). */
+export type DataTableFieldType = "u8" | "i8" | "u16" | "i16" | "u32" | "i32";
+
+export interface DataTableFieldConfig {
+  name: string;
+  /** Смещение поля внутри записи в байтах. */
+  offset: number;
+  type: DataTableFieldType;
+}
+
+/** Этап 7.5: описание бинарной таблицы данных игры в ROM. */
+export interface DataTableConfig {
+  address: string | number;
+  /** Размер одной записи в байтах (1..256). */
+  entrySize: number;
+  /** Число записей (1..4096). */
+  count: number;
+  fields: DataTableFieldConfig[];
+}
+
+export interface LogicEntryPointConfig {
+  /** Ключ функции из logic.functions. */
+  function?: string;
+  /** Альтернативный адрес входа (hex-строка/число). */
+  address?: string | number;
+  description?: string;
+}
+
+/** Этап 7.5: данные логики (таблицы, константы, точки входа). */
+export interface LogicDataConfig {
+  tables?: Record<string, DataTableConfig>;
+  constants?: Record<string, number>;
+  entryPoints?: Record<string, LogicEntryPointConfig>;
+}
+
 export interface GameLogicConfig {
   /** Именованные ключевые функции логики (ключ — имя TS-функции). */
   functions?: Record<string, LogicFunctionConfig>;
+  /** Этап 7.5: таблицы/константы/точки входа для исполняемой модели и GameplayAnalyzerAgent. */
+  data?: LogicDataConfig;
+}
+
+/** Этап 7.5: описание типа сущности игрового слоя (статы/спрайт/фракция). */
+export interface GameplayEntityConfig {
+  name?: string;
+  sprite?: string;
+  faction?: "player" | "enemy" | "neutral";
+  stats?: Record<string, number>;
+  speed?: number;
+  attackRange?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface GameplayEntityPlacementConfig {
+  id?: string;
+  type: string;
+  x: number;
+  y: number;
+  stats?: Record<string, number>;
+}
+
+export interface GameplayInitialStateConfig {
+  level?: string;
+  entities?: GameplayEntityPlacementConfig[];
+  variables?: Record<string, number>;
+}
+
+export interface GameplayRulesConfig {
+  player?: string;
+  damageFormula?: string;
+  victoryCondition?: string;
+  defeatCondition?: string;
+}
+
+/** Этап 7.5: секция gameplay конфига игры — сущности, начальное состояние, правила. */
+export interface GameplayConfig {
+  entities?: Record<string, GameplayEntityConfig>;
+  initialState?: GameplayInitialStateConfig;
+  rules?: GameplayRulesConfig;
 }
 
 /** Этап 7.2: размещение анимированного спрайта на сцене ремейка. */
@@ -384,6 +461,8 @@ export interface GameConfig {
   logic?: GameLogicConfig;
   /** Этап 7.3: именованные тайловые уровни (слои, коллизии, палитровые циклы, HUD). */
   levels?: GameLevelsConfig;
+  /** Этап 7.5: данные игрового слоя (сущности/статы/начальное состояние/правила). */
+  gameplay?: GameplayConfig;
   /** Этап 7.1: параметры экспорта Remake Pack и браузерного ремейка. */
   remake?: GameRemakeConfig;
   notes?: string;

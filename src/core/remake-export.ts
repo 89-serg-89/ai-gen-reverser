@@ -11,6 +11,7 @@ import {
   REMAKE_PACK_SCHEMA_VERSION,
   isSafeRemakeAssetPath,
   parseLevel,
+  parseLogicProgram,
   parseRemakePack,
   parseSpriteAtlas,
   remakeCallGraphSchema,
@@ -27,6 +28,7 @@ import {
   type SpriteAtlas,
 } from "./remake-pack.js";
 import { validateSoundBank } from "./sound-bank.js";
+import { validateGameplayAsset } from "./gameplay.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "../tools/path-guard.js";
 
 export interface RemakeExportOptions {
@@ -302,7 +304,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
 
   const copyAsset = async (
     sourcePath: string,
-    category: "graphics" | "sounds" | "logic" | "levels" | "sprites" | "tilesets" | "other",
+    category: "graphics" | "sounds" | "logic" | "levels" | "sprites" | "tilesets" | "gameplay" | "other",
     kind: RemakeAsset["kind"],
     mediaType: RemakeAsset["mediaType"],
     label: string,
@@ -819,6 +821,74 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       logic.callGraph = graphResult.data;
     } else {
       warnings.push("logic.callGraph: manifest callGraph does not match remake pack schema and was skipped");
+    }
+  }
+
+  // Этап 7.5: исполняемая модель логики (окна кода функций) → assets/logic/program.json.
+  {
+    const programRel = `extracted/${game}/logic/program.json`;
+    if (fs.existsSync(path.join(gameDirAbs, "logic", "program.json"))) {
+      const programBuffer = await readExtractedSource(programRel, "logic.program");
+      if (programBuffer) {
+        try {
+          const program = parseLogicProgram(JSON.parse(programBuffer.toString("utf-8")));
+          if (program.game !== game) {
+            warnings.push(
+              `logic.program: program.game '${program.game}' does not match game '${game}'; skipped`,
+            );
+          } else {
+            const copied = await copyAsset(
+              programRel,
+              "logic",
+              "logic",
+              "application/json",
+              "logic.program",
+              "program.json",
+            );
+            if (copied) logic.program = copied.path;
+            for (const warning of program.warnings) warnings.push(`logic.program: ${warning}`);
+            for (const target of program.unresolvedTargets) {
+              warnings.push(`logic.program: unresolved target ${target}`);
+            }
+          }
+        } catch (error) {
+          warnings.push(
+            `logic.program: invalid program.json (${error instanceof Error ? error.message : String(error)}); skipped`,
+          );
+        }
+      }
+    }
+  }
+
+  // Этап 7.5: данные игры (сущности/таблицы/начальное состояние) → assets/gameplay/gameplay.json.
+  {
+    const gameplayRel = `extracted/${game}/gameplay/gameplay.json`;
+    if (fs.existsSync(path.join(gameDirAbs, "gameplay", "gameplay.json"))) {
+      const gameplayBuffer = await readExtractedSource(gameplayRel, "gameplay.data");
+      if (gameplayBuffer) {
+        try {
+          const gameplayAsset = validateGameplayAsset(JSON.parse(gameplayBuffer.toString("utf-8")));
+          if (gameplayAsset.game !== game) {
+            warnings.push(
+              `gameplay.data: gameplay.game '${gameplayAsset.game}' does not match game '${game}'; skipped`,
+            );
+          } else {
+            const copied = await copyAsset(
+              gameplayRel,
+              "gameplay",
+              "gameplay",
+              "application/json",
+              "gameplay.data",
+              "gameplay.json",
+            );
+            if (copied) logic.gameplay = copied.path;
+          }
+        } catch (error) {
+          warnings.push(
+            `gameplay.data: invalid gameplay.json (${error instanceof Error ? error.message : String(error)}); skipped`,
+          );
+        }
+      }
     }
   }
 

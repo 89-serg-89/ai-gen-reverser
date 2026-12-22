@@ -25,6 +25,12 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - `maxRecordedWrites` — лимит записей RAM в результате, `0..1000` (по умолчанию `100`);
 - `registers` — начальные `d0..d7`, `a0..a7`, `sr`, `usp` (числа или hex-строки), переопределяют векторы ROM;
 - `initialMemory` — начальные записи `[{ address, value, size? }]` (`size`: `1|2|4`, по умолчанию `4`);
+- Этап 7.5: `maxFrames` + `cyclesPerFrame` (по умолчанию 127856 тактов/кадр) — покадровый режим, останов `frame-limit`;
+- `inputFrames` — инъекция состояния контроллеров по кадрам `[{ controller1?, controller2?, controller3? }]`
+  (байт данных портов `0xA10003`/`0xA10005`/`0xA10007`); `frameCounter { address, size? }` — запись номера кадра в RAM;
+- `snapshots` — снимки 64KB RAM `[{ atStep?, atFrame?, label? }]` → `snapshots[].ramBase64`;
+- `entryPoints` — адреса/`{ address, name? }` для трассировки попаданий → `entryHits`;
+- `memoryTrace { addresses?, includeReads?, includeWrites?, maxRecords? }` — трассировка чтений/записей памяти CPU;
 - `outputPath` — сохранить полный JSON-результат только внутри `workspace/extracted/`.
 
 В LLM-discovery (`LogicAnalyzerAgent`) `outputPath` запрещён — эмулятор используется только для проверки.
@@ -34,8 +40,9 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - `0x000000..romSize-1` — ROM (read-only; записи гостя игнорируются и считаются в `romWrites`);
 - `0xFF0000..0xFFFFFF` — work RAM 64 KB (инициализируется нулями, туда же кладётся стек);
 - остальные адреса (видеочип `0xC00000+`, Z80 `0xA00000+`, контроллеры `0xA10000+`) — логируемое I/O:
-  чтение возвращает `0` и попадает в `ioReads`, запись игнорируется и попадает в `ioWrites`
-  (агрегированно: `address`, `size`, `count`);
+  чтение портов контроллеров `0xA10003`/`0xA10005`/`0xA10007` возвращает инъецированный байт состояния
+  (`inputFrames`, по умолчанию `0`); прочие чтения возвращают `0` и попадают в `ioReads`, запись игнорируется
+  и попадает в `ioWrites` (агрегированно: `address`, `size`, `count`);
 - начальные `PC`/`SSP` берутся из векторов ROM (`0x4`/`0x0`); если `SSP` не указывает в RAM,
   используется `0x00FFFFFC`;
 - `initialMemory` пишется «тихо» (только в RAM; ROM/I/O игнорируются) и не попадает в `ioWrites`,
@@ -54,13 +61,15 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 
 - `stopReason`: `returned` (RTS на сентинел), `stop` (STOP), `trap` (TRAP/TRAPV), `illegal`,
   `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error` (нечётный/несмапленный PC),
-  `step-limit`, `cycle-limit`. `halted = true` для всех причин, кроме двух лимитов;
-- `steps`, `cycles` (приблизительная детерминированная оценка, не аппаратная точность);
+  `step-limit`, `cycle-limit`, `frame-limit`. `halted = true` для всех причин, кроме трёх лимитов;
+- `steps`, `cycles` (приблизительная детерминированная оценка, не аппаратная точность), `frames`;
 - `registers`: `pc`, `sr`, `sp`, `usp`, `d[0..7]`, `a[0..7]`, `flags`;
 - `ioReads`, `ioWrites`, `romWrites`;
 - `memoryWriteCount`, `memoryWrites` (последние записи в RAM с `step`, адресом, размером, значением),
   `memoryWritesTruncated`;
 - `trace` — последние `traceLimit` инструкций (`step`, `address`, `opcode`, `instruction`, `cycles`);
+- Этап 7.5: `snapshots` (`label?`, `step`, `frame`, `pc`, `ramBase64`), `entryHits` (`step`, `frame`, адрес/имя),
+  `memoryTrace` (`step`, `frame`, `kind`, `address`, `size`, `value`) и `memoryTraceTruncated`;
 - `warnings`.
 
 ## Поддерживаемые инструкции (подмножество 68000)
@@ -80,9 +89,9 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 
 ## Ограничения
 
-- Нет видеочипа/Z80/YM2612/контроллеров: I/O-чтения всегда `0`, запись в I/O только логируется. Гипотезы,
-  зависящие от реального ответа статуса видеочипа или портов контроллера, эмулятор не подтвердит (видно лишь факт
-  обращения и адрес/размер).
+- Нет видеочипа/Z80/YM2612: I/O-чтения (кроме контроллеров из `inputFrames`) возвращают `0`, запись в I/O
+  только логируется. Гипотезы, зависящие от реального ответа статуса видеочипа, эмулятор не подтвердит
+  (видно лишь факт обращения и адрес/размер); контроллеры моделируются через `inputFrames`.
 - Нет исключений/прерываний и привилегированного режима: `TRAP`, `ILLEGAL`, `LINE-A/F` завершают
   эмуляцию, а не прыгают в обработчик.
 - Нет инструкций 68020+ (полный формат extension word, scaled index и т.п.), FPU/MMU, `CHK`, `MOVE CCR`-исключений.

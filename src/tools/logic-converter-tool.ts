@@ -7,6 +7,7 @@ import {
   DEFAULT_LOGIC_INSTRUCTION_COUNT,
   MAX_LOGIC_INSTRUCTION_COUNT,
   M68kCallTarget,
+  buildM68kCodeImage,
   convertM68kToTypeScript,
   isValidTsIdentifier,
 } from "../core/m68k.js";
@@ -201,6 +202,7 @@ export class LogicConverterTool implements Tool {
         callTargets,
       });
       const calls: M68kCallSite[] = extractM68kCallSites(converted.instructions);
+      const codeImage = buildM68kCodeImage(converted.instructions);
 
       let savedPath: string | null = null;
       if (absOut) {
@@ -221,6 +223,7 @@ export class LogicConverterTool implements Tool {
           instructionCount: converted.instructionCount,
           typescript: converted.typescript,
           warnings: converted.warnings,
+          codeHex: codeImage.codeHex,
           analysisWarnings: analysis.warnings,
           signatures: analysis.signatures.map((signature) => signature.kind),
           suggestedName: analysis.suggestedName,

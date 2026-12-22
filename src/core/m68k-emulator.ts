@@ -11,6 +11,7 @@ export type M68kStopReason =
   | "returned"
   | "step-limit"
   | "cycle-limit"
+  | "frame-limit"
   | "stop"
   | "trap"
   | "illegal"
@@ -69,6 +70,57 @@ export interface EmulatorInitialMemoryWrite {
   size?: EmulatorSize;
 }
 
+/** Этап 7.5: сценарий ввода по кадрам (controller1..3 — байт состояния порта). */
+export interface EmulatorInputFrame {
+  controller1?: number;
+  controller2?: number;
+  controller3?: number;
+}
+
+/** Этап 7.5: снимок RAM в заданной точке прогона (по шагу или кадру). */
+export interface EmulatorSnapshotSpec {
+  atStep?: number;
+  atFrame?: number;
+  label?: string;
+}
+
+export interface EmulatorRamSnapshot {
+  label?: string;
+  step: number;
+  frame: number;
+  pc: number;
+  /** 64KB work RAM (0xFF0000-0xFFFFFF) в base64. */
+  ramBase64: string;
+}
+
+export interface EmulatorEntryPoint {
+  address: number;
+  name?: string;
+}
+
+export interface EmulatorEntryHit {
+  step: number;
+  frame: number;
+  address: number;
+  name?: string;
+}
+
+export interface EmulatorMemoryTraceEntry {
+  step: number;
+  frame: number;
+  kind: "read" | "write";
+  address: number;
+  size: EmulatorSize;
+  value: number;
+}
+
+export interface EmulatorMemoryTraceOptions {
+  addresses?: number[];
+  includeReads?: boolean;
+  includeWrites?: boolean;
+  maxRecords?: number;
+}
+
 export interface EmulatorOptions {
   /** Адрес старта (по умолчанию reset PC из вектора 0x4 ROM). */
   entryPoint?: number;
@@ -76,9 +128,9 @@ export interface EmulatorOptions {
   maxSteps?: number;
   /** Максимум приблизительных тактов (если задан, останавливает эмуляцию раньше maxSteps). */
   maxCycles?: number;
-  /** Сколько последних инструкций хранить в trace (0 — не хранить; по умолчанию 32). */
+  /** Этап 7.5: сколько последних инструкций хранить в trace (0 — не хранить; по умолчанию 32). */
   traceLimit?: number;
-  /** Максимум записываемых в результат RAM-записей (по умолчанию 500). */
+  /** Этап 7.5: максимум записываемых в результат RAM-записей (по умолчанию 500). */
   maxRecordedWrites?: number;
   /** Начальные значения регистров (переопределяют векторы ROM). */
   initialRegisters?: Partial<Record<EmulatorRegisterName, number>>;
@@ -86,6 +138,20 @@ export interface EmulatorOptions {
   initialMemory?: EmulatorInitialMemoryWrite[];
   /** Класть на стек адрес-сентинел 0, чтобы RTS завершал эмуляцию (по умолчанию true). */
   sentinelReturn?: boolean;
+  /** Этап 7.5: пошагово-покадровый режим — остановиться после maxFrames кадров. */
+  maxFrames?: number;
+  /** Этап 7.5: приблизительное число тактов на кадр (по умолчанию 127856 — NTSC 60 Гц). */
+  cyclesPerFrame?: number;
+  /** Этап 7.5: инъекция состояния контроллеров по кадрам (индекс = номер кадра). */
+  inputFrames?: EmulatorInputFrame[];
+  /** Этап 7.5: куда писать номер кадра (work RAM, big-endian). */
+  frameCounter?: { address: number; size?: 1 | 2 | 4 };
+  /** Этап 7.5: снимки RAM (по atStep и/или atFrame). */
+  snapshots?: EmulatorSnapshotSpec[];
+  /** Этап 7.5: адреса точек входа для трассировки попаданий. */
+  entryPoints?: Array<number | EmulatorEntryPoint>;
+  /** Этап 7.5: трассировка чтений/записей памяти CPU. */
+  memoryTrace?: EmulatorMemoryTraceOptions;
 }
 
 export interface EmulatorRegistersSnapshot {
@@ -101,6 +167,8 @@ export interface EmulatorResult {
   entryPoint: number;
   steps: number;
   cycles: number;
+  /** Этап 7.5: сколько кадров прошло (frame-limit/снимки). */
+  frames: number;
   halted: boolean;
   stopReason: M68kStopReason;
   stopAddress: number;
@@ -112,6 +180,11 @@ export interface EmulatorResult {
   memoryWrites: MemoryWriteRecord[];
   memoryWritesTruncated: boolean;
   trace: EmulatorTraceEntry[];
+  /** Этап 7.5: снимки RAM и трассировка точек входа/памяти. */
+  snapshots: EmulatorRamSnapshot[];
+  entryHits: EmulatorEntryHit[];
+  memoryTrace: EmulatorMemoryTraceEntry[];
+  memoryTraceTruncated: boolean;
   warnings: string[];
 }
 
@@ -173,18 +246,34 @@ function hex(value: number, width = 6): string {
   return `0x${(value >>> 0).toString(16).toLowerCase().padStart(width, "0")}`;
 }
 
+/** Абстракция шины памяти для M68kState (GenesisMemory или RemakeMemory рантайма). */
+export interface M68kMemoryBus {
+  readonly ram?: Uint8Array;
+  read8(address: number): number;
+  read16(address: number): number;
+  read32(address: number): number;
+  write8(address: number, value: number): void;
+  write16(address: number, value: number): void;
+  write32(address: number, value: number): void;
+  /** Можно ли исполнять код по этому адресу (PC). */
+  isMapped(address: number): boolean;
+}
+
 /**
  * Адресное пространство Genesis для эмулятора:
- * ROM (read-only), work RAM 0xFF0000-0xFFFFFF (64KB), остальное — логируемые I/O-обращения (чтение = 0).
+ * ROM (read-only, Uint8Array), work RAM 0xFF0000-0xFFFFFF (64KB),
+ * остальное — логируемые I/O-обращения (чтение = 0, кроме портов контроллеров).
  */
-export class GenesisMemory {
-  readonly rom: Buffer;
+export class GenesisMemory implements M68kMemoryBus {
+  readonly rom: Uint8Array;
   readonly ram = new Uint8Array(WORK_RAM_SIZE);
   readonly ioReads = new Map<string, IoAccess>();
   readonly ioWrites = new Map<string, IoAccess>();
+  /** Состояние контроллеров (байт данных портов 0xA10003/05/07), инъекция ввода. */
+  controllerState: [number, number, number] = [0, 0, 0];
   romWrites = 0;
 
-  constructor(rom: Buffer) {
+  constructor(rom: Uint8Array) {
     this.rom = rom;
   }
 
@@ -195,17 +284,33 @@ export class GenesisMemory {
     else map.set(key, { address, size, count: 1 });
   }
 
+  isMapped(address: number): boolean {
+    const a = address & ADDRESS_MASK;
+    return a < this.rom.length || a >= WORK_RAM_START;
+  }
+
+  private controllerIndex(address: number): number {
+    if (address === 0xa10003) return 0;
+    if (address === 0xa10005) return 1;
+    if (address === 0xa10007) return 2;
+    return -1;
+  }
+
   read8(address: number): number {
     const a = address & ADDRESS_MASK;
     if (a < this.rom.length) return this.rom[a];
     if (a >= WORK_RAM_START) return this.ram[a - WORK_RAM_START];
     this.record(this.ioReads, a, 1);
+    const controller = this.controllerIndex(a);
+    if (controller >= 0) return this.controllerState[controller] & 0xff;
     return 0;
   }
 
   read16(address: number): number {
     const a = address & ADDRESS_MASK;
-    if (a + 1 < this.rom.length) return this.rom.readUInt16BE(a);
+    if (a + 1 < this.rom.length) {
+      return ((this.rom[a] << 8) | this.rom[a + 1]) & 0xffff;
+    }
     if (a >= WORK_RAM_START && a + 1 <= ADDRESS_MASK) {
       const offset = a - WORK_RAM_START;
       return (this.ram[offset] << 8) | this.ram[offset + 1];
@@ -213,6 +318,8 @@ export class GenesisMemory {
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       // Чистое I/O-обращение (или выход за границу 24-битного адреса).
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioReads, a, 2);
+      const controller = this.controllerIndex(a);
+      if (controller >= 0) return this.controllerState[controller] & 0xff;
       return 0;
     }
     const hi = this.read8(a);
@@ -222,11 +329,22 @@ export class GenesisMemory {
 
   read32(address: number): number {
     const a = address & ADDRESS_MASK;
-    if (a + 3 < this.rom.length) return this.rom.readUInt32BE(a);
+    if (a + 3 < this.rom.length) {
+      return (
+        ((this.rom[a] << 24) |
+          (this.rom[a + 1] << 16) |
+          (this.rom[a + 2] << 8) |
+          this.rom[a + 3]) >>>
+        0
+      );
+    }
     if (a >= WORK_RAM_START && a + 3 <= ADDRESS_MASK) {
       const offset = a - WORK_RAM_START;
       return (
-        (((this.ram[offset] << 24) | (this.ram[offset + 1] << 16) | (this.ram[offset + 2] << 8) | this.ram[offset + 3]) >>>
+        (((this.ram[offset] << 24) |
+          (this.ram[offset + 1] << 16) |
+          (this.ram[offset + 2] << 8) |
+          this.ram[offset + 3]) >>>
           0)
       );
     }
@@ -354,8 +472,8 @@ export interface EmulatorStep {
   halt?: M68kStopReason;
 }
 
-class M68kState {
-  readonly memory: GenesisMemory;
+export class M68kState {
+  readonly memory: M68kMemoryBus;
   readonly d = new Uint32Array(8);
   readonly a = new Uint32Array(8);
   pc = 0;
@@ -363,17 +481,65 @@ class M68kState {
   usp = 0;
   steps = 0;
   cycles = 0;
+  frame = 0;
   memoryWriteCount = 0;
   readonly memoryWrites: MemoryWriteRecord[] = [];
   private writesTruncated = false;
   private readonly maxRecordedWrites: number;
   private readonly traceLimit: number;
   readonly trace: EmulatorTraceEntry[] = [];
+  readonly memoryTrace: EmulatorMemoryTraceEntry[] = [];
+  private memoryTraceAddresses: Set<number> | null = null;
+  private memoryTraceReads = false;
+  private memoryTraceWrites = false;
+  private memoryTraceMaxRecords = 0;
+  memoryTraceTruncated = false;
 
-  constructor(memory: GenesisMemory, options: { maxRecordedWrites: number; traceLimit: number }) {
+  constructor(
+    memory: M68kMemoryBus,
+    options: { maxRecordedWrites?: number; traceLimit?: number } = {},
+  ) {
     this.memory = memory;
-    this.maxRecordedWrites = options.maxRecordedWrites;
-    this.traceLimit = options.traceLimit;
+    this.maxRecordedWrites = options.maxRecordedWrites ?? 500;
+    this.traceLimit = options.traceLimit ?? 32;
+  }
+
+  configureMemoryTrace(options: EmulatorMemoryTraceOptions | undefined): void {
+    if (!options) {
+      this.memoryTraceAddresses = null;
+      this.memoryTraceReads = false;
+      this.memoryTraceWrites = false;
+      this.memoryTraceMaxRecords = 0;
+      return;
+    }
+    this.memoryTraceAddresses = options.addresses ? new Set(options.addresses) : null;
+    this.memoryTraceReads = options.includeReads !== false;
+    this.memoryTraceWrites = options.includeWrites !== false;
+    this.memoryTraceMaxRecords = options.maxRecords ?? 200;
+  }
+
+  private recordMemoryTrace(
+    kind: "read" | "write",
+    address: number,
+    size: EmulatorSize,
+    value: number,
+  ): void {
+    if (kind === "read" && !this.memoryTraceReads) return;
+    if (kind === "write" && !this.memoryTraceWrites) return;
+    if (this.memoryTraceAddresses && !this.memoryTraceAddresses.has(address)) return;
+    if (this.memoryTraceMaxRecords <= 0) return;
+    if (this.memoryTrace.length >= this.memoryTraceMaxRecords) {
+      this.memoryTraceTruncated = true;
+      return;
+    }
+    this.memoryTrace.push({
+      step: this.steps,
+      frame: this.frame,
+      kind,
+      address: address & ADDRESS_MASK,
+      size,
+      value: value >>> 0,
+    });
   }
 
   get writesAreTruncated(): boolean {
@@ -500,9 +666,12 @@ class M68kState {
   private readMem(address: number, size: EmulatorSize): number {
     const a = address & ADDRESS_MASK;
     this.checkAlignment(a, size);
-    if (size === 1) return this.memory.read8(a);
-    if (size === 2) return this.memory.read16(a);
-    return this.memory.read32(a);
+    let value: number;
+    if (size === 1) value = this.memory.read8(a);
+    else if (size === 2) value = this.memory.read16(a);
+    else value = this.memory.read32(a);
+    if (this.memoryTraceMaxRecords > 0) this.recordMemoryTrace("read", a, size, value);
+    return value;
   }
 
   writeMem(address: number, value: number, size: EmulatorSize): void {
@@ -517,6 +686,7 @@ class M68kState {
         this.writesTruncated = true;
       }
     }
+    if (this.memoryTraceMaxRecords > 0) this.recordMemoryTrace("write", a, size, masked);
     if (size === 1) this.memory.write8(a, masked);
     else if (size === 2) this.memory.write16(a, masked);
     else this.memory.write32(a, masked);
@@ -699,7 +869,7 @@ class M68kState {
     if ((address & 1) !== 0) {
       return { address, opcode: 0, instruction: "address error (odd PC)", cycles: 0, halt: "address-error" };
     }
-    const mapped = address < this.memory.rom.length || address >= WORK_RAM_START;
+    const mapped = this.memory.isMapped(address);
     if (!mapped) {
       return {
         address,
@@ -1893,28 +2063,54 @@ function ioAccessList(map: Map<string, IoAccess>): IoAccess[] {
   return [...map.values()].sort((a, b) => a.address - b.address || a.size - b.size);
 }
 
-function readVector32(rom: Buffer, offset: number): number | null {
+function readVector32(rom: Uint8Array, offset: number): number | null {
   if (rom.length < offset + 4) return null;
-  return rom.readUInt32BE(offset) >>> 0;
+  return (
+    ((rom[offset] << 24) | (rom[offset + 1] << 16) | (rom[offset + 2] << 8) | rom[offset + 3]) >>> 0
+  );
+}
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += BASE64_ALPHABET[b0 >> 2];
+    out += BASE64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[b2 & 63] : "=";
+  }
+  return out;
 }
 
 /**
  * Запускает M68k-эмулятор на ROM с указанным адресом старта и лимитами.
  * Детерминирован: одинаковые входные данные дают одинаковый результат.
  */
-export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): EmulatorResult {
+export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}): EmulatorResult {
   const maxSteps = options.maxSteps ?? 1000;
   const traceLimit = options.traceLimit ?? 32;
   const maxRecordedWrites = options.maxRecordedWrites ?? 500;
+  const cyclesPerFrame = options.cyclesPerFrame ?? 127856;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
     throw new Error("maxSteps must be a positive integer");
   }
   if (options.maxCycles !== undefined && (!Number.isInteger(options.maxCycles) || options.maxCycles < 1)) {
     throw new Error("maxCycles must be a positive integer");
   }
+  if (options.maxFrames !== undefined && (!Number.isInteger(options.maxFrames) || options.maxFrames < 1)) {
+    throw new Error("maxFrames must be a positive integer");
+  }
+  if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
+    throw new Error("cyclesPerFrame must be a positive integer");
+  }
 
   const memory = new GenesisMemory(rom);
   const state = new M68kState(memory, { maxRecordedWrites, traceLimit });
+  state.configureMemoryTrace(options.memoryTrace);
   const warnings: string[] = [];
 
   const vectorSsp = readVector32(rom, 0);
@@ -1953,10 +2149,63 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
     memory.writeInitial(state.a[7], 0, 4);
   }
 
+  const entryPointMap = new Map<number, string | undefined>();
+  for (const entry of options.entryPoints ?? []) {
+    if (typeof entry === "number") entryPointMap.set(entry & ADDRESS_MASK, undefined);
+    else entryPointMap.set(entry.address & ADDRESS_MASK, entry.name);
+  }
+  const entryHits: EmulatorEntryHit[] = [];
+  const MAX_ENTRY_HITS = 1000;
+
+  const snapshotSpecs = options.snapshots ?? [];
+  const snapshotDone = new Array<boolean>(snapshotSpecs.length).fill(false);
+  const snapshots: EmulatorRamSnapshot[] = [];
+  let currentFrame = 0;
+  state.frame = 0;
+
+  const captureSnapshots = (onlyInitial = false): void => {
+    for (let i = 0; i < snapshotSpecs.length; i++) {
+      if (snapshotDone[i]) continue;
+      const spec = snapshotSpecs[i];
+      const hasStep = spec.atStep !== undefined;
+      const hasFrame = spec.atFrame !== undefined;
+      if (onlyInitial && (hasStep || hasFrame)) continue;
+      if (hasStep && spec.atStep !== state.steps) continue;
+      if (hasFrame && spec.atFrame !== currentFrame) continue;
+      if (!hasStep && !hasFrame && !onlyInitial) continue;
+      snapshotDone[i] = true;
+      snapshots.push({
+        ...(spec.label ? { label: spec.label } : {}),
+        step: state.steps,
+        frame: currentFrame,
+        pc: state.pc >>> 0,
+        ramBase64: bytesToBase64(memory.ram),
+      });
+    }
+  };
+  captureSnapshots(false);
+
+  const writeFrameCounter = (): void => {
+    if (!options.frameCounter) return;
+    const size: EmulatorSize = options.frameCounter.size === 1 || options.frameCounter.size === 4 ? options.frameCounter.size : 2;
+    memory.writeInitial(options.frameCounter.address & ADDRESS_MASK, currentFrame, size);
+  };
+
+  const applyFrameInput = (frame: number): void => {
+    const input = options.inputFrames?.[frame];
+    if (input) {
+      if (input.controller1 !== undefined) memory.controllerState[0] = input.controller1 & 0xff;
+      if (input.controller2 !== undefined) memory.controllerState[1] = input.controller2 & 0xff;
+      if (input.controller3 !== undefined) memory.controllerState[2] = input.controller3 & 0xff;
+    }
+    writeFrameCounter();
+  };
+  applyFrameInput(0);
+
   let stopReason: M68kStopReason = "step-limit";
   let stopAddress = state.pc >>> 0;
 
-  while (true) {
+  outer: while (true) {
     if (state.steps >= maxSteps) {
       stopReason = "step-limit";
       stopAddress = state.pc >>> 0;
@@ -1966,6 +2215,16 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
       stopReason = "cycle-limit";
       stopAddress = state.pc >>> 0;
       break;
+    }
+    if (entryPointMap.has(state.pc >>> 0) && entryHits.length < MAX_ENTRY_HITS) {
+      const address = state.pc >>> 0;
+      const name = entryPointMap.get(address);
+      entryHits.push({
+        step: state.steps + 1,
+        frame: currentFrame,
+        address,
+        ...(name !== undefined ? { name } : {}),
+      });
     }
     const stepResult = state.step();
     state.steps++;
@@ -1980,8 +2239,27 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
     if (stepResult.halt) {
       stopReason = stepResult.halt;
       stopAddress = stepResult.address;
+      captureSnapshots();
       break;
     }
+    // Покадровый режим: переход на следующий кадр по накопленным тактам.
+    while (state.cycles >= (currentFrame + 1) * cyclesPerFrame) {
+      currentFrame++;
+      state.frame = currentFrame;
+      applyFrameInput(currentFrame);
+      captureSnapshots();
+      if (options.maxFrames !== undefined && currentFrame >= options.maxFrames) {
+        stopReason = "frame-limit";
+        stopAddress = state.pc >>> 0;
+        break outer;
+      }
+      if (options.maxCycles !== undefined && state.cycles >= options.maxCycles) {
+        stopReason = "cycle-limit";
+        stopAddress = state.pc >>> 0;
+        break outer;
+      }
+    }
+    captureSnapshots();
     if (options.maxCycles !== undefined && state.cycles >= options.maxCycles) {
       stopReason = "cycle-limit";
       stopAddress = state.pc >>> 0;
@@ -1989,12 +2267,15 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
     }
   }
 
-  const halted = stopReason !== "step-limit" && stopReason !== "cycle-limit";
+  const halted = stopReason !== "step-limit" && stopReason !== "cycle-limit" && stopReason !== "frame-limit";
   if (memory.romWrites > 0) {
     warnings.push(`Ignored ${memory.romWrites} write(s) to ROM (ROM is read-only in the emulator)`);
   }
   if (state.writesAreTruncated) {
     warnings.push(`memoryWrites truncated to ${maxRecordedWrites} record(s)`);
+  }
+  if (state.memoryTraceTruncated) {
+    warnings.push(`memoryTrace truncated to ${options.memoryTrace?.maxRecords ?? 200} record(s)`);
   }
   warnings.push("Cycle counts are approximate (deterministic estimate, not hardware-accurate)");
 
@@ -2002,6 +2283,7 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
     entryPoint,
     steps: state.steps,
     cycles: state.cycles,
+    frames: currentFrame,
     halted,
     stopReason,
     stopAddress: stopAddress >>> 0,
@@ -2026,6 +2308,10 @@ export function runM68kEmulator(rom: Buffer, options: EmulatorOptions = {}): Emu
     memoryWrites: state.memoryWrites,
     memoryWritesTruncated: state.writesAreTruncated,
     trace: state.trace,
+    snapshots,
+    entryHits,
+    memoryTrace: state.memoryTrace,
+    memoryTraceTruncated: state.memoryTraceTruncated,
     warnings,
   };
 }

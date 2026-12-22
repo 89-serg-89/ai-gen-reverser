@@ -66,7 +66,7 @@
 
 ## 🛠️ Основные функции
 
-> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Этап 6.5: декодеры Kosinski, Nemesis и Enigma (`decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool` и `TitleScreenConfig`). Этап 6.6: межфункциональный граф прямых вызовов `JSR`/`BSR`/`JMP` и именованные цели вызовов (`src/core/call-graph.ts`, `callTargets` в `LogicConverterTool`, секция `### Call graph` в `report.md` и `manifest.logic.callGraph`). Этап 7.1: контракт Remake Pack (`src/core/remake-pack.ts`), экспорт пака из уже извлечённых ассетов (`remake [game]` → `extracted/<game>/remake/pack.json`) и каркас браузерного рантайма (`src/remake/`, статическая сборка `npm run build:web` → `dist/web/index.html` с заглавным экраном Dune). Этап 7.2: спрайты Genesis (SAT/definitions, палитровые линии, flips, приоритет), спрайт-атласы PNG+JSON (`SpriteExtractorTool`, `extract-sprites`), анимированные спрайты в паке и рантайме (слои/zIndex, детерминированное проигрывание анимаций, `src/remake/sprite-runtime.ts`, `knowledge/vdp-registers.md`). Этап 7.4: звук ремейка — FM/PSG/PCM-патчи, SFX/60Hz-треки, loop-регионы и события, единый `SoundBank` JSON v2 (`src/core/sound-bank.ts`), детерминированный синтезатор — приближённая модель YM2612+SN76489 (`src/core/audio-synth.ts`: алгоритмы/feedback/дБ-огибающие/pan/LFO, PSG-аттенюатор/огибающие, DAC), WAV-рендер 44100 Гц (`extract-audio`) и браузерный аудио-менеджер (`src/remake/audio-runtime.ts`); special mode/SSG-EG не моделируются и помечаются warning. Разделы ниже без пометки «planned» — план следующих этапов.
+> Фактическое состояние — по `ROADMAP.md`. Реализовано на Этапах 1–3: парсинг заголовка, дизассемблер, извлечение сырых байтов, workspace/git/command-инструменты, детерминированный `inspect`, извлечение палитр/тайлов, рендер заглавного экрана (`extract-graphics`) и LZSS-декодер сцен Dune. Этап 4.1: детекция звукового драйвера (`SoundDriverDetectorTool`, `extract-sounds`) и отчёт `driver.json`. Этап 4.2: парсер музыкальных банков Dune GEMS-формата и конвертация в MIDI (`MidiConverterTool`, `extract-midi` → `main_theme.mid`). Этап 4.3: агент поиска музыки (`SoundHunterAgent`, `AssetHunterAgent.huntSounds`, `extract-music` — все треки `sounds.music` или LLM-поиск банка/трека). Этап 5.1: детерминированный перевод функции M68k в TypeScript (`LogicConverterTool`, `analyze-function` → `extracted/<game>/logic/sub_<addr>.ts`). Этап 5.2: `LogicAnalyzerAgent` + `TeamLeadAgent` (`analyze-logic`) — ключевые функции из `logic.functions`, LLM-поиска или скана сигнатур ROM. Этап 5.3: единый пайплайн `full-reverse` (инспекция + графика + звук + логика → `manifest.json` и `report.md`). Этап 6.3: встроенный детерминированный M68k-эмулятор (`EmulatorStateTool` / `emulate`) для проверки гипотез о регистрах, флагах, ветвях и обращениях к VDP/контроллерам. Этап 6: локальный веб-интерфейс просмотра извлечённых ассетов (`web [port] [host]`). Этап 6.5: декодеры Kosinski, Nemesis и Enigma (`decodeKosinski`/`decodeNemesis`/`decodeEnigma` в `src/core/gfx.ts`, форматы `kosinski`/`nemesis`/`enigma` в `TileDecoderTool` и `TitleScreenConfig`). Этап 6.6: межфункциональный граф прямых вызовов `JSR`/`BSR`/`JMP` и именованные цели вызовов (`src/core/call-graph.ts`, `callTargets` в `LogicConverterTool`, секция `### Call graph` в `report.md` и `manifest.logic.callGraph`). Этап 7.1: контракт Remake Pack (`src/core/remake-pack.ts`), экспорт пака из уже извлечённых ассетов (`remake [game]` → `extracted/<game>/remake/pack.json`) и каркас браузерного рантайма (`src/remake/`, статическая сборка `npm run build:web` → `dist/web/index.html` с заглавным экраном Dune). Этап 7.2: спрайты Genesis (SAT/definitions, палитровые линии, flips, приоритет), спрайт-атласы PNG+JSON (`SpriteExtractorTool`, `extract-sprites`), анимированные спрайты в паке и рантайме (слои/zIndex, детерминированное проигрывание анимаций, `src/remake/sprite-runtime.ts`, `knowledge/vdp-registers.md`). Этап 7.4: звук ремейка — FM/PSG/PCM-патчи, SFX/60Hz-треки, loop-регионы и события, единый `SoundBank` JSON v2 (`src/core/sound-bank.ts`), детерминированный синтезатор — приближённая модель YM2612+SN76489 (`src/core/audio-synth.ts`: алгоритмы/feedback/дБ-огибающие/pan/LFO, PSG-аттенюатор/огибающие, DAC), WAV-рендер 44100 Гц (`extract-audio`) и браузерный аудио-менеджер (`src/remake/audio-runtime.ts`); special mode/SSG-EG не моделируются и помечаются warning. Этап 7.5: исполняемая модель логики (`logic/program.json` — окна кода функций, `src/core/remake-logic.ts`: браузерно-безопасные `RemakeMemory` + `RemakeLogicRuntime` с реальными JSR/RTS, косвенными JMP/JSR и jump-таблицами, I/O-бэкендом input/VDP/sound), данные игры (`gameplay`/`logic.data` → `gameplay.json`, `DataTableTool`/`GameplayAnalyzerAgent`, таблицы u8..i32, сущности/статы/начальное состояние/entry points), расширенный M68k-эмулятор (покадровый режим, инъекция ввода, снимки RAM, entryHits/memoryTrace) и сверка состояния с рантаймом. Разделы ниже без пометки «planned» — план следующих этапов.
 
 ### 🔍 Анализ ROM (реализовано)
 
@@ -125,6 +125,7 @@
 | `LogicAnalyzerAgent` | реализован (5.2)  | Планирует и переводит ключевые функции логики в TS с комментариями               |
 | `TeamLeadAgent`      | реализован (5.2)  | Итеративно запускает анализ ключевых функций по единому плану                    |
 | `FullReverseAgent`   | реализован (5.3)  | Сводит инспекцию, графику, звук и логику в `manifest.json` + `report.md`          |
+| `GameplayAnalyzerAgent` | реализован (7.5) | Извлекает сущности/статы/таблицы/начальное состояние в `gameplay.json`          |
 
 ### Инструменты (Tools)
 
@@ -144,7 +145,8 @@
 | `MidiConverterTool`       | реализован (4.2) | Конвертация GEMS-подобных музыкальных банков Dune в MIDI         |
 | `LogicConverterTool`      | реализован (5.1) | Детерминированный перевод функции M68k (r2) в TypeScript-модуль  |
 | `KnowledgeSearchTool`     | реализован (6.2) | Поиск релевантных разделов в базе знаний `knowledge/` (RAG)       |
-| `EmulatorStateTool`       | реализован (6.3) | Запуск M68k-эмулятора на N инструкций для валидации гипотез       |
+| `EmulatorStateTool`       | реализован (6.3/7.5) | Запуск M68k-эмулятора (регистры/trace/покадровый режим/ввод/снимки RAM/трассировка) |
+| `DataTableTool`           | реализован (7.5) | Извлечение типизированных таблиц данных ROM (`logic.data.tables`)                |
 
 ### Ядро (переиспользовано из `ai-start`)
 
@@ -278,10 +280,14 @@ workspace/extracted/dune/
 │   └── main_theme.mid # MIDI главной темы (Этап 4.2)
 ├── logic/
 │   ├── sub_4000.ts # Детерминированный TypeScript-перевод функции (Этап 5.1)
-│   └── main_entry.ts # Ключевые функции из analyze-logic / full-reverse (Этап 5.2–5.3)
+│   ├── main_entry.ts # Ключевые функции из analyze-logic / full-reverse (Этап 5.2–5.3)
+│   ├── program.json # Этап 7.5: исполняемая модель логики (окна кода функций/codeHex)
+│   └── data_tables.json # Этап 7.5: таблицы данных из logic.data.tables (DataTableTool)
+├── gameplay/
+│   └── gameplay.json # Этап 7.5: сущности/статы/таблицы/начальное состояние/entry points
 └── remake/ # Этап 7.1: Remake Pack
     ├── pack.json # Версионируемый контракт данных ремейка (zod-схема)
-    └── assets/ # Копии ассетов для рантайма (graphics/sounds/logic)
+    └── assets/ # Копии ассетов для рантайма (graphics/sounds/logic/gameplay)
 ```
 
 ### 📚 База знаний
@@ -424,6 +430,24 @@ node scripts/build-web.mjs sonic
 `remake [game]` читает `workspace/extracted/<game>/manifest.json` и уже извлечённые PNG/палитру/MIDI/TS-логику, копирует их в `remake/assets/{graphics,sounds,logic}/` и пишет `remake/pack.json` по zod-схеме `RemakePack` (`schemaVersion: 1`, `game`, `viewport`, `palettes`, `tilesets`, `sprites`, `scenes`, `levels`, `audio`, `logic`, `assets`, `warnings`). ROM и `romPath` в пак не попадают, пути из манифеста защищены от выхода за `extracted/<game>`/symlink, отсутствующие ассеты дают `warnings` и частичный пак. Необязательный блок конфига игры `remake: { title?, titleMusic?, viewport? }` задаёт название, трек заглавного экрана и виртуальный экран.
 
 Рантайм `src/remake/` (Canvas 2D, без Node-зависимостей): загрузчик/валидация пака, фиксированный шаг 1/60 с, ввод клавиатуры (стрелки/WASD, Z/X/C, Enter/Space) и геймпада, целочисленное масштабирование 320×224, рендер заглавного экрана из пака и анимированных спрайтов (атласы PNG+JSON, слои back/front, zIndex, origin, hflip/vflip, hitbox; `sprite-runtime.ts`). `npm run build:web` собирает IIFE-бандл `dist/web/runtime.js` и `dist/web/index.html` со встроенным паком и ассетами (data URL) — страница открывается без сервера, Node.js и ROM. Этап 7.2: `extract-sprites <rom> [sprite]` → `extracted/<game>/graphics/sprites/<name>.{png,json}`; `remake` копирует атласы в пак (`sprites[]`, `assets/sprites/...`) и размещения из `remake.sceneSprites` в `scenes[].sprites[]`. Ограничения 7.2: уровни/звук/исполнение логики — следующие подэтапы; подробности — `knowledge/browser-remake.md`, `knowledge/vdp-registers.md`.
+
+#### Реализовано (Этап 7.5): `analyze-gameplay`, `extract-data-table` и исполняемая логика
+
+```bash
+# Извлечь таблицы из logic.data.tables (можно одну по имени)
+node dist/index.js extract-data-table "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+
+# Собрать данные игры: gameplay.entities/initialState + logic.data.tables/constants/entryPoints
+node dist/index.js analyze-gameplay "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+# → workspace/extracted/dune/gameplay/gameplay.json
+# analyze-logic / extract-all также пишут logic/program.json (окна кода функций для RemakeLogicRuntime)
+```
+
+- `extract-data-table <rom> [table-name]` (`DataTableTool`, `extract_data_table`): поля `u8/i8/u16/i16/u32/i32`, `entrySize`, `count`, проверка выхода за ROM; результат `extracted/<game>/logic/data_tables.json`.
+- `analyze-gameplay <rom>` (`GameplayAnalyzerAgent`): детерминированно по секциям `gameplay` и `logic.data` конфига игры (`workspace/games-configs/<game>.json`, zod-валидация) собирает `extracted/<game>/gameplay/gameplay.json`: сущности/статы/фракции, начальные размещения/переменные, извлечённые таблицы, константы, точки входа и предупреждения (например, о неизвестном типе сущности/функции entry point).
+- `analyze-logic <rom>` дополнительно пишет `logic/program.json` (`functions[].codeHex` — только байты окна инструкций функции, не ROM), `unresolvedTargets` и `warnings` (неподдерживаемые инструкции). `remake <game>` копирует `program.json`/`gameplay.json` в `assets/logic/program.json` и `assets/gameplay/gameplay.json` (`logic.program`/`logic.gameplay`), битые файлы дают `warnings` и деградацию.
+- Браузерный рантайм `src/core/remake-logic.ts` (без Node-зависимостей, использует тот же `M68kState`, что и эмулятор): `RemakeMemory` (work RAM, регионы кода/данных, контроллеры, VDP/sound I/O-бэкенд, тики кадров) и `RemakeLogicRuntime` (вызов функций по ключу/адресу, реальные JSR/RTS, косвенные JMP и jump-таблицы, снимки RAM). `src/remake/main.ts` загружает оба ассета пака и создаёт рантайм; привязка к игровому циклу/сценам — Этап 7.6.
+- Эмулятор `emulate_m68k`/`runM68kEmulator` для сверки: `maxFrames`+`cyclesPerFrame`, `inputFrames`, `frameCounter`, `snapshots` (`ramBase64`), `entryPoints` (`entryHits`), `memoryTrace`; `emulate` CLI принимает базовые `address/maxSteps`, расширенные поля доступны через `EmulatorStateTool` и API. Подробности — `knowledge/browser-remake.md`.
 
 #### Работа с другой игрой
 
