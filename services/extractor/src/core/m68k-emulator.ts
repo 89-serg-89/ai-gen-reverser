@@ -23,6 +23,34 @@ export type M68kStopReason =
 
 export type EmulatorSize = 1 | 2 | 4;
 
+/**
+ * Этап 9.2: режим обработки исключений.
+ * - `halt` (по умолчанию) — прежнее поведение для анализа функций: TRAP/ILLEGAL/деление на 0
+ *   останавливают эмуляцию с соответствующим `stopReason`.
+ * - `vector` — полный MC68000: исключения раскладывают 6-байтный (или 14-байтный для
+ *   address error) кадр на SSP и переходят по вектору из таблицы 0x000000..0x0003FF.
+ */
+export type M68kExceptionMode = "halt" | "vector";
+
+/** Этап 9.2: запрос прерывания, выставляемый к шагу/кадру (уровень 1..7). */
+export interface EmulatorInterruptRequest {
+  level: number;
+  /** Выставить линию после выполнения `atStep` инструкций (до следующего шага). */
+  atStep?: number;
+  /** Или при достижении кадра `atFrame`. */
+  atFrame?: number;
+}
+
+/** Этап 9.2: запись о доставленном исключении/прерывании. */
+export interface EmulatorExceptionRecord {
+  step: number;
+  vector: number;
+  kind: string;
+  pc: number;
+  sr: number;
+  level?: number;
+}
+
 export type EmulatorRegisterName =
   | "d0"
   | "d1"
@@ -41,6 +69,7 @@ export type EmulatorRegisterName =
   | "a6"
   | "a7"
   | "sr"
+  | "ssp"
   | "usp";
 
 export interface IoAccess {
@@ -152,12 +181,18 @@ export interface EmulatorOptions {
   entryPoints?: Array<number | EmulatorEntryPoint>;
   /** Этап 7.5: трассировка чтений/записей памяти CPU. */
   memoryTrace?: EmulatorMemoryTraceOptions;
+  /** Этап 9.2: `vector` — полная обработка исключений/прерываний (по умолчанию `halt`). */
+  exceptionMode?: M68kExceptionMode;
+  /** Этап 9.2: запросы прерываний (уровень 1..7) по шагам/кадрам. */
+  interrupts?: EmulatorInterruptRequest[];
 }
 
 export interface EmulatorRegistersSnapshot {
   pc: number;
   sr: number;
   usp: number;
+  /** Этап 9.2: сохранённый указатель стека супервизора. */
+  ssp: number;
   d: number[];
   a: number[];
   flags: { c: boolean; v: boolean; z: boolean; n: boolean; x: boolean };
@@ -185,6 +220,8 @@ export interface EmulatorResult {
   entryHits: EmulatorEntryHit[];
   memoryTrace: EmulatorMemoryTraceEntry[];
   memoryTraceTruncated: boolean;
+  /** Этап 9.2: доставленные исключения и принятые прерывания. */
+  exceptions: EmulatorExceptionRecord[];
   warnings: string[];
 }
 
@@ -193,6 +230,28 @@ const SR_V = 0x0002;
 const SR_Z = 0x0004;
 const SR_N = 0x0008;
 const SR_X = 0x0010;
+const SR_MASK = 0x0700;
+const SR_S = 0x2000;
+const SR_T = 0x8000;
+/** Записываемые биты SR MC68000: T, S, маска прерываний, CCR. */
+const SR_WRITE_MASK = 0xa71f;
+/** Векторы исключений MC68000. */
+const VECTOR_ADDRESS_ERROR = 3;
+const VECTOR_ILLEGAL = 4;
+const VECTOR_DIVIDE_BY_ZERO = 5;
+const VECTOR_CHK = 6;
+const VECTOR_TRAPV = 7;
+const VECTOR_PRIVILEGE = 8;
+const VECTOR_TRACE = 9;
+const VECTOR_LINE_A = 10;
+const VECTOR_LINE_F = 11;
+const VECTOR_INTERRUPT_BASE = 24;
+const VECTOR_TRAP_BASE = 32;
+
+/** Data-alterable EA MC68000: Dn, (An), (An)+, -(An), d16(An), d8(An,Xn), xxx.W/L. */
+function isDataAlterable(mode: number, reg: number): boolean {
+  return mode !== 1 && !(mode === 7 && reg >= 2) && !(mode === 7 && reg === 4);
+}
 
 const CONDITION_NAMES = [
   "t",
@@ -444,9 +503,30 @@ class UnsupportedInstruction extends Error {
 }
 
 class AddressError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly address = 0,
+    readonly write = false,
+    readonly size: EmulatorSize = 2,
+  ) {
     super(message);
     this.name = "AddressError";
+  }
+}
+
+/** Исключение MC68000, которое нужно доставить через таблицу векторов. */
+class CpuException extends Error {
+  constructor(
+    readonly vector: number,
+    readonly kind: string,
+    readonly framePc: number,
+    readonly frameSr: number,
+    readonly cycles: number,
+    readonly level?: number,
+    readonly haltReason?: M68kStopReason,
+  ) {
+    super(kind);
+    this.name = "CpuException";
   }
 }
 
@@ -478,7 +558,25 @@ export class M68kState {
   readonly a = new Uint32Array(8);
   pc = 0;
   sr = 0x2700;
+  /** Сохранённый USP; при S=1 активный a7 — это SSP, при S=0 активный a7 — это USP. */
   usp = 0;
+  /** Этап 9.2: сохранённый SSP. Активный стек всегда в a[7]. */
+  ssp = 0;
+  /** Этап 9.2: выбранный режим исключений. */
+  exceptionMode: M68kExceptionMode = "halt";
+  /** Этап 9.2: обрабатывать trace-бит SR (T); отключается только тестовыми адаптерами. */
+  traceEnabled = true;
+  /** Этап 9.2: STOP ожидает прерывания. */
+  stopped = false;
+  /** Этап 9.2: защёлкнутая линия прерывания (0 — нет). */
+  pendingInterrupt = 0;
+  /** Этап 9.2: двойная ошибка/фатальный halt. */
+  fatalHalt: M68kStopReason | null = null;
+  /** Этап 9.2: журнал доставленных исключений. */
+  readonly exceptions: EmulatorExceptionRecord[] = [];
+  private instructionAddress = 0;
+  private currentOpcode = 0;
+  private a7AtInstructionStart = 0;
   steps = 0;
   cycles = 0;
   frame = 0;
@@ -497,11 +595,81 @@ export class M68kState {
 
   constructor(
     memory: M68kMemoryBus,
-    options: { maxRecordedWrites?: number; traceLimit?: number } = {},
+    options: {
+      maxRecordedWrites?: number;
+      traceLimit?: number;
+      exceptionMode?: M68kExceptionMode;
+      traceEnabled?: boolean;
+    } = {},
   ) {
     this.memory = memory;
     this.maxRecordedWrites = options.maxRecordedWrites ?? 500;
     this.traceLimit = options.traceLimit ?? 32;
+    this.exceptionMode = options.exceptionMode ?? "halt";
+    this.traceEnabled = options.traceEnabled ?? true;
+  }
+
+  /** Этап 9.2: защёлкнуть линию прерывания (останется до принятия). */
+  setInterrupt(level: number): void {
+    if (!Number.isInteger(level) || level < 1 || level > 7) {
+      throw new Error("interrupt level must be an integer in 1..7");
+    }
+    if (level > this.pendingInterrupt) this.pendingInterrupt = level;
+  }
+
+  /**
+   * Этап 9.2: снять линию прерывания (например, после acknowledge во внешнем устройстве).
+   * Без аргумента сбрасывает любую защёлку; с уровнем — только если текущий pending >= level
+   * (запрос более высокого приоритета не теряется).
+   */
+  clearInterrupt(level?: number): void {
+    if (level === undefined || level >= this.pendingInterrupt) this.pendingInterrupt = 0;
+  }
+
+  get supervisor(): boolean {
+    return (this.sr & SR_S) !== 0;
+  }
+
+  get interruptMask(): number {
+    return (this.sr >>> 8) & 7;
+  }
+
+  /**
+   * Этап 9.2: записать SR. В `vector`-режиме — с маской записываемых битов и переключением
+   * банка стека (S=0 ↔ S=1); в legacy `halt`-режиме сохраняется прежнее прямое присваивание
+   * без банков SSP/USP (совместимость анализа функций).
+   */
+  writeSr(value: number): void {
+    if (this.exceptionMode !== "vector") {
+      this.sr = value & 0xffff;
+      return;
+    }
+    const next = value & SR_WRITE_MASK;
+    const wasSupervisor = this.supervisor;
+    const willBeSupervisor = (next & SR_S) !== 0;
+    if (!wasSupervisor && willBeSupervisor) {
+      this.usp = this.a[7] >>> 0;
+      this.a[7] = this.ssp >>> 0;
+    } else if (wasSupervisor && !willBeSupervisor) {
+      this.ssp = this.a[7] >>> 0;
+      this.a[7] = this.usp >>> 0;
+    }
+    this.sr = next;
+  }
+
+  /**
+   * Этап 9.2: сброс MC68000 — загрузка SSP/PC из векторов 0 и 1, S=1, T=0, маска 7.
+   * В отличие от конструктора, читает таблицу векторов через шину памяти.
+   */
+  reset(): void {
+    this.sr = 0x2700;
+    this.stopped = false;
+    this.pendingInterrupt = 0;
+    this.fatalHalt = null;
+    this.ssp = this.memory.read32(0) >>> 0;
+    this.usp = 0;
+    this.a[7] = this.ssp;
+    this.pc = this.memory.read32(4) >>> 0;
   }
 
   configureMemoryTrace(options: EmulatorMemoryTraceOptions | undefined): void {
@@ -657,9 +825,9 @@ export class M68kState {
 
   // --- Память ---
 
-  private checkAlignment(address: number, size: EmulatorSize): void {
+  private checkAlignment(address: number, size: EmulatorSize, write = false): void {
     if (size > 1 && (address & 1) !== 0) {
-      throw new AddressError(`odd address ${hex(address)} for ${size}-byte access`);
+      throw new AddressError(`odd address ${hex(address)} for ${size}-byte access`, address, write, size);
     }
   }
 
@@ -676,7 +844,7 @@ export class M68kState {
 
   writeMem(address: number, value: number, size: EmulatorSize): void {
     const a = address & ADDRESS_MASK;
-    this.checkAlignment(a, size);
+    this.checkAlignment(a, size, true);
     const masked = value & sizeMask(size);
     if (a >= WORK_RAM_START) {
       this.memoryWriteCount++;
@@ -704,6 +872,11 @@ export class M68kState {
     return value;
   }
 
+  private push16(value: number): void {
+    this.a[7] = (this.a[7] - 2) >>> 0;
+    this.writeMem(this.a[7], value, 2);
+  }
+
   private push32(value: number): void {
     this.a[7] = (this.a[7] - 4) >>> 0;
     this.writeMem(this.a[7], value, 4);
@@ -728,20 +901,21 @@ export class M68kState {
   // --- Effective Address ---
 
   private indexedAddress(base: number, ext: number): number {
-    if ((ext & 0x0100) !== 0) {
-      this.unsupported("68020 full extension word in indexed addressing is not supported");
-    }
+    // Brief extension word MC68000: D/A, регистр, W/L, displacement. Бит 8 и биты 10-9
+    // (full-format/scale из 68020) на MC68000 не определены и здесь игнорируются —
+    // масштабирования индекса на 68000 нет.
     const isAddress = (ext & 0x8000) !== 0;
     const indexReg = (ext >> 12) & 7;
     const isLong = (ext & 0x0800) !== 0;
-    const scale = (ext >> 9) & 3;
     const disp = signExtend8(ext & 0xff);
     const raw = isAddress ? this.a[indexReg] : this.d[indexReg];
     const index = isLong ? raw | 0 : signExtend16(raw & 0xffff);
-    return (base + disp + index * (1 << scale)) >>> 0;
+    return (base + disp + index) >>> 0;
   }
 
   private resolveEa(mode: number, reg: number, size: EmulatorSize): ResolvedEa {
+    // Прямая адресация An для байтового операнда на MC68000 недопустима.
+    if (mode === 1 && size === 1) this.unsupported("address register direct is not allowed for byte operand");
     switch (mode) {
       case 0: {
         const index = reg;
@@ -832,7 +1006,9 @@ export class M68kState {
   }
 
   private memEa(address: number, size: EmulatorSize): ResolvedEa {
-    const a = address & ADDRESS_MASK;
+    // Регистры/PC хранят полный 32-битный эффективный адрес; шина маскирует его до 24 бит
+    // внутри readMem/writeMem (как на MC68000: адресные вычисления не обрезаются).
+    const a = address >>> 0;
     return {
       kind: "mem",
       reg: 0,
@@ -862,26 +1038,220 @@ export class M68kState {
     }
   }
 
-  // --- Шаг ---
+  // --- Исключения и прерывания (Этап 9.2) ---
 
-  step(): EmulatorStep {
-    const address = this.pc >>> 0;
-    if ((address & 1) !== 0) {
-      return { address, opcode: 0, instruction: "address error (odd PC)", cycles: 0, halt: "address-error" };
+  /** Проверка привилегии: в режиме `halt` не enforced (совместимость с анализом функций). */
+  private requireSupervisor(): void {
+    if (this.exceptionMode === "vector" && !this.supervisor) {
+      throw new CpuException(
+        VECTOR_PRIVILEGE,
+        "privilege violation",
+        this.instructionAddress,
+        this.sr,
+        34,
+        undefined,
+        "unsupported-opcode",
+      );
     }
-    const mapped = this.memory.isMapped(address);
-    if (!mapped) {
+  }
+
+  /**
+   * Вернуть legacy-останов (`halt`) или бросить исключение для доставки через вектор.
+   * `framePc` — что положить в кадр: адрес инструкции (ILLEGAL/LINE-A/F/privilege)
+   * или следующей инструкции (TRAP/TRAPV/CHK/DIV0/trace).
+   */
+  private exceptionResult(
+    text: string,
+    vector: number,
+    haltReason: M68kStopReason,
+    framePc: number,
+    cycles = 34,
+    haltCycles = cycles,
+  ): ExecResult {
+    if (this.exceptionMode === "halt") return { text, cycles: haltCycles, halt: haltReason };
+    throw new CpuException(vector, haltReason, framePc, this.sr, cycles, undefined, haltReason);
+  }
+
+  private recordException(vector: number, kind: string, pc: number, sr: number, level?: number): void {
+    if (this.exceptions.length >= 1000) return;
+    this.exceptions.push({
+      step: this.steps + 1,
+      vector,
+      kind,
+      pc: pc >>> 0,
+      sr: sr & 0xffff,
+      ...(level !== undefined ? { level } : {}),
+    });
+  }
+
+  private enterExceptionFrame(frameSr: number, level?: number): number {
+    const oldSr = frameSr & 0xffff;
+    let nextSr = (oldSr | SR_S) & ~SR_T;
+    if (level !== undefined) nextSr = (nextSr & ~SR_MASK) | ((level & 7) << 8);
+    if (!this.supervisor) {
+      this.usp = this.a[7] >>> 0;
+      this.a[7] = this.ssp >>> 0;
+    }
+    this.sr = nextSr & SR_WRITE_MASK;
+    return oldSr;
+  }
+
+  private doubleFault(stepAddress: number, opcode: number, instruction: string): EmulatorStep {
+    this.fatalHalt = "address-error";
+    this.stopped = false;
+    return {
+      address: stepAddress >>> 0,
+      opcode,
+      instruction,
+      cycles: 0,
+      halt: "address-error",
+    };
+  }
+
+  private deliverCpuException(exc: CpuException, stepAddress: number): EmulatorStep {
+    try {
+      const oldSr = this.enterExceptionFrame(exc.frameSr, exc.level);
+      this.push32(exc.framePc >>> 0);
+      this.push16(oldSr);
+      this.ssp = this.a[7] >>> 0;
+      this.pc = this.readMem((exc.vector << 2) & ADDRESS_MASK, 4) >>> 0;
+      this.stopped = false;
+      this.recordException(exc.vector, exc.kind, exc.framePc, oldSr, exc.level);
       return {
-        address,
-        opcode: 0,
-        instruction: `address error (unmapped PC ${hex(address)})`,
+        address: stepAddress >>> 0,
+        opcode: exc.vector === (VECTOR_INTERRUPT_BASE + (exc.level ?? 0)) && exc.level !== undefined ? 0 : this.currentOpcode,
+        instruction: exc.level !== undefined ? `interrupt level ${exc.level} -> vector ${exc.vector}` : `${exc.kind} -> vector ${exc.vector}`,
+        cycles: exc.cycles,
+      };
+    } catch (error) {
+      if (error instanceof AddressError) {
+        return this.doubleFault(stepAddress, this.currentOpcode, `double fault (${error.message})`);
+      }
+      throw error;
+    }
+  }
+
+  private deliverAddressError(err: AddressError, stepAddress: number, opcodeKnown: boolean): EmulatorStep {
+    if (this.exceptionMode === "halt") {
+      return {
+        address: stepAddress >>> 0,
+        opcode: opcodeKnown ? this.currentOpcode : 0,
+        instruction: `address error (${err.message})`,
         cycles: 0,
         halt: "address-error",
       };
     }
+    try {
+      // Если инструкция успела сделать A7 нечётным (например UNLINK с нечётным An),
+      // кадр address error кладётся на исходный SSP, сохранённый к началу инструкции.
+      // В user-режиме нечётный USP (например после RTE) — штатный банк; кадр кладётся
+      // на сохранённый SSP. В supervisor-режиме нечётный A7 после UNLINK откатываем.
+      if (this.supervisor && (this.a[7] & 1) !== 0) this.a[7] = this.a7AtInstructionStart >>> 0;
+      const wasSupervisor = this.supervisor;
+      const oldSr = this.enterExceptionFrame(this.sr);
+      const framePc = this.pc >>> 0;
+      // Групповой кадр 0 MC68000: PC, SR, IR, fault address, SSW (SSW — на вершине стека).
+      // Function code: 1/5 — data (user/supervisor), 2/6 — program fetch (user/supervisor).
+      const fc = opcodeKnown ? (wasSupervisor ? 5 : 1) : wasSupervisor ? 6 : 2;
+      // Наблюдаемое на MC68000 слово состояния: старший байт — от IR, младший —
+      // 0xB0 (read) / 0xA0 (write) | function code.
+      const statusByte = (err.write ? 0xa0 : 0xb0) | fc;
+      const ir = opcodeKnown ? this.currentOpcode : 0;
+      const ssw = (ir & 0xff00) | statusByte;
+      this.push32(framePc);
+      this.push16(oldSr);
+      this.push16(ir);
+      this.push32(err.address >>> 0);
+      this.push16(ssw);
+      this.ssp = this.a[7] >>> 0;
+      this.pc = this.readMem(VECTOR_ADDRESS_ERROR << 2, 4) >>> 0;
+      this.stopped = false;
+      this.recordException(VECTOR_ADDRESS_ERROR, "address-error", framePc, oldSr);
+      return {
+        address: stepAddress >>> 0,
+        opcode: opcodeKnown ? this.currentOpcode : 0,
+        instruction: `address error (${err.message}) -> vector ${VECTOR_ADDRESS_ERROR}`,
+        cycles: 50,
+      };
+    } catch (error) {
+      if (error instanceof AddressError) {
+        return this.doubleFault(stepAddress, opcodeKnown ? this.currentOpcode : 0, `double fault (${error.message})`);
+      }
+      throw error;
+    }
+  }
+
+  private deliverInterrupt(level: number, stepAddress: number): EmulatorStep {
+    const exc = new CpuException(
+      VECTOR_INTERRUPT_BASE + level,
+      `interrupt level ${level}`,
+      this.pc >>> 0,
+      this.sr,
+      44,
+      level,
+    );
+    return this.deliverCpuException(exc, stepAddress);
+  }
+
+  // --- Шаг ---
+
+  step(): EmulatorStep {
+    const address = this.pc >>> 0;
+    this.currentOpcode = 0;
+    this.instructionAddress = address;
+    this.a7AtInstructionStart = this.a[7] >>> 0;
+
+    if (this.fatalHalt) {
+      return { address, opcode: 0, instruction: "halted", cycles: 0, halt: this.fatalHalt };
+    }
+
+    if (this.exceptionMode === "vector") {
+      const level = this.pendingInterrupt;
+      if (level > 0 && (level === 7 || level > this.interruptMask)) {
+        this.pendingInterrupt = 0;
+        return this.deliverInterrupt(level, address);
+      }
+      if (this.stopped) {
+        return { address, opcode: 0, instruction: "stopped (waiting for interrupt)", cycles: 4 };
+      }
+    }
+
+    if ((address & 1) !== 0) {
+      return this.deliverAddressError(
+        new AddressError(`odd PC ${hex(address)}`, address, false, 2),
+        address,
+        false,
+      );
+    }
+    const mapped = this.memory.isMapped(address);
+    if (!mapped) {
+      return this.deliverAddressError(
+        new AddressError(`unmapped PC ${hex(address)}`, address, false, 2),
+        address,
+        false,
+      );
+    }
     const opcode = this.fetch16();
+    this.currentOpcode = opcode;
     try {
       const result = this.execute(opcode);
+      // Следующая выборка с нечётного адреса (после RTE/RTS/JMP/ветви) сразу даёт
+      // address error; на MC68000 он приоритетнее trace-исключения.
+      if (this.exceptionMode === "vector" && !result.halt && (this.pc & 1) !== 0) {
+        return this.deliverAddressError(
+          new AddressError(`odd PC ${hex(this.pc)}`, this.pc >>> 0, false, 2),
+          address,
+          true,
+        );
+      }
+      if (this.exceptionMode === "vector" && this.traceEnabled && !result.halt && (this.sr & SR_T) !== 0) {
+        // Trace: кадр указывает на следующую инструкцию; STOP отменяется trace-исключением.
+        this.stopped = false;
+        return this.deliverCpuException(
+          new CpuException(VECTOR_TRACE, "trace", this.pc >>> 0, this.sr, 34),
+          address,
+        );
+      }
       return {
         address,
         opcode,
@@ -890,7 +1260,25 @@ export class M68kState {
         ...(result.halt ? { halt: result.halt } : {}),
       };
     } catch (error) {
+      if (error instanceof CpuException) {
+        if (this.exceptionMode === "halt") {
+          return {
+            address,
+            opcode,
+            instruction: error.message,
+            cycles: error.cycles,
+            halt: error.haltReason ?? "unsupported-opcode",
+          };
+        }
+        return this.deliverCpuException(error, address);
+      }
       if (error instanceof UnsupportedInstruction) {
+        if (this.exceptionMode === "vector") {
+          return this.deliverCpuException(
+            new CpuException(VECTOR_ILLEGAL, `illegal instruction (${error.message})`, address, this.sr, 34),
+            address,
+          );
+        }
         return {
           address,
           opcode,
@@ -900,13 +1288,7 @@ export class M68kState {
         };
       }
       if (error instanceof AddressError) {
-        return {
-          address,
-          opcode,
-          instruction: `address error (${error.message})`,
-          cycles: 0,
-          halt: "address-error",
-        };
+        return this.deliverAddressError(error, address, true);
       }
       throw error;
     }
@@ -940,7 +1322,7 @@ export class M68kState {
       case 0x9:
         return this.execAddSub(op, true);
       case 0xa:
-        return { text: "line-a exception", cycles: 34, halt: "line-a" };
+        return this.exceptionResult("line-a exception", VECTOR_LINE_A, "line-a", this.instructionAddress);
       case 0xb:
         return this.execGroupB(op);
       case 0xc:
@@ -950,7 +1332,7 @@ export class M68kState {
       case 0xe:
         return this.execShift(op);
       default:
-        return { text: "line-f exception", cycles: 34, halt: "line-f" };
+        return this.exceptionResult("line-f exception", VECTOR_LINE_F, "line-f", this.instructionAddress);
     }
   }
 
@@ -971,10 +1353,11 @@ export class M68kState {
         return { text: `${name} #${hex(imm, 2)}, ccr`, cycles: 20 };
       }
       if (op === 0x007c || op === 0x027c || op === 0x0a7c) {
+        this.requireSupervisor();
         const imm = this.fetch16();
         const next =
           high === 0x0000 ? this.sr | imm : high === 0x0200 ? this.sr & imm : this.sr ^ imm;
-        this.sr = next & 0xffff;
+        this.writeSr(next & 0xffff);
         return { text: `${name} #${hex(imm, 4)}, sr`, cycles: 20 };
       }
     }
@@ -1004,6 +1387,7 @@ export class M68kState {
       const imm = size === 4 ? this.fetch32() : this.fetch16();
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (!isDataAlterable(mode, reg)) this.unsupported(`${name} with invalid destination`);
       const ea = this.resolveEa(mode, reg, size);
       const dst = ea.read();
       let result: number;
@@ -1066,6 +1450,15 @@ export class M68kState {
 
     const type = (op >> 6) & 3; // 0 btst, 1 bchg, 2 bclr, 3 bset
     const bitNumber = dynamic ? this.d[(op >> 9) & 7] : this.fetch16();
+    if (type === 0) {
+      // BTST: Dn, память (включая PC-relative) или immediate; An недопустим.
+      if (mode === 1) {
+        this.unsupported("BTST with invalid effective address");
+      }
+    } else if (!isDataAlterable(mode, eaReg) || mode === 1) {
+      // BCHG/BCLR/BSET изменяют приёмник: только data-alterable (без PC-relative).
+      this.unsupported(`${type === 1 ? "BCHG" : type === 2 ? "BCLR" : "BSET"} with invalid effective address`);
+    }
     const ea = this.resolveEa(mode, eaReg, 1);
     const name = type === 0 ? "btst" : type === 1 ? "bchg" : type === 2 ? "bclr" : "bset";
 
@@ -1081,7 +1474,7 @@ export class M68kState {
       else if (type === 3) this.d[index] = (value | mask) >>> 0;
       return { text: `${name} #${bit}, d${index}`, cycles: 6 };
     }
-    if (ea.kind === "mem") {
+    if (ea.kind === "mem" || (ea.kind === "imm" && type === 0)) {
       const bit = bitNumber & 7;
       const value = ea.read() & 0xff;
       const oldBit = (value >>> bit) & 1;
@@ -1105,6 +1498,7 @@ export class M68kState {
     const srcReg = op & 7;
     const suffix = sizeSuffix(size);
 
+    if (size === 1 && srcMode === 1) this.unsupported("MOVE.B from address register is not allowed");
     const src = this.resolveEa(srcMode, srcReg, size);
     const value = src.read() & sizeMask(size);
 
@@ -1118,6 +1512,9 @@ export class M68kState {
       };
     }
 
+    if (!isDataAlterable(destMode, destReg)) {
+      this.unsupported(`MOVE with invalid destination mode ${destMode}/${destReg}`);
+    }
     const dest = this.resolveEa(destMode, destReg, size);
     if (dest.kind !== "dreg" && dest.kind !== "mem") {
       this.unsupported(`MOVE with invalid destination mode ${destMode}/${destReg}`);
@@ -1141,12 +1538,38 @@ export class M68kState {
   // --- Группа 4: misc ---
 
   private execGroup4(op: number): ExecResult {
+    // CHK.W Dn,<ea> (CHK.L — только 68020, на MC68000 это illegal)
+    if ((op & 0xf1c0) === 0x4180) {
+      const reg = (op >> 9) & 7;
+      const mode = (op >> 3) & 7;
+      const eaReg = op & 7;
+      const ea = this.resolveEa(mode, eaReg, 2);
+      const bound = signExtend16(ea.read() & 0xffff);
+      const value = signExtend16(this.d[reg] & 0xffff);
+      // MC68000 CHK: Z = (Dn == 0), V = C = 0 (недокументировано, но так на железе);
+      // N устанавливается только при trap и только если Dn < 0.
+      this.setFlag(SR_Z, value === 0);
+      this.setFlag(SR_V, false);
+      this.setFlag(SR_C, false);
+      this.setFlag(SR_N, value < 0);
+      if (value < 0 || value > bound) {
+        return this.exceptionResult(
+          `chk.w ${this.eaText(mode, eaReg)}, d${reg}`,
+          VECTOR_CHK,
+          "trap",
+          this.pc >>> 0,
+          10 + this.eaCycles(mode),
+        );
+      }
+      return { text: `chk.w ${this.eaText(mode, eaReg)}, d${reg}`, cycles: 10 + this.eaCycles(mode) };
+    }
+
     // MOVE from SR / to CCR / to SR
     if ((op & 0xffc0) === 0x40c0) {
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (!isDataAlterable(mode, reg)) this.unsupported("MOVE from SR with invalid destination");
       const ea = this.resolveEa(mode, reg, 2);
-      if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("MOVE from SR with invalid destination");
       ea.write(this.sr & 0xffff);
       return { text: `move.w sr, ${this.eaText(mode, reg)}`, cycles: 6 + this.eaCycles(mode) };
     }
@@ -1159,10 +1582,11 @@ export class M68kState {
       return { text: `move.w ${this.eaText(mode, reg)}, ccr`, cycles: 12 + this.eaCycles(mode) };
     }
     if ((op & 0xffc0) === 0x46c0) {
+      this.requireSupervisor();
       const mode = (op >> 3) & 7;
       const reg = op & 7;
       const ea = this.resolveEa(mode, reg, 2);
-      this.sr = ea.read() & 0xffff;
+      this.writeSr(ea.read() & 0xffff);
       return { text: `move.w ${this.eaText(mode, reg)}, sr`, cycles: 12 + this.eaCycles(mode) };
     }
 
@@ -1170,8 +1594,9 @@ export class M68kState {
     if ((op & 0xfff8) === 0x4e50) {
       const an = op & 7;
       const disp = signExtend16(this.fetch16());
+      const oldAn = this.a[an] >>> 0;
       this.a[7] = (this.a[7] - 4) >>> 0;
-      this.writeMem(this.a[7], this.a[an], 4);
+      this.writeMem(this.a[7], oldAn, 4);
       this.a[an] = this.a[7];
       this.a[7] = (this.a[7] + disp) >>> 0;
       return { text: `link a${an}, #${disp}`, cycles: 16 };
@@ -1183,11 +1608,13 @@ export class M68kState {
       return { text: `unlk a${an}`, cycles: 12 };
     }
     if ((op & 0xfff8) === 0x4e60) {
+      this.requireSupervisor();
       const an = op & 7;
       this.usp = this.a[an] >>> 0;
       return { text: `move.l a${an}, usp`, cycles: 4 };
     }
     if ((op & 0xfff8) === 0x4e68) {
+      this.requireSupervisor();
       const an = op & 7;
       this.a[an] = (this.usp & 0xffffffff) >>> 0;
       return { text: `move.l usp, a${an}`, cycles: 4 };
@@ -1195,23 +1622,35 @@ export class M68kState {
 
     // TRAP #n
     if ((op & 0xfff0) === 0x4e40) {
-      return { text: `trap #${op & 0xf}`, cycles: 34, halt: "trap" };
+      return this.exceptionResult(
+        `trap #${op & 0xf}`,
+        VECTOR_TRAP_BASE + (op & 0xf),
+        "trap",
+        this.pc >>> 0,
+      );
     }
 
     switch (op) {
       case 0x4e70:
+        this.requireSupervisor();
         return { text: "reset", cycles: 132 };
       case 0x4e71:
         return { text: "nop", cycles: 4 };
       case 0x4e72: {
+        this.requireSupervisor();
         const imm = this.fetch16();
-        this.sr = imm & 0xffff;
-        return { text: `stop #${hex(imm, 4)}`, cycles: 4, halt: "stop" };
+        this.writeSr(imm & 0xffff);
+        if (this.exceptionMode === "halt") {
+          return { text: `stop #${hex(imm, 4)}`, cycles: 4, halt: "stop" };
+        }
+        this.stopped = true;
+        return { text: `stop #${hex(imm, 4)}`, cycles: 4 };
       }
       case 0x4e73: {
+        this.requireSupervisor();
         const newSr = this.pop16();
         const newPc = this.pop32();
-        this.sr = newSr & 0xffff;
+        this.writeSr(newSr & 0xffff);
         this.pc = newPc >>> 0;
         return { text: "rte", cycles: 20 };
       }
@@ -1221,17 +1660,20 @@ export class M68kState {
         return { text: "rts", cycles: 16, ...(ret === 0 ? { halt: "returned" as const } : {}) };
       }
       case 0x4e76: {
-        if (this.flag(SR_V) !== 0) return { text: "trapv", cycles: 34, halt: "trap" };
+        if (this.flag(SR_V) !== 0) {
+          return this.exceptionResult("trapv", VECTOR_TRAPV, "trap", this.pc >>> 0);
+        }
         return { text: "trapv", cycles: 4 };
       }
       case 0x4e77: {
         const ccr = this.pop16();
-        this.sr = (this.sr & ~0x1f) | (ccr & 0x1f);
+        if (this.exceptionMode === "vector") this.sr = (this.sr & ~0x1f) | (ccr & 0x1f);
+        else this.sr = (this.sr & ~0x1f) | (ccr & 0x1f);
         this.pc = this.pop32();
         return { text: "rtr", cycles: 20 };
       }
       case 0x4afc:
-        return { text: "illegal", cycles: 34, halt: "illegal" };
+        return this.exceptionResult("illegal", VECTOR_ILLEGAL, "illegal", this.instructionAddress);
       default:
         break;
     }
@@ -1320,9 +1762,11 @@ export class M68kState {
     // TST
     if ((op & 0xff00) === 0x4a00 && (op & 0x00c0) !== 0x00c0) {
       const sizeBits = (op >> 6) & 3;
+      if (sizeBits === 3) this.unsupported("TST with invalid size");
       const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (!isDataAlterable(mode, reg)) this.unsupported("TST with invalid effective address");
       const ea = this.resolveEa(mode, reg, size);
       this.setLogicFlags(ea.read(), size);
       return { text: `tst.${sizeSuffix(size)} ${this.eaText(mode, reg)}`, cycles: 4 + this.eaCycles(mode) };
@@ -1332,6 +1776,7 @@ export class M68kState {
     if ((op & 0xffc0) === 0x4ac0) {
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (!isDataAlterable(mode, reg)) this.unsupported("TAS with invalid effective address");
       const ea = this.resolveEa(mode, reg, 1);
       if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("TAS with invalid effective address");
       const value = ea.read() & 0xff;
@@ -1344,6 +1789,7 @@ export class M68kState {
     if ((op & 0xffc0) === 0x4800) {
       const mode = (op >> 3) & 7;
       const reg = op & 7;
+      if (!isDataAlterable(mode, reg)) this.unsupported("NBCD with invalid effective address");
       const ea = this.resolveEa(mode, reg, 1);
       if (ea.kind !== "dreg" && ea.kind !== "mem") this.unsupported("NBCD with invalid effective address");
       const value = ea.read() & 0xff;
@@ -1360,10 +1806,10 @@ export class M68kState {
       const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
       const mode = (op >> 3) & 7;
       const reg = op & 7;
-      const ea = this.resolveEa(mode, reg, size);
-      if (ea.kind !== "dreg" && ea.kind !== "mem") {
+      if (!isDataAlterable(mode, reg)) {
         this.unsupported(`group 4 op with invalid destination ${mode}/${reg}`);
       }
+      const ea = this.resolveEa(mode, reg, size);
       let name: string;
       let result: number;
       if (group4 === 0x4200) {
@@ -1408,10 +1854,14 @@ export class M68kState {
       if (mode === 4) {
         const an = reg;
         let count = 0;
+        // Значения регистров снимаются до каких-либо декрементов: если An входит в
+        // список, сохраняется его исходное значение (MC68000).
+        const savedA = this.a.slice();
+        const savedD = this.d.slice();
         for (let i = 0; i < 16; i++) {
           if ((mask & (1 << i)) === 0) continue;
           const targetReg = i < 8 ? 7 - i : 15 - i;
-          const value = i < 8 ? this.a[targetReg] : this.d[targetReg];
+          const value = i < 8 ? savedA[targetReg] : savedD[targetReg];
           this.a[an] = (this.a[an] - size) >>> 0;
           this.writeMem(this.a[an], value, size);
           count++;
@@ -1502,9 +1952,11 @@ export class M68kState {
     const name = isSub ? "subq" : "addq";
 
     if (mode === 1) {
+      if (sizeBits === 0) this.unsupported(`${name}.b with address register destination`);
       this.a[reg] = (isSub ? this.a[reg] - data : this.a[reg] + data) >>> 0;
       return { text: `${name}.l #${data}, a${reg}`, cycles: 8 };
     }
+    if (!isDataAlterable(mode, reg)) this.unsupported(`${name} with invalid destination ${mode}/${reg}`);
     const ea = this.resolveEa(mode, reg, size);
     if (ea.kind !== "dreg" && ea.kind !== "mem") {
       this.unsupported(`${name} with invalid destination ${mode}/${reg}`);
@@ -1575,9 +2027,21 @@ export class M68kState {
 
       if (isSigned) {
         const divisor = signExtend16(divisorRaw);
-        if (divisor === 0) return { text: `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`, cycles: 4, halt: "division-by-zero" };
+        if (divisor === 0) {
+          return this.exceptionResult(
+            `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`,
+            VECTOR_DIVIDE_BY_ZERO,
+            "division-by-zero",
+            this.pc >>> 0,
+            34,
+            4,
+          );
+        }
         const quotient = Math.trunc(dividend / divisor);
         if (quotient < -32768 || quotient > 32767) {
+          // Переполнение DIVS: N=1, V=1, Z=0, C=0 (X сохраняется), Dn не меняется.
+          this.setFlag(SR_N, true);
+          this.setFlag(SR_Z, false);
           this.setFlag(SR_V, true);
           this.setFlag(SR_C, false);
         } else {
@@ -1590,9 +2054,21 @@ export class M68kState {
         }
       } else {
         const divisor = divisorRaw >>> 0;
-        if (divisor === 0) return { text: `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`, cycles: 4, halt: "division-by-zero" };
+        if (divisor === 0) {
+          return this.exceptionResult(
+            `${name}.w ${this.eaText(mode, eaReg)}, d${reg}`,
+            VECTOR_DIVIDE_BY_ZERO,
+            "division-by-zero",
+            this.pc >>> 0,
+            34,
+            4,
+          );
+        }
         const quotient = Math.floor(dividendUnsigned / divisor);
         if (quotient > 0xffff) {
+          // Переполнение DIVU: V=1, N=1, Z=0, C=0 (X сохраняется), Dn не меняется.
+          this.setFlag(SR_N, true);
+          this.setFlag(SR_Z, false);
           this.setFlag(SR_V, true);
           this.setFlag(SR_C, false);
         } else {
@@ -1619,7 +2095,7 @@ export class M68kState {
       const result = this.setLogicFlags((this.d[reg] | ea.read()) >>> 0, size);
       this.d[reg] = writePartial(this.d[reg], result, size);
     } else {
-      if (mode === 0 || (mode === 7 && eaReg >= 4)) this.unsupported("OR with invalid destination");
+      if (!isDataAlterable(mode, eaReg)) this.unsupported("OR with invalid destination");
       const ea = this.resolveEa(mode, eaReg, size);
       const result = this.setLogicFlags((ea.read() | this.d[reg]) >>> 0, size);
       ea.write(result);
@@ -1674,6 +2150,7 @@ export class M68kState {
         cycles: 4 + this.eaCycles(mode),
       };
     }
+    if (!isDataAlterable(mode, eaReg)) this.unsupported(`${name} with invalid destination`);
     const ea = this.resolveEa(mode, eaReg, size);
     const dst = ea.read();
     const result = isSub
@@ -1687,11 +2164,12 @@ export class M68kState {
   }
 
   private execAddxSubx(op: number, isSub: boolean): ExecResult {
-    const srcReg = (op >> 9) & 7;
+    // Encoding ADDX/SUBX: xxx (bits 11-9) — приёмник Dx, yyy (bits 2-0) — источник Dy.
+    const dstReg = (op >> 9) & 7;
     const sizeBits = (op >> 6) & 3;
     const size: EmulatorSize = sizeBits === 0 ? 1 : sizeBits === 1 ? 2 : 4;
     const mode = (op >> 3) & 7;
-    const dstReg = op & 7;
+    const srcReg = op & 7;
     if (mode !== 0 && mode !== 1) this.unsupported(`${isSub ? "SUBX" : "ADDX"} with invalid mode ${mode}`);
     const name = isSub ? "subx" : "addx";
     const x = this.flag(SR_X);
@@ -1719,32 +2197,37 @@ export class M68kState {
     };
   }
 
+  /** SBCD/NBCD: вычитание BCD с десятичной коррекцией (алгоритм MC68000/MAME, включая не-BCD нибблы). */
   private bcdSubtract(dst: number, src: number, x: number): number {
-    let lo = (dst & 0xf) - (src & 0xf) - x;
-    let borrow = 0;
-    if (lo < 0) {
-      lo += 10;
-      borrow = 1;
+    let res = ((dst & 0xf) - (src & 0xf) - (x & 1)) >>> 0;
+    let corf = 0;
+    if (res > 0xf) corf = 6;
+    res = (res + (dst & 0xf0) - (src & 0xf0)) >>> 0;
+    const vMid = res;
+    let carry: boolean;
+    if (res > 0xff) {
+      res = (res + 0xa0) >>> 0;
+      carry = true;
+    } else if (res < corf) {
+      carry = true;
+    } else {
+      carry = false;
     }
-    let hi = ((dst >> 4) & 0xf) - ((src >> 4) & 0xf) - borrow;
-    let carryOut = 0;
-    if (hi < 0) {
-      hi += 10;
-      carryOut = 1;
-    }
-    const result = ((hi & 0xf) << 4) | (lo & 0xf);
-    this.setFlag(SR_C, carryOut !== 0);
-    this.setFlag(SR_X, carryOut !== 0);
+    res = (res - corf) >>> 0;
+    const result = res & 0xff;
+    this.setFlag(SR_C, carry);
+    this.setFlag(SR_X, carry);
     this.setFlag(SR_N, (result & 0x80) !== 0);
     this.setFlag(SR_Z, result === 0 ? this.flag(SR_Z) !== 0 : false);
-    this.setFlag(SR_V, false);
+    this.setFlag(SR_V, ((vMid & ~result) & 0x80) !== 0);
     return result;
   }
 
   private execAbcd(op: number, isSub: boolean): ExecResult {
-    const srcReg = (op >> 9) & 7;
+    // Encoding ABCD/SBCD: xxx (bits 11-9) — приёмник Dx/Ax, yyy (bits 2-0) — источник Dy/Ay.
+    const dstReg = (op >> 9) & 7;
     const mode = (op >> 3) & 7;
-    const dstReg = op & 7;
+    const srcReg = op & 7;
     if (mode !== 0 && mode !== 1) this.unsupported(`${isSub ? "SBCD" : "ABCD"} with invalid mode ${mode}`);
     const x = this.flag(SR_X);
     let src: number;
@@ -1753,9 +2236,12 @@ export class M68kState {
       src = this.d[srcReg] & 0xff;
       dst = this.d[dstReg] & 0xff;
     } else {
-      this.a[srcReg] = (this.a[srcReg] - 1) >>> 0;
+      // Байтовый predecrement для A7 на MC68000 уменьшает указатель на 2.
+      const srcStep = srcReg === 7 ? 2 : 1;
+      const dstStep = dstReg === 7 ? 2 : 1;
+      this.a[srcReg] = (this.a[srcReg] - srcStep) >>> 0;
       src = this.readMem(this.a[srcReg], 1) & 0xff;
-      this.a[dstReg] = (this.a[dstReg] - 1) >>> 0;
+      this.a[dstReg] = (this.a[dstReg] - dstStep) >>> 0;
       dst = this.readMem(this.a[dstReg], 1) & 0xff;
     }
 
@@ -1763,18 +2249,21 @@ export class M68kState {
     if (isSub) {
       result = this.bcdSubtract(dst, src, x);
     } else {
-      let lo = (dst & 0xf) + (src & 0xf) + x;
-      const carryLo = lo > 9 ? 1 : 0;
-      lo %= 10;
-      let hi = ((dst >> 4) & 0xf) + ((src >> 4) & 0xf) + carryLo;
-      const carryOut = hi > 9 ? 1 : 0;
-      hi %= 10;
-      result = ((hi & 0xf) << 4) | (lo & 0xf);
-      this.setFlag(SR_C, carryOut !== 0);
-      this.setFlag(SR_X, carryOut !== 0);
+      // ABCD (алгоритм MC68000/MAME): коррекция младшего полубайта (+6 при >9)
+      // добавляется после старших; перенос при результате >0x9f, тогда -0xa0.
+      let res = ((dst & 0xf) + (src & 0xf) + (x & 1)) >>> 0;
+      const corf = res > 9 ? 6 : 0;
+      res = (res + (dst & 0xf0) + (src & 0xf0)) >>> 0;
+      const vMid = res;
+      res = (res + corf) >>> 0;
+      const carry = res > 0x9f;
+      if (carry) res = (res - 0xa0) >>> 0;
+      result = res & 0xff;
+      this.setFlag(SR_C, carry);
+      this.setFlag(SR_X, carry);
       this.setFlag(SR_N, (result & 0x80) !== 0);
       this.setFlag(SR_Z, result === 0 ? this.flag(SR_Z) !== 0 : false);
-      this.setFlag(SR_V, false);
+      this.setFlag(SR_V, ((~vMid & result) & 0x80) !== 0);
     }
 
     if (mode === 0) this.d[dstReg] = writePartial(this.d[dstReg], result, 1);
@@ -1838,7 +2327,7 @@ export class M68kState {
     }
 
     // EOR Dn,<ea>
-    if (mode === 0 || (mode === 7 && eaReg >= 4)) {
+    if (!isDataAlterable(mode, eaReg)) {
       this.unsupported("EOR with invalid destination");
     }
     const ea = this.resolveEa(mode, eaReg, size);
@@ -1922,7 +2411,7 @@ export class M68kState {
       const result = this.setLogicFlags((this.d[reg] & ea.read()) >>> 0, size);
       this.d[reg] = writePartial(this.d[reg], result, size);
     } else {
-      if (mode === 0 || (mode === 7 && eaReg >= 4)) this.unsupported("AND with invalid destination");
+      if (!isDataAlterable(mode, eaReg)) this.unsupported("AND with invalid destination");
       const ea = this.resolveEa(mode, eaReg, size);
       const result = this.setLogicFlags((ea.read() & this.d[reg]) >>> 0, size);
       ea.write(result);
@@ -1946,12 +2435,13 @@ export class M68kState {
       if (mode === 0 || mode === 1 || (mode === 7 && reg >= 4)) {
         this.unsupported("memory shift with invalid effective address");
       }
-      const ea = this.resolveEa(mode, reg, 1);
+      // Память сдвигается/вращается только как слово (16 бит) за одну позицию.
+      const ea = this.resolveEa(mode, reg, 2);
       if (ea.kind !== "mem") this.unsupported("memory shift requires memory effective address");
-      const result = this.shiftValue(type, directionLeft, ea.read() & 0xff, 1, 1);
+      const result = this.shiftValue(type, directionLeft, ea.read() & 0xffff, 2, 1);
       ea.write(result);
       return {
-        text: `${SHIFT_NAMES[type]}${directionLeft ? "l" : "r"}.b ${this.eaText(mode, reg)}`,
+        text: `${SHIFT_NAMES[type]}${directionLeft ? "l" : "r"}.w ${this.eaText(mode, reg)}`,
         cycles: 8 + this.eaCycles(mode),
       };
     }
@@ -1987,9 +2477,9 @@ export class M68kState {
     let overflow = false;
     const shifts = count & 63;
     if (shifts === 0) {
-      // 68000: при count=0 C/V сбрасываются, X не меняется, N/Z отражают операнд.
+      // 68000: при count=0 V=0; для ROX/ROXR C=X, для остальных C=0; X не меняется, N/Z по операнду.
       this.setFlag(SR_V, false);
-      this.setFlag(SR_C, false);
+      this.setFlag(SR_C, type === 2 && x !== 0);
       this.setFlag(SR_N, ((v >>> (bits - 1)) & 1) !== 0);
       this.setFlag(SR_Z, v === 0);
       return v >>> 0;
@@ -2109,7 +2599,8 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   }
 
   const memory = new GenesisMemory(rom);
-  const state = new M68kState(memory, { maxRecordedWrites, traceLimit });
+  const exceptionMode = options.exceptionMode ?? "halt";
+  const state = new M68kState(memory, { maxRecordedWrites, traceLimit, exceptionMode });
   state.configureMemoryTrace(options.memoryTrace);
   const warnings: string[] = [];
 
@@ -2119,6 +2610,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   const initialSsp =
     vectorSsp !== null && vectorSsp >= WORK_RAM_START && vectorSsp <= 0xffffff ? vectorSsp : 0x00fffffc;
   state.pc = entryPoint;
+  state.ssp = initialSsp >>> 0;
   state.a[7] = initialSsp >>> 0;
   state.sr = 0x2700;
 
@@ -2130,8 +2622,25 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       const a = regs[`a${i}` as EmulatorRegisterName];
       if (a !== undefined) state.a[i] = a >>> 0;
     }
-    if (regs.sr !== undefined) state.sr = regs.sr & 0xffff;
+    if (regs.ssp !== undefined) {
+      state.ssp = regs.ssp >>> 0;
+      if ((state.sr & SR_S) !== 0) state.a[7] = state.ssp;
+    }
     if (regs.usp !== undefined) state.usp = regs.usp >>> 0;
+    if (regs.sr !== undefined) {
+      // Начальный SR задаётся напрямую; если он переключает режим, активный a7 переносится в нужный банк.
+      const nextSr = regs.sr & 0xffff;
+      const wasSupervisor = (state.sr & SR_S) !== 0;
+      const willBeSupervisor = (nextSr & SR_S) !== 0;
+      if (wasSupervisor && !willBeSupervisor) {
+        state.ssp = state.a[7] >>> 0;
+        state.a[7] = state.usp >>> 0;
+      } else if (!wasSupervisor && willBeSupervisor) {
+        state.usp = state.a[7] >>> 0;
+        state.a[7] = state.ssp >>> 0;
+      }
+      state.sr = nextSr;
+    }
   }
 
   for (const write of options.initialMemory ?? []) {
@@ -2202,10 +2711,44 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   };
   applyFrameInput(0);
 
+  const interruptRequests = (options.interrupts ?? []).map((request, index) => {
+    const label = `interrupts[${index}]`;
+    if (!Number.isInteger(request.level) || request.level < 1 || request.level > 7) {
+      throw new Error(`${label}.level must be an integer in 1..7`);
+    }
+    if (request.atStep !== undefined && (!Number.isInteger(request.atStep) || request.atStep < 0)) {
+      throw new Error(`${label}.atStep must be a non-negative integer`);
+    }
+    if (request.atFrame !== undefined && (!Number.isInteger(request.atFrame) || request.atFrame < 0)) {
+      throw new Error(`${label}.atFrame must be a non-negative integer`);
+    }
+    if (request.atStep === undefined && request.atFrame === undefined) {
+      throw new Error(`${label} requires atStep or atFrame`);
+    }
+    return {
+      level: request.level,
+      atStep: request.atStep,
+      atFrame: request.atFrame,
+      fired: false,
+    };
+  });
+  const activateInterrupts = (): void => {
+    for (const request of interruptRequests) {
+      if (request.fired) continue;
+      const dueByStep = request.atStep !== undefined && state.steps >= request.atStep;
+      const dueByFrame = request.atFrame !== undefined && currentFrame >= request.atFrame;
+      if (dueByStep || dueByFrame) {
+        request.fired = true;
+        state.setInterrupt(request.level);
+      }
+    }
+  };
+
   let stopReason: M68kStopReason = "step-limit";
   let stopAddress = state.pc >>> 0;
 
   outer: while (true) {
+    activateInterrupts();
     if (state.steps >= maxSteps) {
       stopReason = "step-limit";
       stopAddress = state.pc >>> 0;
@@ -2241,6 +2784,19 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       stopAddress = stepResult.address;
       captureSnapshots();
       break;
+    }
+    if (exceptionMode === "vector" && state.stopped) {
+      const level = state.pendingInterrupt;
+      const acceptable = level > 0 && (level === 7 || level > state.interruptMask);
+      const futureInterrupt = interruptRequests.some((request) => !request.fired);
+      // STOP завершает прогон, только если прерываний больше не будет. Если в options.interrupts
+      // остались будущие запросы, шаги простоя (stopped) идут до atStep/atFrame и будят CPU.
+      if (!acceptable && !futureInterrupt) {
+        stopReason = "stop";
+        stopAddress = state.pc >>> 0;
+        captureSnapshots();
+        break;
+      }
     }
     // Покадровый режим: переход на следующий кадр по накопленным тактам.
     while (state.cycles >= (currentFrame + 1) * cyclesPerFrame) {
@@ -2290,7 +2846,9 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     registers: {
       pc: state.pc >>> 0,
       sr: state.sr & 0xffff,
-      usp: state.usp >>> 0,
+      // Активный банк стека всегда в a[7]; сохранённый — в ssp/usp.
+      usp: ((state.sr & SR_S) !== 0 ? state.usp : state.a[7]) >>> 0,
+      ssp: ((state.sr & SR_S) !== 0 ? state.a[7] : state.ssp) >>> 0,
       d: Array.from(state.d, (v) => v >>> 0),
       a: Array.from(state.a, (v) => v >>> 0),
       flags: {
@@ -2312,6 +2870,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     entryHits,
     memoryTrace: state.memoryTrace,
     memoryTraceTruncated: state.memoryTraceTruncated,
+    exceptions: state.exceptions,
     warnings,
   };
 }

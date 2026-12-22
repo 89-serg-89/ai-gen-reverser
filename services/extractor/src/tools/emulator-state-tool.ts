@@ -8,10 +8,12 @@ import {
   type EmulatorEntryPoint,
   type EmulatorInitialMemoryWrite,
   type EmulatorInputFrame,
+  type EmulatorInterruptRequest,
   type EmulatorMemoryTraceOptions,
   type EmulatorRegisterName,
   type EmulatorSize,
   type EmulatorSnapshotSpec,
+  type M68kExceptionMode,
   type M68kStopReason,
 } from "../core/m68k-emulator.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
@@ -41,6 +43,7 @@ const REGISTER_NAMES: EmulatorRegisterName[] = [
   "a6",
   "a7",
   "sr",
+  "ssp",
   "usp",
 ];
 
@@ -71,6 +74,7 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
       sr: hex(regs.sr, 4),
       sp: hex(regs.a[7]),
       usp: hex(regs.usp),
+      ssp: hex(regs.ssp),
       d: regs.d.map((value) => hex(value, 8)),
       a: regs.a.map((value) => hex(value, 8)),
       flags: regs.flags,
@@ -123,6 +127,14 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
       value: hex(entry.value, entry.size * 2),
     })),
     memoryTraceTruncated: result.memoryTraceTruncated,
+    exceptions: result.exceptions.map((exception) => ({
+      step: exception.step,
+      vector: exception.vector,
+      kind: exception.kind,
+      pc: hex(exception.pc),
+      sr: hex(exception.sr, 4),
+      ...(exception.level !== undefined ? { level: exception.level } : {}),
+    })),
     warnings: result.warnings,
   };
 }
@@ -163,7 +175,7 @@ export class EmulatorStateTool implements Tool {
       registers: {
         type: "object",
         description:
-          "Начальные значения регистров: d0..d7, a0..a7, sr, usp (числа или hex-строки); переопределяют векторы ROM",
+          "Начальные значения регистров: d0..d7, a0..a7, sr, ssp, usp (числа или hex-строки); переопределяют векторы ROM",
         properties: Object.fromEntries(
           REGISTER_NAMES.map((name) => [name, { type: ["string", "number"] }]),
         ),
@@ -241,6 +253,26 @@ export class EmulatorStateTool implements Tool {
           maxRecords: { type: "number" },
         },
       },
+      exceptionMode: {
+        type: "string",
+        enum: ["halt", "vector"],
+        description:
+          "Этап 9.2: halt (по умолчанию) — останавливаться на TRAP/ILLEGAL/DIV0; vector — полный MC68000 с таблицей векторов, режимами S/U, TRACE и прерываниями",
+      },
+      interrupts: {
+        type: "array",
+        description:
+          "Этап 9.2: запросы прерываний (только с exceptionMode=vector): [{ level: 1..7, atStep?, atFrame? }]",
+        items: {
+          type: "object",
+          properties: {
+            level: { type: "number" },
+            atStep: { type: "number" },
+            atFrame: { type: "number" },
+          },
+          required: ["level"],
+        },
+      },
       outputPath: {
         type: "string",
         description: "Куда сохранить полный JSON-результат (относительно workspace, только внутри extracted/)",
@@ -309,12 +341,12 @@ export class EmulatorStateTool implements Tool {
     let initialRegisters: Partial<Record<EmulatorRegisterName, number>> | undefined;
     if (args.registers !== undefined) {
       if (typeof args.registers !== "object" || args.registers === null || Array.isArray(args.registers)) {
-        return fail("registers must be an object with d0..d7, a0..a7, sr, usp");
+        return fail("registers must be an object with d0..d7, a0..a7, sr, ssp, usp");
       }
       initialRegisters = {};
       for (const [key, raw] of Object.entries(args.registers as Record<string, unknown>)) {
         if (!REGISTER_NAMES.includes(key as EmulatorRegisterName)) {
-          return fail(`Unknown register '${key}' (allowed: d0..d7, a0..a7, sr, usp)`);
+          return fail(`Unknown register '${key}' (allowed: d0..d7, a0..a7, sr, ssp, usp)`);
         }
         try {
           initialRegisters[key as EmulatorRegisterName] = parseAddress(raw, `registers.${key}`);
@@ -514,6 +546,56 @@ export class EmulatorStateTool implements Tool {
       };
     }
 
+    let exceptionMode: M68kExceptionMode = "halt";
+    if (args.exceptionMode !== undefined) {
+      if (args.exceptionMode !== "halt" && args.exceptionMode !== "vector") {
+        return fail("exceptionMode must be 'halt' or 'vector'");
+      }
+      exceptionMode = args.exceptionMode;
+    }
+
+    if (args.interrupts !== undefined && exceptionMode !== "vector") {
+      return fail("interrupts require exceptionMode='vector' (in halt mode exceptions stop emulation)");
+    }
+
+    let interrupts: EmulatorInterruptRequest[] | undefined;
+    if (args.interrupts !== undefined) {
+      if (!Array.isArray(args.interrupts)) return fail("interrupts must be an array");
+      interrupts = [];
+      for (let i = 0; i < args.interrupts.length; i++) {
+        const raw = args.interrupts[i];
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return fail(`interrupts[${i}] must be an object { level, atStep?, atFrame? }`);
+        }
+        const item = raw as Record<string, unknown>;
+        let level: number;
+        try {
+          level = parseInteger(item.level, `interrupts[${i}].level`, 1, 7);
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+        const request: EmulatorInterruptRequest = { level };
+        if (item.atStep !== undefined) {
+          try {
+            request.atStep = parseInteger(item.atStep, `interrupts[${i}].atStep`, 0, 100000);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (item.atFrame !== undefined) {
+          try {
+            request.atFrame = parseInteger(item.atFrame, `interrupts[${i}].atFrame`, 0, 100000);
+          } catch (error) {
+            return fail(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (request.atStep === undefined && request.atFrame === undefined) {
+          return fail(`interrupts[${i}] requires atStep or atFrame`);
+        }
+        interrupts.push(request);
+      }
+    }
+
     let absOut: string | null = null;
     if (args.outputPath !== undefined) {
       if (typeof args.outputPath !== "string" || args.outputPath.length === 0) {
@@ -544,6 +626,8 @@ export class EmulatorStateTool implements Tool {
         ...(snapshots !== undefined ? { snapshots } : {}),
         ...(entryPoints !== undefined ? { entryPoints } : {}),
         ...(memoryTrace !== undefined ? { memoryTrace } : {}),
+        ...(exceptionMode !== "halt" ? { exceptionMode } : {}),
+        ...(interrupts !== undefined ? { interrupts } : {}),
       });
       const data = formatEmulatorResult(result);
 

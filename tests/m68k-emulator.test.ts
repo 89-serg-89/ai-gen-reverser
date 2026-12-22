@@ -235,16 +235,18 @@ describe("M68k emulator core", () => {
   });
 
   it("handles BCD arithmetic (ABCD/SBCD/NBCD) and ADDX", () => {
-    // moveq #0x15,d0; moveq #0x27,d1; abcd d0,d1 (0xC100 | (src D0<<9) | dst D1) => 0x42
-    const abcd = run([0x7015, 0x7227, 0xc101, 0x4e75]);
+    // moveq #0x15,d0; moveq #0x27,d1; abcd d0,d1 (0xC100 | (dst D1<<9) | src D0) => 0x42
+    const abcd = run([0x7015, 0x7227, 0xc300, 0x4e75]);
     expect(abcd.registers.d[1] & 0xff).toBe(0x42);
 
-    // sbcd: d0=0x42, d1=0x15, sbcd d1,d0 (0x8100 | (src D1<<9) | dst D0) => 0x27
-    const sbcd = run([0x7042, 0x7215, 0x8300, 0x4e75]);
+    // sbcd: d0=0x42, d1=0x15, sbcd d1,d0 (0x8100 | (dst D0<<9) | src D1) => 0x27
+    const sbcd = run([0x7042, 0x7215, 0x8101, 0x4e75]);
+    expect(sbcd.registers.d[1] & 0xff).toBe(0x15);
     expect(sbcd.registers.d[0] & 0xff).toBe(0x27);
 
     // move.l #0xFFFFFFFF,d0; moveq #0,d1; move.w #0x001F,ccr; addx.l d0,d1 => 0, X=C=1, Z сохраняется
-    const addx = run([0x203c, 0xffff, 0xffff, 0x7200, 0x44fc, 0x001f, 0xd181, 0x4e75]);
+    const addx = run([0x203c, 0xffff, 0xffff, 0x7200, 0x44fc, 0x001f, 0xd380, 0x4e75]);
+    expect(addx.registers.d[0]).toBe(0xffffffff);
     expect(addx.registers.d[1]).toBe(0);
     expect(addx.registers.flags.x).toBe(true);
     expect(addx.registers.flags.c).toBe(true);

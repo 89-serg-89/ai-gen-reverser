@@ -161,3 +161,77 @@ describe("EmulatorStateTool", () => {
     expect(missingRom.error).toMatch(/not found/);
   });
 });
+
+describe("EmulatorStateTool: MC68000 vector mode (step 9.2)", () => {
+  it("passes exceptionMode=vector and exposes exceptions/ssp", async () => {
+    const rom = Buffer.alloc(0x1000);
+    rom.writeUInt32BE(0x00fffffc, 0);
+    rom.writeUInt32BE(0x200, 4);
+    rom.writeUInt32BE(0x300, 10 * 4); // LINE-A -> vector 10
+    rom.writeUInt16BE(0xa000, 0x200);
+    rom.writeUInt16BE(0x4e73, 0x300); // RTE
+    const romPath = path.join(ws.root, "roms", "vector.gen");
+    fs.writeFileSync(romPath, rom);
+
+    const tool = new EmulatorStateTool();
+    const result = await tool.execute({
+      romPath,
+      maxSteps: 1,
+      exceptionMode: "vector",
+      registers: { sr: "0x2700", ssp: "0x00fffffc" },
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      stopReason: string;
+      registers: { pc: string; ssp: string };
+      exceptions: Array<{ vector: number; kind: string; pc: string }>;
+      trace: Array<{ instruction: string }>;
+    };
+    expect(data.stopReason).toBe("step-limit");
+    expect(data.registers.pc).toBe("0x000300");
+    expect(data.registers.ssp).toBe("0xFFFFF2");
+    expect(data.exceptions).toHaveLength(1);
+    expect(data.exceptions[0]).toMatchObject({ vector: 10, kind: "line-a", pc: "0x000200" });
+    expect(data.trace.map((entry) => entry.instruction)).toContain("line-a -> vector 10");
+  });
+
+  it("validates exceptionMode and interrupts and reaches a vector handler", async () => {
+    const rom = Buffer.alloc(0x1000);
+    rom.writeUInt32BE(0x00fffffc, 0);
+    rom.writeUInt32BE(0x200, 4);
+    rom.writeUInt32BE(0x300, 26 * 4); // level 2 autovector
+    rom.writeUInt16BE(0x4e71, 0x200);
+    rom.writeUInt16BE(0x4e71, 0x202);
+    rom.writeUInt16BE(0x4e75, 0x204);
+    rom.writeUInt16BE(0x5280, 0x300); // ADDQ.L #1,D0
+    rom.writeUInt16BE(0x4e73, 0x302); // RTE
+    const romPath = path.join(ws.root, "roms", "interrupt.gen");
+    fs.writeFileSync(romPath, rom);
+
+    const tool = new EmulatorStateTool();
+    const bad = await tool.execute({ romPath, exceptionMode: "nope" });
+    expect(bad.success).toBe(false);
+    const missingAt = await tool.execute({ romPath, exceptionMode: "vector", interrupts: [{ level: 2 }] });
+    expect(missingAt.success).toBe(false);
+    const haltWithInterrupts = await tool.execute({ romPath, interrupts: [{ level: 2, atStep: 1 }] });
+    expect(haltWithInterrupts.success).toBe(false);
+
+    const result = await tool.execute({
+      romPath,
+      exceptionMode: "vector",
+      maxSteps: 10,
+      registers: { sr: "0x2000", d0: "0x0" },
+      interrupts: [{ level: 2, atStep: 1 }],
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      stopReason: string;
+      registers: { d: string[]; sr: string };
+      exceptions: Array<{ vector: number; level?: number }>;
+    };
+    expect(data.stopReason).toBe("returned");
+    expect(data.registers.d[0]).toBe("0x00000001");
+    expect(data.registers.sr).toBe("0x2000");
+    expect(data.exceptions[0]).toMatchObject({ vector: 26, level: 2 });
+  });
+});
