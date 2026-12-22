@@ -7,6 +7,21 @@ import * as path from "path";
 import { z } from "zod";
 import type { GameConfig } from "@ai-gen-reverser/contracts/types.js";
 import {
+  buildBasePackFromRemakePack,
+  type BasePack,
+} from "@ai-gen-reverser/contracts/base-pack.js";
+import {
+  checkProjectBase,
+  createProjectForBase,
+  parseProject,
+  parseProjectJson,
+  type Project,
+} from "@ai-gen-reverser/contracts/project.js";
+import {
+  rebaseProjectToBase,
+} from "@ai-gen-reverser/studio/project-session.js";
+import { assembleRemakePack, type RemakeAssemblyReport } from "./remake-assemble.js";
+import {
   DEFAULT_REMAKE_VIEWPORT,
   REMAKE_PACK_SCHEMA_VERSION,
   isSafeRemakeAssetPath,
@@ -36,19 +51,42 @@ export interface RemakeExportOptions {
   game?: string;
   /** Корень workspace (по умолчанию getWorkspaceRoot()). */
   workspaceRoot?: string;
+  /** Готовый Project (объект) для сборки «Base + Project»; приоритетнее projectPath и дефолтного project.json. */
+  project?: Project | unknown;
+  /** Путь к JSON-файлу Project (абсолютный или относительно workspaceRoot). */
+  projectPath?: string;
 }
 
 export interface RemakeExportResult {
   game: string;
+  /** Итоговый Remake Pack, собранный из Base Pack + Project. */
   pack: RemakePack;
-  /** Путь к pack.json относительно workspace (POSIX-разделители). */
+  /** Неизменяемая Base Pack v2 (первый Base Pack — извлечённая база). */
+  basePack: BasePack;
+  /** Применённый Project (дефолтный, из файла или переданный явно). */
+  project: Project;
+  /** Путь к итоговому pack.json относительно workspace (POSIX-разделители). */
   packPath: string;
+  /** Путь к base.json (Base Pack v2) относительно workspace. */
+  basePath: string;
+  /** Каталог Base Pack относительно workspace (байты базовых ассетов). */
+  baseDir: string;
+  /** Путь к JSON проекта относительно workspace (или абсолютный, если проект вне workspace). */
+  projectPath?: string;
   /** Каталог пака относительно workspace (POSIX-разделители). */
   remakeDir: string;
   /** Абсолютный путь к каталогу пака. */
   absoluteRemakeDir: string;
   /** Абсолютный путь к pack.json. */
   absolutePackPath: string;
+  /** Абсолютный путь к base.json. */
+  absoluteBasePath: string;
+  /** Абсолютный путь к каталогу Base Pack. */
+  absoluteBaseDir: string;
+  /** Абсолютный путь к файлу проекта (если проект хранится в файле). */
+  absoluteProjectPath?: string;
+  /** Отчёт применения слоёв Project. */
+  assembly: RemakeAssemblyReport;
   warnings: string[];
 }
 
@@ -268,6 +306,13 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   const remakeDirRel = `extracted/${game}/remake`;
   const remakeDirAbs = path.join(workspaceRoot, ...remakeDirRel.split("/"));
   const packRel = `${remakeDirRel}/pack.json`;
+  // Этап 8.5: базовые ассеты хранятся отдельно от итоговых (assembled) ассетов,
+  // чтобы правки Project не изменяли неизменяемую Base Pack.
+  const baseDirRel = `${remakeDirRel}/base`;
+  const baseDirAbs = path.join(remakeDirAbs, "base");
+  const basePackRel = `${baseDirRel}/base.json`;
+  const defaultProjectRel = `${remakeDirRel}/project.json`;
+  const defaultProjectAbs = path.join(remakeDirAbs, "project.json");
 
   /** Проверка цели записи внутри extracted/ для переданного workspaceRoot (лексически и через realpath). */
   const resolveSafeOutputPath = async (candidateAbs: string): Promise<string> => {
@@ -302,6 +347,21 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     return fs.readFileSync(realCandidate);
   };
 
+  // Очищаем каталог Base Pack от прошлых производных ассетов (с symlink-проверкой).
+  if (fs.existsSync(baseDirAbs)) {
+    const realExtracted = await resolveRealPath(extractedRootAbs);
+    const realRemakeDir = await resolveRealPath(remakeDirAbs);
+    const realBaseDir = await resolveRealPath(baseDirAbs);
+    if (
+      !isInside(realExtracted, realRemakeDir) ||
+      !isInside(realRemakeDir, realBaseDir) ||
+      realBaseDir === realRemakeDir
+    ) {
+      throw new Error(`Refusing to clean base pack directory outside remake dir: ${baseDirAbs}`);
+    }
+    fs.rmSync(baseDirAbs, { recursive: true, force: true });
+  }
+
   const copyAsset = async (
     sourcePath: string,
     category: "graphics" | "sounds" | "logic" | "levels" | "sprites" | "tilesets" | "gameplay" | "other",
@@ -322,13 +382,13 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       warnings.push(`${label}: duplicate asset path '${relAssetPath}' skipped`);
       return null;
     }
-    const targetAbs = path.join(remakeDirAbs, ...relAssetPath.split("/"));
-    if (!isInside(remakeDirAbs, targetAbs)) {
-      throw new Error(`Refusing to write asset outside remake dir: ${relAssetPath}`);
+    const targetAbs = path.join(baseDirAbs, ...relAssetPath.split("/"));
+    if (!isInside(baseDirAbs, targetAbs)) {
+      throw new Error(`Refusing to write base asset outside base dir: ${relAssetPath}`);
     }
     const safeTarget = await resolveSafeOutputPath(targetAbs);
-    if (!isInside(remakeDirAbs, safeTarget)) {
-      throw new Error(`Refusing to write asset outside remake dir: ${relAssetPath}`);
+    if (!isInside(baseDirAbs, safeTarget)) {
+      throw new Error(`Refusing to write base asset outside base dir: ${relAssetPath}`);
     }
     fs.mkdirSync(path.dirname(safeTarget), { recursive: true });
     fs.writeFileSync(safeTarget, buffer);
@@ -914,22 +974,145 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     assets,
     warnings: [...warnings],
   };
-  const pack = parseRemakePack(packInput);
+  const extractedPack = parseRemakePack(packInput);
+
+  // Этап 8.5: текущий извлечённый Remake Pack становится первым Base Pack v2.
+  const basePack = buildBasePackFromRemakePack(extractedPack);
+  const safeBasePath = await resolveSafeOutputPath(path.join(baseDirAbs, "base.json"));
+  if (!isInside(baseDirAbs, safeBasePath)) {
+    throw new Error(`Refusing to write base pack outside base dir: ${basePackRel}`);
+  }
+  fs.mkdirSync(path.dirname(safeBasePath), { recursive: true });
+  fs.writeFileSync(safeBasePath, `${JSON.stringify(basePack, null, 2)}\n`, "utf-8");
+
+  // Project: явный объект/файл либо дефолтный extracted/<game>/remake/project.json.
+  if (options.project !== undefined && options.projectPath !== undefined) {
+    throw new Error("Pass either project or projectPath, not both");
+  }
+  let project: Project;
+  let absoluteProjectPath: string | undefined;
+  let projectPathForResult: string | undefined;
+  if (options.project !== undefined) {
+    project = parseProject(options.project);
+    const compatibility = checkProjectBase(project, basePack);
+    if (!compatibility.compatible) {
+      throw new Error(`Project is incompatible with current base: ${compatibility.errors.join("; ")}`);
+    }
+  } else if (options.projectPath !== undefined) {
+    absoluteProjectPath = path.isAbsolute(options.projectPath)
+      ? path.resolve(options.projectPath)
+      : path.resolve(workspaceRoot, options.projectPath);
+    if (!fs.existsSync(absoluteProjectPath) || !fs.statSync(absoluteProjectPath).isFile()) {
+      throw new Error(`Project file not found: ${options.projectPath}`);
+    }
+    const projectText = fs.readFileSync(absoluteProjectPath, "utf-8");
+    project = parseProjectJson(projectText);
+    const compatibility = checkProjectBase(project, basePack);
+    if (!compatibility.compatible) {
+      throw new Error(
+        `Project '${absoluteProjectPath}' is incompatible with current base: ${compatibility.errors.join("; ")}`,
+      );
+    }
+    projectPathForResult = isInside(workspaceRoot, absoluteProjectPath)
+      ? path.relative(workspaceRoot, absoluteProjectPath).split(path.sep).join("/")
+      : absoluteProjectPath;
+  } else {
+    absoluteProjectPath = defaultProjectAbs;
+    projectPathForResult = defaultProjectRel;
+    if (fs.existsSync(defaultProjectAbs) && fs.statSync(defaultProjectAbs).isFile()) {
+      const projectText = fs.readFileSync(defaultProjectAbs, "utf-8");
+      const existing = parseProjectJson(projectText);
+      const compatibility = checkProjectBase(existing, basePack);
+      if (compatibility.compatible) {
+        project = existing;
+      } else if (!compatibility.gameMatches) {
+        throw new Error(
+          `Project '${defaultProjectRel}' belongs to another game: ${compatibility.errors.join("; ")}`,
+        );
+      } else {
+        // Переизвлечение изменило базу: автоматически перебазируем сохранённый проект.
+        project = rebaseProjectToBase(existing, basePack);
+        warnings.push(
+          `Project '${defaultProjectRel}' was rebased from base ${existing.base.contentHash} to ${basePack.contentHash}`,
+        );
+      }
+    } else {
+      project = createProjectForBase(basePack, {
+        id: `project-${game}`,
+        name: `${basePack.title ?? game} Project`,
+        provenance: {
+          source: "extractor",
+          tool: "remake-export",
+          baseContentHash: basePack.contentHash,
+        },
+      });
+    }
+    const safeProjectPath = await resolveSafeOutputPath(defaultProjectAbs);
+    if (!isInside(remakeDirAbs, safeProjectPath)) {
+      throw new Error(`Refusing to write project outside remake dir: ${defaultProjectRel}`);
+    }
+    fs.mkdirSync(path.dirname(safeProjectPath), { recursive: true });
+    fs.writeFileSync(safeProjectPath, `${JSON.stringify(project, null, 2)}\n`, "utf-8");
+  }
+
+  // Сборка «Base + Project» → итоговый Remake Pack и байты ассетов.
+  const assembly = assembleRemakePack({
+    base: basePack,
+    project,
+    baseDirAbs,
+  });
+
+  // Итоговые ассеты пишутся в remake/assets (отдельно от base/assets).
+  const finalAssetsDir = path.join(remakeDirAbs, "assets");
+  if (fs.existsSync(finalAssetsDir)) {
+    const realExtracted = await resolveRealPath(extractedRootAbs);
+    const realRemakeDir = await resolveRealPath(remakeDirAbs);
+    const realAssetsDir = await resolveRealPath(finalAssetsDir);
+    if (!isInside(realExtracted, realRemakeDir) || !isInside(realRemakeDir, realAssetsDir) || realAssetsDir === realRemakeDir) {
+      throw new Error(`Refusing to clean assets directory outside remake dir: ${finalAssetsDir}`);
+    }
+    fs.rmSync(finalAssetsDir, { recursive: true, force: true });
+  }
+  for (const [relAssetPath, buffer] of assembly.files) {
+    if (!isSafeRemakeAssetPath(relAssetPath)) {
+      throw new Error(`Assembled asset has unsafe path: ${relAssetPath}`);
+    }
+    const targetAbs = path.join(remakeDirAbs, ...relAssetPath.split("/"));
+    if (!isInside(finalAssetsDir, targetAbs)) {
+      throw new Error(`Refusing to write assembled asset outside remake/assets: ${relAssetPath}`);
+    }
+    const safeTarget = await resolveSafeOutputPath(targetAbs);
+    if (!isInside(finalAssetsDir, safeTarget)) {
+      throw new Error(`Refusing to write assembled asset outside remake/assets: ${relAssetPath}`);
+    }
+    fs.mkdirSync(path.dirname(safeTarget), { recursive: true });
+    fs.writeFileSync(safeTarget, buffer);
+  }
 
   const safePackPath = await resolveSafeOutputPath(path.join(remakeDirAbs, "pack.json"));
   if (!isInside(remakeDirAbs, safePackPath)) {
     throw new Error(`Refusing to write pack outside remake dir: ${packRel}`);
   }
   fs.mkdirSync(path.dirname(safePackPath), { recursive: true });
-  fs.writeFileSync(safePackPath, `${JSON.stringify(pack, null, 2)}\n`, "utf-8");
+  fs.writeFileSync(safePackPath, `${JSON.stringify(assembly.pack, null, 2)}\n`, "utf-8");
 
+  const allWarnings = [...warnings, ...assembly.report.warnings];
   return {
     game,
-    pack,
+    pack: assembly.pack,
+    basePack,
+    project,
     packPath: packRel,
+    basePath: basePackRel,
+    baseDir: baseDirRel,
+    ...(projectPathForResult !== undefined ? { projectPath: projectPathForResult } : {}),
     remakeDir: remakeDirRel,
     absoluteRemakeDir: remakeDirAbs,
     absolutePackPath: safePackPath,
-    warnings,
+    absoluteBasePath: safeBasePath,
+    absoluteBaseDir: baseDirAbs,
+    ...(absoluteProjectPath !== undefined ? { absoluteProjectPath } : {}),
+    assembly: assembly.report,
+    warnings: allWarnings,
   };
 }

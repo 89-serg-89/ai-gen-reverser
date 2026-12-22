@@ -31,6 +31,21 @@ export interface RemakeWebBuildManifest {
   /** Путь к pack.json относительно каталога remake/. */
   pack: string;
   packSha256: string;
+  /** Этап 8.5: Base Pack v2 (файл относительно remake/) и его хеш. */
+  base: {
+    file: string;
+    contentHash: string;
+    sha256: string;
+  };
+  /** Этап 8.5: Project, применённый при сборке «Base + Project». */
+  project: {
+    contentHash: string;
+    sha256?: string;
+    source?: string;
+    layers: number;
+    appliedChanges: number;
+    skippedChanges: number;
+  };
   /** Встроенный в runtime.js пак и ассеты (data URL). */
   embedded: {
     assets: number;
@@ -47,6 +62,10 @@ export interface RemakeBuildOptions {
   game?: string;
   /** Корень workspace (по умолчанию getWorkspaceRoot()). */
   workspaceRoot?: string;
+  /** Готовый Project для сборки «Base + Project» (приоритетнее projectPath). */
+  project?: unknown;
+  /** Путь к JSON-файлу Project. */
+  projectPath?: string;
   /** Доп. предупреждения экспорта пака (необязательно). */
   warnings?: string[];
 }
@@ -55,6 +74,10 @@ export interface RemakeBuildResult {
   game: string;
   /** Путь к pack.json относительно workspace (POSIX). */
   packPath: string;
+  /** Путь к Base Pack относительно workspace (POSIX). */
+  basePath: string;
+  /** Путь к JSON проекта относительно workspace (если проект хранится в файле). */
+  projectPath?: string;
   /** Каталог пака относительно workspace (POSIX). */
   remakeDir: string;
   /** Каталог статической сборки относительно workspace (POSIX). */
@@ -178,6 +201,8 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   const exported = await exportRemakePack({
     ...(options.game !== undefined ? { game: options.game } : {}),
     workspaceRoot,
+    ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
   });
   const { game, pack } = exported;
   const warnings = [...exported.warnings, ...(options.warnings ?? [])];
@@ -205,6 +230,11 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   const runtimeBuffer = Buffer.from(runtimeCode, "utf8");
   const htmlBuffer = Buffer.from(html, "utf8");
   const packBuffer = fs.readFileSync(exported.absolutePackPath);
+  const baseBuffer = fs.readFileSync(exported.absoluteBasePath);
+  const projectBuffer =
+    exported.absoluteProjectPath !== undefined && fs.existsSync(exported.absoluteProjectPath)
+      ? fs.readFileSync(exported.absoluteProjectPath)
+      : undefined;
 
   const manifest: RemakeWebBuildManifest = {
     schemaVersion: 1,
@@ -212,6 +242,19 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
     ...(pack.title !== undefined ? { title: pack.title } : {}),
     pack: "pack.json",
     packSha256: sha256(packBuffer),
+    base: {
+      file: "base/base.json",
+      contentHash: exported.basePack.contentHash,
+      sha256: sha256(baseBuffer),
+    },
+    project: {
+      contentHash: exported.project.contentHash,
+      ...(projectBuffer !== undefined ? { sha256: sha256(projectBuffer) } : {}),
+      ...(exported.projectPath !== undefined ? { source: exported.projectPath } : {}),
+      layers: exported.project.layers.length,
+      appliedChanges: exported.assembly.appliedChanges,
+      skippedChanges: exported.assembly.skippedChanges,
+    },
     embedded: {
       assets: pack.assets.length,
       assetBytes: collected.assetBytes,
@@ -242,6 +285,8 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   return {
     game,
     packPath: exported.packPath,
+    basePath: exported.basePath,
+    ...(exported.projectPath !== undefined ? { projectPath: exported.projectPath } : {}),
     remakeDir: exported.remakeDir,
     outputDir: toPosixRelative(workspaceRoot, outputDirAbs),
     absoluteOutputDir: outputDirAbs,

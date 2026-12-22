@@ -279,13 +279,15 @@ node scripts/build-web.mjs sonic
 ## Экспорт, упаковка и публикация (Этап 7.8)
 
 - **`services/builder/src/remake-build.ts`** (Node-only) — публикационная сборка:
-  - `buildRemakeWeb({ game?, workspaceRoot?, warnings? })` экспортирует Remake Pack
-    (`exportRemakePack`) и собирает всё в `workspace/extracted/<game>/remake/web/`:
+  - `buildRemakeWeb({ game?, workspaceRoot?, project?, projectPath?, warnings? })` экспортирует
+    «Base + Project» → Remake Pack (`exportRemakePack`) и собирает всё в `workspace/extracted/<game>/remake/web/`:
     `runtime.js` (IIFE-бандл `packages/runtime/src/remake/main.ts` через Vite, с встроенным паком и
     ассетами как data URL), `index.html` (шаблон `packages/runtime/src/remake/index.html` с
     `<script src="./runtime.js"></script>`) и `build.json`.
   - `build.json` (`schemaVersion: 1`, `game`, `title?`, `pack: "pack.json"`,
-    `packSha256`, `embedded { assets, assetBytes, dataUrlBytes }`,
+    `packSha256`, `base { file, contentHash, sha256 }`,
+    `project { contentHash, sha256?, source?, layers, appliedChanges, skippedChanges }`,
+    `embedded { assets, assetBytes, dataUrlBytes }`,
     `index`/`runtime { file, bytes, sha256 }`, `warnings`). Сборка детерминирована
     (одинаковый пак → те же SHA-256) и не содержит ROM/внешних URL; готовый каталог
     `web/` самодостаточен — открывается по `file://` или раздаётся любым статическим
@@ -294,17 +296,18 @@ node scripts/build-web.mjs sonic
     путей), `bundleRemakeRuntime` (in-memory Vite-сборка IIFE), `buildRemakeIndexHtml`,
     `resolveRemakeAppRoot`.
 - **CLI / npm**:
-  - `node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]`
-    (`npm run build-remake`) — печатает `Remake pack:`, `Remake web build:`,
+  - `node dist/index.js build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]`
+    (`npm run build-remake`) — печатает `Remake pack:`, `Base pack:`, `Remake web build:`,
     `Remake runtime: ... (N bytes, M embedded asset(s))`, `Remake build manifest:`,
     `Remake web build completed`. `--serve` после сборки поднимает локальный
     `startWebServer` (`--port` 1..65535, по умолчанию 3000; `--host` по умолчанию
     `127.0.0.1`) и печатает `Remake preview: <url>/remake/<game>/` и `Web viewer: <url>`
     (Ctrl+C — остановить). Валидация опций: неизвестный флаг/лишний аргумент/порт —
     ошибка с кодом 1.
-  - `node dist/index.js export-remake-pack [game]` (`npm run export-remake-pack`) —
-    алиас `remake`: только экспорт `extracted/<game>/remake/pack.json` + `assets/...`,
-    без сборки рантайма. `npm run build:web`/`play` по-прежнему собирают `dist/web`
+  - `node dist/index.js export-remake-pack [game] [--project <path>]` (`npm run export-remake-pack`) —
+    алиас `remake`: только экспорт `extracted/<game>/remake/pack.json` + `assets/...`
+    (через сборку Base Pack + Project, см. раздел 8.5), без сборки рантайма.
+    `npm run build:web`/`play` по-прежнему собирают `dist/web`
     (`scripts/build-web.mjs`) для быстрого запуска на хосте.
 - **Предпросмотр и связка с `web`-просмотрщиком** (`services/studio/src/server.ts`/`pages.ts`):
   - Маршрут `/remake/<game>/` раздаёт `extracted/<game>/remake/web/index.html`, а
@@ -325,6 +328,44 @@ node scripts/build-web.mjs sonic
   `extracted/<game>/remake/web/` (index.html + runtime.js + build.json; ассеты уже
   встроены) на любой статический хостинг или в дистрибутив. Пакет `remake/pack.json` +
   `assets/` переносим отдельно; ROM в артефактах отсутствует.
+
+## Сборка «Base + Project» (Этап 8.5)
+
+- **Base Pack — первый Dune-пак.** `exportRemakePack` собирает извлечённый Remake Pack
+  (`buildBasePackFromRemakePack`) и пишет неизменяемую базу отдельно:
+  `extracted/<game>/remake/base/base.json` (Base Pack v2 со стабильными ID и `contentHash`)
+  и базовые ассеты в `remake/base/assets/...`. Правки проекта никогда не меняют файлы
+  `remake/base/`.
+- **Project** хранится в `remake/project.json` (создаётся пустым при первом экспорте;
+  можно передать явный `project`/`projectPath` или CLI `--project <path>`). Если
+  переизвлечение изменило `base.contentHash`, дефолтный проект автоматически
+  перебазируется через `rebaseProjectToBase` (слои сохраняются, в `warnings`
+  добавляется запись `Rebased...`); явный несовместимый проект — ошибка.
+- **Материализация** (`services/builder/src/remake-assemble.ts`, `assembleRemakePack`):
+  проверка совместимости базы и проекта, `resolveProjectPlan` (неразрешённые конфликты
+  слоёв → `RemakeAssemblyError`), применение активных изменений в порядке
+  `assets → data → bindings → hooks → overrides → patches → new`:
+  - `assets` — замена по стабильному ID (`dataBase64` или метаданные/новый путь с
+    перезаписью ссылок в секциях пака) и удаление неиспользуемого ассета;
+  - `data` — `set`/`patch`/`delete` по JSON-ассетам (включая `gameplay.json`),
+    `entity:<key>`/`data:<table>` в gameplay и элементам пака (`scene:<id>`,
+    `level:<id>`, `sprite:<id>`, `palette:<id>`, `track:<id>`, `function:<slug>` и др.);
+    обновляются `bytes`/`sha256` изменённых ассетов;
+  - `bindings`/`hooks` — обновляют разметку и возвращаются в `report.markup` (в Remake
+    Pack v1 не входят; пригодятся для SDK в 8.6);
+  - `overrides` — `code` или существующий `asset` для функции открытой логики (создаёт
+    запись `logic.functions` при необходимости);
+  - `patches` — замена содержимого TS/text или применение unified diff к ассету функции;
+  - `new` — новые ассеты (`path/kind/mediaType/dataBase64`), сцены, уровни, палитры,
+    спрайты, функции; типы `entity`/`hook`/`mechanic`/`other` остаются в разметке проекта
+    с warning.
+  Результат: `{ pack, files, plan, report }`; `exportRemakePack` пишет `remake/pack.json`
+  и `remake/assets/...` (каталог итоговых ассетов очищается перед записью).
+- **CLI/манифест**: `remake`/`export-remake-pack`/`build-remake` принимают
+  `--project <path>`; `build.json` содержит `base` и `project` секции; результат
+  `exportRemakePack` дополнен `basePack`, `project`, `basePath`, `baseDir`,
+  `projectPath`, `absoluteBasePath`, `absoluteBaseDir`, `absoluteProjectPath`, `assembly`.
+- Тесты: `tests/base-project-assembly.test.ts`, `tests/base-project-export.test.ts`.
 
 ### Итог: формат Remake Pack и архитектура рантайма
 

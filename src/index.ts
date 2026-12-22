@@ -211,6 +211,12 @@ function printLevelExtraction(data: {
 function printRemakeExport(result: RemakeExportResult): void {
   const pack = result.pack;
   console.log(`Remake pack: workspace/${formatWorkspacePath(result.absolutePackPath)}`);
+  console.log(`Base pack: workspace/${formatWorkspacePath(result.absoluteBasePath)}`);
+  if (result.absoluteProjectPath !== undefined) {
+    console.log(
+      `Project: workspace/${formatWorkspacePath(result.absoluteProjectPath)} (${result.project.layers.length} layer(s), applied ${result.assembly.appliedChanges} change(s))`,
+    );
+  }
   console.log(`Game: ${result.game}`);
   console.log(
     `Scenes: ${pack.scenes.length}${
@@ -380,9 +386,33 @@ async function main(): Promise<void> {
   }
 
   if (command === "remake" || command === "export-remake-pack") {
-    const gameArg = process.argv[3]?.trim();
+    const args = process.argv.slice(3);
+    let gameArg: string | undefined;
+    let projectPath: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--project") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          console.error("Error: --project requires a non-empty path");
+          process.exit(1);
+        }
+        projectPath = value.trim();
+      } else if (arg.startsWith("--")) {
+        console.error(`Error: unknown option ${arg}`);
+        process.exit(1);
+      } else if (gameArg === undefined) {
+        gameArg = arg.trim();
+      } else {
+        console.error(`Error: unexpected argument ${arg}`);
+        process.exit(1);
+      }
+    }
     try {
-      const result = await exportRemakePack(gameArg ? { game: gameArg } : {});
+      const result = await exportRemakePack({
+        ...(gameArg ? { game: gameArg } : {}),
+        ...(projectPath ? { projectPath } : {}),
+      });
       printRemakeExport(result);
       console.log("Remake export completed");
     } catch (error) {
@@ -395,6 +425,7 @@ async function main(): Promise<void> {
   if (command === "build-remake") {
     const args = process.argv.slice(3);
     let gameArg: string | undefined;
+    let projectPath: string | undefined;
     let serve = false;
     let port = 3000;
     let host = "127.0.0.1";
@@ -402,6 +433,13 @@ async function main(): Promise<void> {
       const arg = args[index];
       if (arg === "--serve") {
         serve = true;
+      } else if (arg === "--project") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          console.error("Error: --project requires a non-empty path");
+          process.exit(1);
+        }
+        projectPath = value.trim();
       } else if (arg === "--port") {
         const value = args[++index];
         port = Number(value);
@@ -427,8 +465,12 @@ async function main(): Promise<void> {
       }
     }
     try {
-      const result = await buildRemakeWeb(gameArg ? { game: gameArg } : {});
+      const result = await buildRemakeWeb({
+        ...(gameArg ? { game: gameArg } : {}),
+        ...(projectPath ? { projectPath } : {}),
+      });
       console.log(`Remake pack: workspace/${formatWorkspacePath(result.packPath)}`);
+      console.log(`Base pack: workspace/${formatWorkspacePath(result.basePath)}`);
       console.log(`Remake web build: workspace/${formatWorkspacePath(result.absoluteIndexPath)}`);
       console.log(
         `Remake runtime: workspace/${formatWorkspacePath(result.absoluteRuntimePath)} (${result.manifest.runtime.bytes} bytes, ${result.manifest.embedded.assets} embedded asset(s))`,

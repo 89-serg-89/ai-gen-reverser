@@ -1,0 +1,1137 @@
+// Этап 8.5: сборка «Base + Project» → Remake Pack.
+// Builder применяет слои Project (assets/data/bindings/hooks/overrides/patches/new)
+// к неизменяемой Base Pack и формирует итоговый Remake Pack + байты ассетов.
+// Node-only модуль (читает файлы базовых ассетов); браузерный рантайм его не импортирует.
+
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import {
+  parseBasePack,
+  stableAssetId,
+  type BasePack,
+  type BasePackAsset,
+} from "@ai-gen-reverser/contracts/base-pack.js";
+import {
+  checkProjectBase,
+  parseProject,
+  resolveProjectPlan,
+  sortProjectLayers,
+  type Project,
+  type ProjectAssetChange,
+  type ProjectAssetReplacement,
+  type ProjectBindingChange,
+  type ProjectDataChange,
+  type ProjectHookChange,
+  type ProjectLayer,
+  type ProjectNewChange,
+  type ProjectOverrideChange,
+  type ProjectPatchChange,
+  type ProjectPlan,
+} from "@ai-gen-reverser/contracts/project.js";
+import {
+  isSafeRemakeAssetPath,
+  parseRemakePack,
+  type RemakeAsset,
+  type RemakeLogicFunction,
+  type RemakePack,
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import { isInside } from "@ai-gen-reverser/contracts/node/path-guard.js";
+
+export class RemakeAssemblyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RemakeAssemblyError";
+  }
+}
+
+export interface AssembleRemakePackOptions {
+  /** Неизменяемая Base Pack. */
+  base: BasePack;
+  /** Проект со слоями правок (необязателен: без него собирается сама база). */
+  project?: Project | null;
+  /** Каталог, относительно которого лежат пути base.remake.assets (обычно .../remake/base). */
+  baseDirAbs: string;
+}
+
+export interface RemakeAssemblyReport {
+  appliedChanges: number;
+  skippedChanges: number;
+  warnings: string[];
+  /** Применённые привязки/хуки (для будущего SDK/Runtime; в Remake Pack v1 не входят). */
+  markup: {
+    bindings: Array<Record<string, unknown>>;
+    hooks: Array<Record<string, unknown>>;
+  };
+}
+
+export interface AssembleRemakePackResult {
+  pack: RemakePack;
+  /** Итоговые байты ассетов по безопасным относительным путям pack.assets. */
+  files: Map<string, Buffer>;
+  plan: ProjectPlan;
+  report: RemakeAssemblyReport;
+}
+
+interface AssetRecord {
+  id: string;
+  asset: RemakeAsset;
+}
+
+interface TargetAdapter {
+  label: string;
+  get(): unknown;
+  replace(value: unknown): void;
+  /** Сохраняет изменения, сделанные in-place (для JSON-ассетов). */
+  commit?(): void;
+}
+
+function sha256(buffer: Buffer): string {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseDataPath(dataPath: string): Array<string | number> {
+  if (dataPath.length === 0) return [];
+  const normalized = dataPath.replace(/\[(\d+)\]/g, ".$1");
+  return normalized
+    .split(".")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+}
+
+function formatDataPath(segments: Array<string | number>): string {
+  if (segments.length === 0) return "(root)";
+  return segments
+    .map((segment, index) => (typeof segment === "number" ? `[${segment}]` : index === 0 ? segment : `.${segment}`))
+    .join("");
+}
+
+function deepMerge(current: unknown, patch: unknown): unknown {
+  if (!isRecord(current) || !isRecord(patch)) return cloneJson(patch);
+  const out: Record<string, unknown> = cloneJson(current);
+  for (const [key, value] of Object.entries(patch)) {
+    out[key] = key in out ? deepMerge(out[key], value) : cloneJson(value);
+  }
+  return out;
+}
+
+function setAtPath(root: unknown, segments: Array<string | number>, value: unknown): unknown {
+  if (segments.length === 0) return cloneJson(value);
+  if (root === null || typeof root !== "object") {
+    throw new RemakeAssemblyError(
+      `cannot set '${formatDataPath(segments)}': parent value is not an object/array`,
+    );
+  }
+  let current = root as Record<string | number, unknown> | unknown[];
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index];
+    const next = segments[index + 1];
+    let child = (current as Record<string | number, unknown>)[segment];
+    if (child === null || typeof child !== "object") {
+      child = typeof next === "number" ? [] : {};
+      (current as Record<string | number, unknown>)[segment] = child;
+    }
+    current = child as Record<string | number, unknown> | unknown[];
+  }
+  (current as Record<string | number, unknown>)[segments[segments.length - 1]] = cloneJson(value);
+  return root;
+}
+
+function getAtPath(root: unknown, segments: Array<string | number>): unknown {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (current === null || typeof current !== "object") {
+      throw new RemakeAssemblyError(
+        `path '${formatDataPath(segments)}' does not exist: parent is not an object/array`,
+      );
+    }
+    if (Array.isArray(current)) {
+      if (typeof segment !== "number" || segment < 0 || segment >= current.length) {
+        throw new RemakeAssemblyError(`path '${formatDataPath(segments)}' does not exist (array index)`);
+      }
+      current = current[segment];
+    } else {
+      if (!Object.hasOwn(current as Record<string, unknown>, String(segment))) {
+        throw new RemakeAssemblyError(`path '${formatDataPath(segments)}' does not exist`);
+      }
+      current = (current as Record<string, unknown>)[String(segment)];
+    }
+  }
+  return current;
+}
+
+function patchAtPath(root: unknown, segments: Array<string | number>, value: unknown): unknown {
+  if (segments.length === 0) return deepMerge(root, value);
+  if (root === null || typeof root !== "object") {
+    throw new RemakeAssemblyError(
+      `cannot patch '${formatDataPath(segments)}': parent value is not an object/array`,
+    );
+  }
+  let parent: unknown = root;
+  for (let index = 0; index < segments.length - 1; index++) {
+    parent = getAtPath(parent, [segments[index]]);
+  }
+  const last = segments[segments.length - 1];
+  if (parent === null || typeof parent !== "object") {
+    throw new RemakeAssemblyError(
+      `cannot patch '${formatDataPath(segments)}': parent value is not an object/array`,
+    );
+  }
+  const container = parent as Record<string | number, unknown>;
+  const existing = container[last];
+  if (existing === undefined && !Object.hasOwn(container, String(last))) {
+    container[last] = cloneJson(value);
+  } else {
+    container[last] = deepMerge(existing, value);
+  }
+  return root;
+}
+
+function deleteAtPath(root: unknown, segments: Array<string | number>): unknown {
+  if (segments.length === 0) {
+    throw new RemakeAssemblyError("cannot delete target root; use set to replace it");
+  }
+  let parent: unknown = root;
+  for (let index = 0; index < segments.length - 1; index++) {
+    parent = getAtPath(parent, [segments[index]]);
+  }
+  const last = segments[segments.length - 1];
+  if (parent === null || typeof parent !== "object") {
+    throw new RemakeAssemblyError(
+      `cannot delete '${formatDataPath(segments)}': parent value is not an object/array`,
+    );
+  }
+  if (Array.isArray(parent)) {
+    if (typeof last !== "number" || last < 0 || last >= parent.length) {
+      throw new RemakeAssemblyError(`cannot delete '${formatDataPath(segments)}': array index out of range`);
+    }
+    parent.splice(last, 1);
+  } else {
+    if (!Object.hasOwn(parent as Record<string, unknown>, String(last))) {
+      throw new RemakeAssemblyError(`cannot delete '${formatDataPath(segments)}': path does not exist`);
+    }
+    delete (parent as Record<string, unknown>)[String(last)];
+  }
+  return root;
+}
+
+/** Заменяет строку-путь ассета во всех ссылках Remake Pack (для assets.replace с новым path). */
+function replaceAssetPathReferences(pack: RemakePack, oldPath: string, newPath: string): void {
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (isRecord(value)) {
+      for (const [key, entry] of Object.entries(value)) {
+        if (typeof entry === "string" && entry === oldPath) value[key] = newPath;
+        else visit(entry);
+      }
+    }
+  };
+  // assets[] обновляется отдельно; ссылки в секциях пака — здесь.
+  const { assets: _assets, ...sections } = pack;
+  visit(sections);
+}
+
+function referencesToAsset(pack: RemakePack, assetPath: string): string[] {
+  const refs: string[] = [];
+  const visit = (value: unknown, location: string): void => {
+    if (typeof value === "string" && value === assetPath) {
+      refs.push(location);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${location}[${index}]`));
+      return;
+    }
+    if (isRecord(value)) {
+      for (const [key, entry] of Object.entries(value)) {
+        visit(entry, location ? `${location}.${key}` : key);
+      }
+    }
+  };
+  const { assets: _assets, ...sections } = pack;
+  visit(sections, "");
+  return refs;
+}
+
+function decodeBase64(value: string, label: string): Buffer {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+    throw new RemakeAssemblyError(`${label}: invalid base64 content`);
+  }
+  return Buffer.from(value, "base64");
+}
+
+function parseLogicFunctionName(targetId: string): string {
+  return targetId.startsWith("function:") ? targetId.slice("function:".length) : targetId;
+}
+
+/**
+ * Собирает итоговый Remake Pack из неизменяемой Base Pack и слоёв Project.
+ * Детерминирован: порядок применения слоёв — канонический (assets → data → bindings →
+ * hooks → overrides → patches → new), конфликты — через resolveProjectPlan.
+ */
+export function assembleRemakePack(options: AssembleRemakePackOptions): AssembleRemakePackResult {
+  const base: BasePack = parseBasePack(options.base);
+  const project = options.project ? parseProject(options.project) : null;
+  if (project) {
+    const compatibility = checkProjectBase(project, base);
+    if (!compatibility.compatible) {
+      throw new RemakeAssemblyError(
+        `Project '${project.id}' is not compatible with base '${base.game}': ${compatibility.errors.join("; ")}`,
+      );
+    }
+  }
+
+  const plan = project
+    ? resolveProjectPlan(project)
+    : {
+        layers: [],
+        entries: [],
+        applied: [],
+        skipped: [],
+        conflicts: [],
+        unresolved: [],
+        ok: true,
+      };
+  if (!plan.ok) {
+    const detail = plan.unresolved
+      .map((conflict) => `${conflict.kind}:${conflict.targetId} (${conflict.layerIds.join(" vs ")})`)
+      .join(", ");
+    throw new RemakeAssemblyError(`Project has unresolved layer conflicts: ${detail}`);
+  }
+
+  const pack = cloneJson(base.remake);
+  const files = new Map<string, Buffer>();
+  const assetList: AssetRecord[] = [];
+
+  // Загружаем неизменяемые ассеты базы (лексическая + realpath-проверка symlink).
+  const baseDirAbs = path.resolve(options.baseDirAbs);
+  const realBaseDir = fs.existsSync(baseDirAbs) ? fs.realpathSync(baseDirAbs) : null;
+  const readBaseAsset = (assetPath: string): Buffer => {
+    if (!isSafeRemakeAssetPath(assetPath)) {
+      throw new RemakeAssemblyError(`Base asset has unsafe path: ${assetPath}`);
+    }
+    const abs = path.resolve(baseDirAbs, ...assetPath.split("/"));
+    if (!isInside(baseDirAbs, abs)) {
+      throw new RemakeAssemblyError(`Base asset path escapes base directory: ${assetPath}`);
+    }
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      throw new RemakeAssemblyError(`Base asset file is missing: ${assetPath}`);
+    }
+    if (!realBaseDir) {
+      throw new RemakeAssemblyError(`Base directory does not exist: ${baseDirAbs}`);
+    }
+    const realAbs = fs.realpathSync(abs);
+    if (!isInside(realBaseDir, realAbs)) {
+      throw new RemakeAssemblyError(`Base asset escapes base directory via symlink: ${assetPath}`);
+    }
+    return fs.readFileSync(realAbs);
+  };
+  for (const baseAsset of base.assets as BasePackAsset[]) {
+    const buffer = readBaseAsset(baseAsset.path);
+    const existing = pack.assets.find((asset) => asset.path === baseAsset.path);
+    if (!existing) {
+      throw new RemakeAssemblyError(
+        `Base asset '${baseAsset.path}' is not present in base.remake.assets[]`,
+      );
+    }
+    assetList.push({
+      id: baseAsset.id,
+      asset: {
+        path: existing.path,
+        kind: existing.kind,
+        mediaType: existing.mediaType,
+        ...(existing.bytes !== undefined ? { bytes: existing.bytes } : {}),
+        ...(existing.sha256 !== undefined ? { sha256: existing.sha256 } : {}),
+      },
+    });
+    files.set(baseAsset.path, buffer);
+  }
+  // Ассеты remake, не попавшие в base.assets (не должно случаться после валидации), не теряем.
+  for (const remakeAsset of pack.assets) {
+    if (!assetList.some((record) => record.asset.path === remakeAsset.path)) {
+      assetList.push({ id: stableAssetId(remakeAsset), asset: cloneJson(remakeAsset) });
+      files.set(remakeAsset.path, readBaseAsset(remakeAsset.path));
+    }
+  }
+
+  const warnings: string[] = [];
+  const markupBindings = new Map<string, Record<string, unknown>>(
+    base.markup.bindings.map((binding) => [binding.id, cloneJson(binding) as unknown as Record<string, unknown>]),
+  );
+  const markupHooks = new Map<string, Record<string, unknown>>(
+    base.markup.hooks.map((hook) => [hook.id, cloneJson(hook) as unknown as Record<string, unknown>]),
+  );
+
+  const findAssetById = (id: string): AssetRecord | undefined => assetList.find((record) => record.id === id);
+  const findAssetByPath = (assetPath: string): AssetRecord | undefined =>
+    assetList.find((record) => record.asset.path === assetPath);
+
+  const refreshAssetMetadata = (record: AssetRecord, buffer: Buffer): void => {
+    record.asset.bytes = buffer.length;
+    record.asset.sha256 = sha256(buffer);
+  };
+
+  const ensureAsset = (
+    assetPath: string,
+    kind: RemakeAsset["kind"],
+    mediaType: RemakeAsset["mediaType"],
+    buffer: Buffer,
+  ): AssetRecord => {
+    if (!isSafeRemakeAssetPath(assetPath)) {
+      throw new RemakeAssemblyError(`Unsafe asset path '${assetPath}'`);
+    }
+    let record = findAssetByPath(assetPath);
+    if (!record) {
+      record = {
+        id: stableAssetId({ kind, path: assetPath }),
+        asset: { path: assetPath, kind, mediaType },
+      };
+      assetList.push(record);
+    }
+    files.set(assetPath, buffer);
+    refreshAssetMetadata(record, buffer);
+    return record;
+  };
+
+  const loadJsonAssetDoc = (record: AssetRecord): unknown => {
+    const buffer = files.get(record.asset.path);
+    if (!buffer) throw new RemakeAssemblyError(`Asset buffer missing: ${record.asset.path}`);
+    try {
+      return JSON.parse(buffer.toString("utf-8"));
+    } catch (error) {
+      throw new RemakeAssemblyError(
+        `Asset '${record.asset.path}' is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+
+  const commitJsonAssetDoc = (record: AssetRecord, doc: unknown): void => {
+    const buffer = Buffer.from(`${JSON.stringify(doc, null, 2)}\n`, "utf-8");
+    files.set(record.asset.path, buffer);
+    refreshAssetMetadata(record, buffer);
+  };
+
+  const makeJsonAssetAdapter = (record: AssetRecord): TargetAdapter => {
+    let doc = loadJsonAssetDoc(record);
+    return {
+      label: record.id,
+      get: () => doc,
+      replace: (value) => {
+        doc = cloneJson(value);
+        commitJsonAssetDoc(record, doc);
+      },
+      commit: () => {
+        commitJsonAssetDoc(record, doc);
+      },
+    };
+  };
+
+  const makePackArrayAdapter = <T extends { id?: string }>(
+    array: T[],
+    id: string,
+    label: string,
+    idField: (item: T) => string = (item) => item.id ?? "",
+  ): TargetAdapter => {
+    const index = array.findIndex((item) => idField(item) === id);
+    if (index < 0) throw new RemakeAssemblyError(`Unknown data target '${label}': not found`);
+    const read = (): unknown => array[index];
+    return {
+      label,
+      get: () => array[index],
+      replace: (value) => {
+        array[index] = cloneJson(value) as T;
+      },
+    };
+  };
+
+  const makePropertyAdapter = (
+    parent: Record<string, unknown>,
+    key: string,
+    label: string,
+    commit?: () => void,
+  ): TargetAdapter => {
+    if (!Object.hasOwn(parent, key)) {
+      throw new RemakeAssemblyError(`Unknown data target '${label}': property not found`);
+    }
+    return {
+      label,
+      get: () => parent[key],
+      replace: (value) => {
+        parent[key] = cloneJson(value);
+        commit?.();
+      },
+      ...(commit ? { commit } : {}),
+    };
+  };
+
+  const makeLogicFunctionAdapter = (targetId: string): TargetAdapter => {
+    const slug = parseLogicFunctionName(targetId);
+    const markupFn = base.markup.functions.find(
+      (fn) => fn.id === targetId || fn.key === slug,
+    );
+    const openFn = markupFn?.openLogicId
+      ? base.openLogic.functions.find((fn) => fn.id === markupFn.openLogicId)
+      : base.openLogic.functions.find((fn) => fn.functionId === markupFn?.id);
+    const index = pack.logic.functions.findIndex(
+      (fn) =>
+        (markupFn && fn.name === markupFn.name) ||
+        fn.name === slug ||
+        (openFn && fn.asset === openFn.asset) ||
+        (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
+    );
+    if (index >= 0) {
+      return {
+        label: targetId,
+        get: () => pack.logic.functions[index],
+        replace: (value) => {
+          pack.logic.functions[index] = cloneJson(value) as RemakeLogicFunction;
+        },
+      };
+    }
+    throw new RemakeAssemblyError(`Unknown logic function target '${targetId}'`);
+  };
+
+  const resolveDataTarget = (targetId: string): TargetAdapter => {
+    const assetRecord = findAssetById(targetId);
+    if (assetRecord) return makeJsonAssetAdapter(assetRecord);
+
+    const separator = targetId.indexOf(":");
+    const kind = separator >= 0 ? targetId.slice(0, separator) : "";
+    const value = separator >= 0 ? targetId.slice(separator + 1) : targetId;
+
+    switch (kind) {
+      case "scene":
+        return makePackArrayAdapter(pack.scenes, value, targetId);
+      case "level":
+        return makePackArrayAdapter(pack.levels, value, targetId);
+      case "sprite":
+        return makePackArrayAdapter(pack.sprites, value, targetId);
+      case "palette":
+        return makePackArrayAdapter(pack.palettes, value, targetId);
+      case "tileset":
+        return makePackArrayAdapter(pack.tilesets, value, targetId);
+      case "track":
+        return makePackArrayAdapter(pack.audio.tracks, value, targetId);
+      case "sfx":
+        return makePackArrayAdapter(pack.audio.sfx, value, targetId);
+      case "patch":
+        return makePackArrayAdapter(pack.audio.patches, value, targetId);
+      case "function":
+        return makeLogicFunctionAdapter(targetId);
+      case "open": {
+        const openFn = base.openLogic.functions.find((fn) => fn.id === targetId);
+        if (!openFn) throw new RemakeAssemblyError(`Unknown open logic target '${targetId}'`);
+        const record = findAssetByPath(openFn.asset);
+        if (!record) throw new RemakeAssemblyError(`Open logic asset not found: ${openFn.asset}`);
+        return makeJsonAssetAdapter(record);
+      }
+      case "entity": {
+        const declared = base.markup.entities.find((entity) => entity.id === targetId);
+        const key = declared?.gameplayType ?? declared?.name ?? value;
+        const gameplayRecord = assetList.find(
+          (record) =>
+            record.asset.kind === "gameplay" || record.asset.path.endsWith("/gameplay.json"),
+        );
+        if (!gameplayRecord) {
+          throw new RemakeAssemblyError(`Cannot resolve '${targetId}': gameplay asset is missing`);
+        }
+        const doc = loadJsonAssetDoc(gameplayRecord);
+        if (!isRecord(doc) || !isRecord(doc.entities) || !Object.hasOwn(doc.entities, key)) {
+          throw new RemakeAssemblyError(`Unknown entity target '${targetId}': '${key}' not found in gameplay`);
+        }
+        return makePropertyAdapter(doc.entities, key, targetId, () =>
+          commitJsonAssetDoc(gameplayRecord, doc),
+        );
+      }
+      case "data": {
+        const gameplayRecord = assetList.find(
+          (record) =>
+            record.asset.kind === "gameplay" || record.asset.path.endsWith("/gameplay.json"),
+        );
+        if (!gameplayRecord) {
+          throw new RemakeAssemblyError(`Cannot resolve '${targetId}': gameplay asset is missing`);
+        }
+        const doc = loadJsonAssetDoc(gameplayRecord);
+        if (!isRecord(doc)) {
+          throw new RemakeAssemblyError(`Gameplay asset is not a JSON object`);
+        }
+        if (Array.isArray(doc.tables)) {
+          const index = doc.tables.findIndex(
+            (table) =>
+              isRecord(table) &&
+              (table.id === value || table.name === value || table.key === value),
+          );
+          if (index >= 0) {
+            return {
+              label: targetId,
+              get: () => (doc.tables as unknown[])[index],
+              replace: (next) => {
+                (doc.tables as unknown[])[index] = cloneJson(next);
+                commitJsonAssetDoc(gameplayRecord, doc);
+              },
+              commit: () => commitJsonAssetDoc(gameplayRecord, doc),
+            };
+          }
+        }
+        const gameplayValue = doc[value];
+        if (gameplayValue !== undefined) {
+          return makePropertyAdapter(doc, value, targetId, () =>
+            commitJsonAssetDoc(gameplayRecord, doc),
+          );
+        }
+        throw new RemakeAssemblyError(`Unknown data target '${targetId}'`);
+      }
+      default:
+        throw new RemakeAssemblyError(`Unknown data target '${targetId}'`);
+    }
+  };
+
+  const applyDataChange = (change: ProjectDataChange): void => {
+    const adapter = resolveDataTarget(change.targetId);
+    const segments = change.path !== undefined ? parseDataPath(change.path) : [];
+    if (change.op === "set") {
+      if (segments.length === 0) {
+        adapter.replace(change.value);
+        adapter.commit?.();
+        return;
+      }
+      const root = adapter.get();
+      if (root === null || root === undefined) {
+        // Замена primitive-корня на объект — через replace.
+        const container: unknown = typeof segments[0] === "number" ? [] : {};
+        adapter.replace(setAtPath(container, segments, change.value));
+        adapter.commit?.();
+        return;
+      }
+      const next = setAtPath(root, segments, change.value);
+      if (next !== root) adapter.replace(next);
+      else adapter.commit?.();
+      return;
+    }
+    if (change.op === "patch") {
+      if (segments.length === 0) {
+        const next = deepMerge(adapter.get(), change.value);
+        adapter.replace(next);
+        adapter.commit?.();
+        return;
+      }
+      const root = adapter.get();
+      if (root === null || root === undefined) {
+        const container: unknown = typeof segments[0] === "number" ? [] : {};
+        adapter.replace(patchAtPath(container, segments, change.value));
+        adapter.commit?.();
+        return;
+      }
+      const next = patchAtPath(root, segments, change.value);
+      if (next !== root) adapter.replace(next);
+      else adapter.commit?.();
+      return;
+    }
+    // delete
+    if (segments.length === 0) {
+      throw new RemakeAssemblyError(`Data delete for '${change.targetId}' requires a path`);
+    }
+    const root = adapter.get();
+    const next = deleteAtPath(root, segments);
+    if (next !== root) adapter.replace(next);
+    else adapter.commit?.();
+  };
+
+  const applyAssetChange = (change: ProjectAssetChange): void => {
+    const record = findAssetById(change.targetId);
+    if (!record) {
+      throw new RemakeAssemblyError(
+        `Unknown asset target '${change.targetId}' (assets layer change '${change.id}')`,
+      );
+    }
+    if (change.op === "remove") {
+      const refs = referencesToAsset(pack, record.asset.path);
+      if (refs.length > 0) {
+        throw new RemakeAssemblyError(
+          `Cannot remove asset '${record.asset.path}': still referenced by ${refs.slice(0, 3).join(", ")}`,
+        );
+      }
+      files.delete(record.asset.path);
+      pack.assets = pack.assets.filter((asset) => asset.path !== record.asset.path);
+      const index = assetList.indexOf(record);
+      if (index >= 0) assetList.splice(index, 1);
+      return;
+    }
+
+    const replacement: ProjectAssetReplacement = change.asset;
+    const oldPath = record.asset.path;
+    const newPath = replacement.path ?? oldPath;
+    if (!isSafeRemakeAssetPath(newPath)) {
+      throw new RemakeAssemblyError(`Asset replacement has unsafe path '${newPath}'`);
+    }
+    if (newPath !== oldPath && findAssetByPath(newPath)) {
+      throw new RemakeAssemblyError(`Asset replacement path '${newPath}' is already used by another asset`);
+    }
+    let buffer: Buffer;
+    if (replacement.dataBase64 !== undefined) {
+      buffer = decodeBase64(replacement.dataBase64, `asset replacement '${change.id}'`);
+    } else {
+      const existing = files.get(oldPath);
+      if (!existing) throw new RemakeAssemblyError(`Asset buffer missing: ${oldPath}`);
+      buffer = existing;
+    }
+    if (replacement.bytes !== undefined && replacement.bytes !== buffer.length) {
+      throw new RemakeAssemblyError(
+        `Asset replacement '${change.id}' bytes mismatch: expected ${replacement.bytes}, got ${buffer.length}`,
+      );
+    }
+    if (replacement.sha256 !== undefined && replacement.sha256 !== sha256(buffer)) {
+      throw new RemakeAssemblyError(`Asset replacement '${change.id}' sha256 mismatch`);
+    }
+    if (newPath !== oldPath) {
+      files.delete(oldPath);
+      replaceAssetPathReferences(pack, oldPath, newPath);
+    }
+    record.asset = {
+      ...record.asset,
+      ...(replacement.kind !== undefined ? { kind: replacement.kind as RemakeAsset["kind"] } : {}),
+      ...(replacement.mediaType !== undefined
+        ? { mediaType: replacement.mediaType as RemakeAsset["mediaType"] }
+        : {}),
+      path: newPath,
+    };
+    files.set(newPath, buffer);
+    refreshAssetMetadata(record, buffer);
+  };
+
+  const applyBindingChange = (change: ProjectBindingChange): void => {
+    if (change.op === "set") {
+      markupBindings.set(change.targetId, {
+        id: change.targetId,
+        kind: change.binding.kind,
+        targetId: change.binding.targetId,
+        ...(change.binding.sourceId !== undefined ? { sourceId: change.binding.sourceId } : {}),
+        ...(change.binding.address !== undefined ? { address: change.binding.address } : {}),
+        ...(change.binding.description !== undefined ? { description: change.binding.description } : {}),
+      });
+    } else {
+      markupBindings.delete(change.targetId);
+    }
+  };
+
+  const applyHookChange = (change: ProjectHookChange): void => {
+    if (change.op === "set") {
+      markupHooks.set(change.targetId, {
+        id: change.targetId,
+        name: change.hook.name,
+        point: change.hook.point,
+        kind: change.hook.kind,
+        ...(change.hook.targetId !== undefined ? { targetId: change.hook.targetId } : {}),
+        ...(change.hook.signature !== undefined ? { signature: change.hook.signature } : {}),
+        ...(change.hook.description !== undefined ? { description: change.hook.description } : {}),
+        ...(change.hook.handler !== undefined ? { handler: change.hook.handler } : {}),
+        ...(change.hook.asset !== undefined ? { asset: change.hook.asset } : {}),
+      });
+    } else {
+      markupHooks.delete(change.targetId);
+    }
+  };
+
+  const resolveFunctionAssetPath = (targetId: string): string => {
+    const slug = parseLogicFunctionName(targetId);
+    const markupFn = base.markup.functions.find(
+      (fn) => fn.id === targetId || fn.key === slug,
+    );
+    const openFn = markupFn?.openLogicId
+      ? base.openLogic.functions.find((fn) => fn.id === markupFn.openLogicId)
+      : base.openLogic.functions.find((fn) => fn.functionId === markupFn?.id);
+    const logicFn = pack.logic.functions.find(
+      (fn) =>
+        (markupFn && fn.name === markupFn.name) ||
+        fn.name === slug ||
+        (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
+    );
+    const assetPath = logicFn?.asset ?? openFn?.asset;
+    if (!assetPath) {
+      throw new RemakeAssemblyError(`Unknown logic function target '${targetId}'`);
+    }
+    return assetPath;
+  };
+
+  const ensureLogicFunctionEntry = (
+    targetId: string,
+    assetPath: string,
+    description?: string,
+    signatures?: string[],
+  ): RemakeLogicFunction | undefined => {
+    const slug = parseLogicFunctionName(targetId);
+    const markupFn = base.markup.functions.find(
+      (fn) => fn.id === targetId || fn.key === slug,
+    );
+    let entry = pack.logic.functions.find(
+      (fn) =>
+        (markupFn && fn.name === markupFn.name) ||
+        fn.name === slug ||
+        (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
+    );
+    if (!entry) {
+      if (!markupFn) {
+        throw new RemakeAssemblyError(
+          `Cannot apply override to '${targetId}': function is not described in base markup`,
+        );
+      }
+      entry = {
+        name: markupFn.name,
+        address: markupFn.address,
+        endAddress: markupFn.endAddress ?? markupFn.address,
+        asset: assetPath,
+        ...(description ?? markupFn.description
+          ? { description: description ?? markupFn.description }
+          : {}),
+        signatures: signatures ?? [...(markupFn.signatures ?? [])],
+        warnings: [],
+      };
+      pack.logic.functions.push(entry);
+    } else {
+      entry.asset = assetPath;
+      if (description) entry.description = description;
+      if (signatures) entry.signatures = [...signatures];
+    }
+    return entry;
+  };
+
+  const applyOverrideChange = (change: ProjectOverrideChange): void => {
+    if (change.op === "remove") {
+      warnings.push(`overrides: remove for '${change.targetId}' has no effect on a base without overrides`);
+      return;
+    }
+    const payload = change.override;
+    let assetPath: string;
+    if (payload.asset !== undefined) {
+      if (!isSafeRemakeAssetPath(payload.asset) || !findAssetByPath(payload.asset)) {
+        throw new RemakeAssemblyError(
+          `Override '${change.id}' references unknown asset '${payload.asset}'`,
+        );
+      }
+      assetPath = payload.asset;
+    } else {
+      try {
+        assetPath = resolveFunctionAssetPath(change.targetId);
+      } catch (error) {
+        if (payload.code === undefined) throw error;
+        // Функция есть в разметке базы, но у неё ещё нет открытой реализации — создаём TS-ассет.
+        const slug = parseLogicFunctionName(change.targetId).replace(/[^A-Za-z0-9._-]/g, "_");
+        if (slug.length === 0) throw error;
+        assetPath = `assets/logic/${slug}.ts`;
+      }
+    }
+    if (payload.code !== undefined) {
+      const existing = findAssetByPath(assetPath);
+      ensureAsset(assetPath, existing?.asset.kind ?? "logic", existing?.asset.mediaType ?? "text/plain", Buffer.from(payload.code, "utf-8"));
+    } else if (!findAssetByPath(assetPath)) {
+      throw new RemakeAssemblyError(`Override '${change.id}' asset is missing: ${assetPath}`);
+    }
+    ensureLogicFunctionEntry(
+      change.targetId,
+      assetPath,
+      payload.description,
+      payload.signature ? [payload.signature] : undefined,
+    );
+  };
+
+  /**
+   * Применение unified diff (hunks с @@ -a,b +c,d @@) к тексту.
+   * Читает ровно old/new-счётчики хунка, сверяет контекст/удаляемые строки с оригиналом,
+   * корректно обрабатывает завершающий перевод строки и однострочный/многохуковый diff.
+   */
+  const applyUnifiedDiff = (original: string, patch: string): string => {
+    const sourceLines = original.split("\n");
+    const patchLines = patch.split("\n");
+    if (patchLines.length > 0 && patchLines[patchLines.length - 1] === "") patchLines.pop();
+    const hunks: Array<{
+      oldStart: number;
+      oldCount: number;
+      newCount: number;
+      oldLines: string[];
+      newLines: string[];
+    }> = [];
+    let index = 0;
+    let seenHunk = false;
+    while (index < patchLines.length) {
+      const header = patchLines[index];
+      if (header.startsWith("@@")) {
+        seenHunk = true;
+        const match = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(header);
+        if (!match) throw new RemakeAssemblyError(`Invalid unified diff hunk header: ${header}`);
+        const oldStart = Number(match[1]);
+        const oldCount = match[2] !== undefined ? Number(match[2]) : 1;
+        const newCount = match[4] !== undefined ? Number(match[4]) : 1;
+        index++;
+        const oldLines: string[] = [];
+        const newLines: string[] = [];
+        while (oldLines.length < oldCount || newLines.length < newCount) {
+          if (index >= patchLines.length) {
+            throw new RemakeAssemblyError(
+              `Unified diff hunk is truncated at line ${oldStart}: expected ${oldCount}/${newCount} lines`,
+            );
+          }
+          const line = patchLines[index++];
+          if (line.startsWith("\\")) continue;
+          if (line.length === 0) {
+            // Некоторые редакторы опускают пробел у пустой контекстной строки.
+            if (oldLines.length < oldCount) oldLines.push("");
+            if (newLines.length < newCount) newLines.push("");
+            continue;
+          }
+          const prefix = line[0];
+          const content = line.slice(1);
+          if (prefix === " ") {
+            if (oldLines.length >= oldCount || newLines.length >= newCount) {
+              throw new RemakeAssemblyError(`Unified diff hunk has extra context lines at line ${oldStart}`);
+            }
+            oldLines.push(content);
+            newLines.push(content);
+          } else if (prefix === "-") {
+            if (oldLines.length >= oldCount) {
+              throw new RemakeAssemblyError(`Unified diff hunk has extra removed lines at line ${oldStart}`);
+            }
+            oldLines.push(content);
+          } else if (prefix === "+") {
+            if (newLines.length >= newCount) {
+              throw new RemakeAssemblyError(`Unified diff hunk has extra added lines at line ${oldStart}`);
+            }
+            newLines.push(content);
+          } else {
+            throw new RemakeAssemblyError(`Invalid unified diff line: ${line}`);
+          }
+        }
+        while (index < patchLines.length && patchLines[index].startsWith("\\")) index++;
+        hunks.push({ oldStart, oldCount, newCount, oldLines, newLines });
+        continue;
+      }
+      if (header.startsWith("\\")) {
+        index++;
+        continue;
+      }
+      if (header === "" || (!seenHunk && (header.startsWith("---") || header.startsWith("+++") || header.startsWith("diff ") || header.startsWith("index ")))) {
+        index++;
+        continue;
+      }
+      if (seenHunk && (header.startsWith("---") || header.startsWith("+++") || header.startsWith("diff "))) {
+        throw new RemakeAssemblyError("Multi-file unified diff is not supported");
+      }
+      if (seenHunk) {
+        throw new RemakeAssemblyError(`Unexpected unified diff line outside hunk: ${header}`);
+      }
+      index++;
+    }
+    if (hunks.length === 0) throw new RemakeAssemblyError("Unified diff contains no hunks");
+    let result = [...sourceLines];
+    let offset = 0;
+    for (const hunk of hunks) {
+      const startIndex = hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + offset;
+      if (startIndex < 0 || startIndex + hunk.oldCount > result.length) {
+        throw new RemakeAssemblyError(`Unified diff hunk out of range at line ${hunk.oldStart}`);
+      }
+      for (let lineOffset = 0; lineOffset < hunk.oldCount; lineOffset++) {
+        if (result[startIndex + lineOffset] !== hunk.oldLines[lineOffset]) {
+          throw new RemakeAssemblyError(
+            `Unified diff context mismatch at line ${hunk.oldStart + lineOffset}: expected ${JSON.stringify(hunk.oldLines[lineOffset])}, got ${JSON.stringify(result[startIndex + lineOffset])}`,
+          );
+        }
+      }
+      result.splice(startIndex, hunk.oldCount, ...hunk.newLines);
+      offset += hunk.newLines.length - hunk.oldCount;
+    }
+    return result.join("\n");
+  };
+
+  const applyPatchChange = (change: ProjectPatchChange): void => {
+    let assetPath: string;
+    const directAsset = findAssetById(change.targetId);
+    if (directAsset) assetPath = directAsset.asset.path;
+    else assetPath = resolveFunctionAssetPath(change.targetId);
+    const existing = findAssetByPath(assetPath);
+    if (!existing) throw new RemakeAssemblyError(`Patch target asset is missing: ${assetPath}`);
+    const current = files.get(assetPath);
+    if (!current) throw new RemakeAssemblyError(`Patch target asset buffer is missing: ${assetPath}`);
+    const original = current.toString("utf-8");
+    const patched =
+      change.format === "diff" ? applyUnifiedDiff(original, change.patch) : change.patch;
+    ensureAsset(assetPath, existing.asset.kind, existing.asset.mediaType, Buffer.from(patched, "utf-8"));
+  };
+
+  const applyNewChange = (change: ProjectNewChange): void => {
+    const definition = change.item.definition;
+    const targetValue = change.targetId.includes(":")
+      ? change.targetId.slice(change.targetId.indexOf(":") + 1)
+      : change.targetId;
+    switch (change.item.type) {
+      case "asset": {
+        const assetPath = definition.path;
+        const mediaType = definition.mediaType;
+        const dataBase64 = definition.dataBase64;
+        if (typeof assetPath !== "string" || typeof mediaType !== "string" || typeof dataBase64 !== "string") {
+          throw new RemakeAssemblyError(
+            `New asset '${change.targetId}' requires definition.path, definition.mediaType and definition.dataBase64`,
+          );
+        }
+        if (!isSafeRemakeAssetPath(assetPath)) {
+          throw new RemakeAssemblyError(`New asset '${change.targetId}' has unsafe path '${assetPath}'`);
+        }
+        if (findAssetByPath(assetPath)) {
+          throw new RemakeAssemblyError(`New asset path '${assetPath}' already exists`);
+        }
+        const buffer = decodeBase64(dataBase64, `new asset '${change.targetId}'`);
+        const kind = typeof definition.kind === "string" ? definition.kind : "other";
+        ensureAsset(assetPath, kind as RemakeAsset["kind"], mediaType as RemakeAsset["mediaType"], buffer);
+        return;
+      }
+      case "scene": {
+        const id = typeof definition.id === "string" ? definition.id : targetValue;
+        const scene = { ...cloneJson(definition), id };
+        pack.scenes.push(scene as unknown as RemakePack["scenes"][number]);
+        return;
+      }
+      case "level": {
+        const id = typeof definition.id === "string" ? definition.id : targetValue;
+        pack.levels.push({ ...cloneJson(definition), id } as unknown as RemakePack["levels"][number]);
+        return;
+      }
+      case "palette": {
+        const id = typeof definition.id === "string" ? definition.id : targetValue;
+        pack.palettes.push({ ...cloneJson(definition), id } as unknown as RemakePack["palettes"][number]);
+        return;
+      }
+      case "sprite": {
+        const id = typeof definition.id === "string" ? definition.id : targetValue;
+        pack.sprites.push({ ...cloneJson(definition), id } as unknown as RemakePack["sprites"][number]);
+        return;
+      }
+      case "function": {
+        const fn = { ...cloneJson(definition) } as unknown as RemakeLogicFunction;
+        if (!fn.name) fn.name = targetValue;
+        if (!fn.address) fn.address = "0x000000";
+        if (!fn.endAddress) fn.endAddress = fn.address;
+        if (!Array.isArray(fn.signatures)) fn.signatures = [];
+        if (!Array.isArray(fn.warnings)) fn.warnings = [];
+        if (typeof fn.asset === "string" && !findAssetByPath(fn.asset)) {
+          // Если функция задана кодом, создаём TS-ассет автоматически.
+          if (typeof definition.code === "string") {
+            ensureAsset(fn.asset, "logic", "text/plain", Buffer.from(definition.code, "utf-8"));
+          } else {
+            throw new RemakeAssemblyError(`New function '${change.targetId}' references missing asset '${fn.asset}'`);
+          }
+        }
+        pack.logic.functions.push(fn);
+        return;
+      }
+      case "data": {
+        const op =
+          definition.op === "set" || definition.op === "patch" || definition.op === "delete"
+            ? definition.op
+            : "set";
+        if (
+          typeof definition.targetId === "string" &&
+          (op === "delete" || typeof definition.value !== "undefined")
+        ) {
+          const simulated = {
+            id: change.id,
+            targetId: definition.targetId,
+            op,
+            ...(typeof definition.path === "string" ? { path: definition.path } : {}),
+            ...(op !== "delete" ? { value: definition.value } : {}),
+          } as unknown as ProjectDataChange;
+          applyDataChange(simulated);
+          return;
+        }
+        warnings.push(
+          `new item '${change.targetId}' (type 'data') has no targetId/value and was skipped in Remake Pack v1`,
+        );
+        return;
+      }
+      case "entity":
+      case "hook":
+      case "mechanic":
+      case "other":
+        warnings.push(
+          `new item '${change.targetId}' (type '${change.item.type}') is kept in project markup and has no Remake Pack v1 representation`,
+        );
+        return;
+    }
+  };
+
+  const appliedKeys = new Set(
+    plan.applied.map((entry) => `${entry.layerId}|${entry.changeId}`),
+  );
+  let appliedChanges = 0;
+  if (project) {
+    const activeLayers = sortProjectLayers(project.layers.filter((layer) => layer.enabled));
+    for (const layer of activeLayers) {
+      for (const change of layer.changes) {
+        if (!appliedKeys.has(`${layer.id}|${change.id}`)) continue;
+        const layerKind: ProjectLayer["kind"] = layer.kind;
+        switch (layerKind) {
+          case "assets":
+            applyAssetChange(change as ProjectAssetChange);
+            break;
+          case "data":
+            applyDataChange(change as ProjectDataChange);
+            break;
+          case "bindings":
+            applyBindingChange(change as ProjectBindingChange);
+            break;
+          case "hooks":
+            applyHookChange(change as ProjectHookChange);
+            break;
+          case "overrides":
+            applyOverrideChange(change as ProjectOverrideChange);
+            break;
+          case "patches":
+            applyPatchChange(change as ProjectPatchChange);
+            break;
+          case "new":
+            applyNewChange(change as ProjectNewChange);
+            break;
+        }
+        appliedChanges++;
+      }
+    }
+  }
+
+  // Финальные ассеты: порядок как в assetList; байты всех заявленных ассетов должны существовать.
+  pack.assets = assetList.map((record) => record.asset);
+  for (const asset of pack.assets) {
+    if (!files.has(asset.path)) {
+      throw new RemakeAssemblyError(`Asset file was not materialized: ${asset.path}`);
+    }
+  }
+  // Отбрасываем файлы, не входящие в итоговый pack.assets.
+  const finalPaths = new Set(pack.assets.map((asset) => asset.path));
+  for (const key of [...files.keys()]) {
+    if (!finalPaths.has(key)) files.delete(key);
+  }
+  pack.warnings = [...pack.warnings, ...warnings];
+  const validated = parseRemakePack(pack);
+
+  return {
+    pack: validated,
+    files,
+    plan,
+    report: {
+      appliedChanges,
+      skippedChanges: plan.skipped.length,
+      warnings,
+      markup: {
+        bindings: [...markupBindings.values()],
+        hooks: [...markupHooks.values()],
+      },
+    },
+  };
+}

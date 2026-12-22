@@ -209,28 +209,10 @@ export class StudioProjectSession {
    */
   rebase(newBase: BasePack): Project {
     const parsedBase = freezeJson(parseBasePack(newBase));
-    if (parsedBase.game !== this.current.game) {
-      throw new StudioProjectError(
-        `Cannot rebase project '${this.current.id}' from game '${this.current.game}' onto base game '${parsedBase.game}'`,
-      );
-    }
-    const previousHash = this.current.base.contentHash;
-    if (previousHash === parsedBase.contentHash) {
-      return this.project;
-    }
-    const base = {
-      schemaVersion: parsedBase.schemaVersion,
-      game: parsedBase.game,
-      contentHash: parsedBase.contentHash,
-      ...(parsedBase.title !== undefined ? { title: parsedBase.title } : {}),
-    };
-    const warnings = [
-      ...this.current.warnings,
-      `Rebased from base ${previousHash} to ${parsedBase.contentHash}`,
-    ];
-    const next = this.commitProject({ ...this.current, base, warnings });
+    const next = rebaseProjectToBase(this.current, parsedBase);
+    this.current = next;
     this.baseValue = parsedBase;
-    return next;
+    return cloneJson(next);
   }
 
   serialize(): string {
@@ -242,6 +224,38 @@ export class StudioProjectSession {
     this.current = sealed;
     return cloneJson(sealed);
   }
+}
+
+/**
+ * Перебазирует проект на новую версию Base Pack (та же игра): слои сохраняются,
+ * ссылка на базу и предупреждения обновляются, contentHash пересчитывается.
+ * Идемпотентно при совпадении contentHash базы.
+ */
+export function rebaseProjectToBase(projectInput: Project | string | unknown, newBase: BasePack): Project {
+  const project = typeof projectInput === "string" ? parseProjectJson(projectInput) : parseProject(projectInput);
+  const parsedBase = freezeJson(parseBasePack(newBase));
+  if (parsedBase.game !== project.game) {
+    throw new StudioProjectError(
+      `Cannot rebase project '${project.id}' from game '${project.game}' onto base game '${parsedBase.game}'`,
+    );
+  }
+  if (project.base.contentHash === parsedBase.contentHash) {
+    return cloneJson(project);
+  }
+  const base = {
+    schemaVersion: parsedBase.schemaVersion,
+    game: parsedBase.game,
+    contentHash: parsedBase.contentHash,
+    ...(parsedBase.title !== undefined ? { title: parsedBase.title } : {}),
+  };
+  return sealProject({
+    ...project,
+    base,
+    warnings: [
+      ...project.warnings,
+      `Rebased from base ${project.base.contentHash} to ${parsedBase.contentHash}`,
+    ],
+  });
 }
 
 /** Создать Studio-сессию для Base Pack. */
