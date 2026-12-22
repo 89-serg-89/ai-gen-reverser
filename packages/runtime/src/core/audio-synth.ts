@@ -663,7 +663,7 @@ export class SongSynthesizer {
     const sample = this.dacByIndex.get(sampleIndex);
     const data = sample ? this.decodeDacSample(sample) : undefined;
     if (!sample || !data || data.length === 0) {
-      // Нет сэмпла: не пропускаем ноту молча в учёте трека (warning формируется extractor'ом).
+      // Нет сэмпла: не пропускаем ноту молча в учёте трека (warning формируется при сборке банка).
       this.voices.push({
         kind: "silent",
         track: note.track,

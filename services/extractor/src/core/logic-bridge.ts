@@ -2,7 +2,7 @@
 // На каждом кадре уровня передаёт состояние ввода в entry point 'input' (если он есть в программе).
 
 import type { GameplayEntryPoint } from "@ai-gen-reverser/contracts/gameplay.js";
-import type { RemakeLogicCallResult, RemakeLogicRuntime } from "../core/remake-logic.js";
+import type { RemakeLogicCallResult, RemakeLogicRuntime } from "./remake-logic.js";
 
 export interface GameLogicBridgeOptions {
   maxSteps?: number;

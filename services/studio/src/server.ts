@@ -4,7 +4,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { z } from "zod";
 import { getWorkspaceRoot, isInside } from "@ai-gen-reverser/contracts/node/path-guard.js";
-import type { FullReverseManifest } from "@ai-gen-reverser/contracts/full-report.js";
+import type { StudioManifest } from "./types.js";
 import {
   escapeHtml,
   formatBytes,
@@ -256,7 +256,6 @@ const manifestSchema = z
   .object({
     schemaVersion: z.literal(1),
     game: z.string(),
-    romPath: z.string().optional(),
     ok: z.boolean().optional(),
     header: z
       .object({
@@ -264,7 +263,6 @@ const manifestSchema = z
         domesticName: z.string().optional(),
         overseasName: z.string().optional(),
       })
-      .passthrough()
       .optional(),
     graphics: z
       .object({
@@ -273,7 +271,6 @@ const manifestSchema = z
         titleScreenPath: z.string().optional(),
         palettePath: z.string().optional(),
       })
-      .passthrough()
       .optional(),
     sound: z
       .object({
@@ -286,7 +283,6 @@ const manifestSchema = z
             confidence: z.string(),
             savedPath: z.string().optional(),
           })
-          .passthrough()
           .optional(),
         tracks: z
           .array(
@@ -297,12 +293,10 @@ const manifestSchema = z
                 midiPath: z.string(),
                 noteCount: z.number(),
                 durationSeconds: z.number(),
-              })
-              .passthrough(),
+              }),
           )
           .optional(),
       })
-      .passthrough()
       .optional(),
     logic: z
       .object({
@@ -317,26 +311,23 @@ const manifestSchema = z
                 address: z.string(),
                 endAddress: z.string(),
                 filePath: z.string(),
-              })
-              .passthrough(),
+              }),
           )
           .optional(),
       })
-      .passthrough()
       .optional(),
     assets: z.array(z.unknown()).optional(),
     warnings: z.array(z.string()).optional(),
-  })
-  .passthrough();
+  });
 
-function parseManifest(text: string | null): FullReverseManifest | null {
+function parseManifest(text: string | null): StudioManifest | null {
   if (!text) return null;
   try {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const result = manifestSchema.safeParse(parsed);
     if (!result.success) return null;
-    return result.data as unknown as FullReverseManifest;
+    return result.data as StudioManifest;
   } catch {
     return null;
   }

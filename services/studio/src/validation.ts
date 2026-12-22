@@ -8,7 +8,7 @@ import type {
   GameReplaySegment,
   GameRuntime,
   GameRuntimeSnapshot,
-} from "../remake/game-runtime.js";
+} from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 
 export const REPLAY_TRACE_SCHEMA_VERSION = 1 as const;
 

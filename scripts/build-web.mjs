@@ -41,10 +41,15 @@ try {
 }
 
 const virtualBundleId = "virtual:remake-bundle";
+const virtualGameId = "virtual:remake-game";
 const virtualBundlePlugin = {
   name: "remake-virtual-bundle",
   resolveId(id) {
     if (id === virtualBundleId) return `\0${virtualBundleId}`;
+    // Этап 8.4: адаптеры игры (Dune/generic) принадлежат Studio и подключаются на сборке.
+    if (id === virtualGameId) {
+      return path.resolve(repoRoot, "services", "studio", "src", "games", "index.ts");
+    }
     return null;
   },
   load(id) {

@@ -8,7 +8,7 @@ import { spawnSync } from "child_process";
 import { PNG } from "pngjs";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
-import { findExternalUrlReferences } from "@ai-gen-reverser/runtime/core/remake-validation.js";
+import { findExternalUrlReferences } from "@ai-gen-reverser/studio/validation.js";
 import { parseRemakePackJson } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { startWebServer } from "@ai-gen-reverser/studio/server.js";
 import { startHeadlessRemake } from "./helpers/headless-remake.js";

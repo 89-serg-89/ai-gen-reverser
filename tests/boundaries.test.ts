@@ -227,4 +227,66 @@ describe("Этап 8.1: границы монорепозитория", () => {
       expect(specs.some((s) => s.startsWith(`${PACKAGE_NAMES.extractor}/`) || s === PACKAGE_NAMES.extractor)).toBe(false);
     }
   });
+
+  it("8.4: ROM/r2/эмулятор живут в Extractor, игра и правки — в Studio, Runtime — только движок", () => {
+    const extractorSrc = path.join(repoRoot, PACKAGE_DIRS.extractor, "src");
+    const studioSrc = path.join(repoRoot, PACKAGE_DIRS.studio, "src");
+    const runtimeSrc = path.join(repoRoot, PACKAGE_DIRS.runtime, "src");
+
+    // Эмулятор и исполнитель M68k-окон принадлежат Extractor.
+    for (const rel of ["core/m68k-emulator.ts", "core/remake-logic.ts", "core/logic-bridge.ts"]) {
+      expect(fs.existsSync(path.join(extractorSrc, rel)), `Extractor должен содержать ${rel}`).toBe(true);
+    }
+    // Игровые адаптеры, регрессии и проектные правки принадлежат Studio.
+    for (const rel of ["games/index.ts", "games/generic.ts", "games/dune/index.ts", "games/dune/demo.ts", "validation.ts", "project-session.ts"]) {
+      expect(fs.existsSync(path.join(studioSrc, rel)), `Studio должен содержать ${rel}`).toBe(true);
+    }
+
+    // В Runtime не осталось ни эмулятора, ни игровых адаптеров, ни валидации/правок.
+    for (const rel of [
+      "core/m68k-emulator.ts",
+      "core/remake-logic.ts",
+      "core/remake-validation.ts",
+      "remake/logic-bridge.ts",
+      "games/index.ts",
+      "games/generic.ts",
+      "games/dune/index.ts",
+    ]) {
+      expect(fs.existsSync(path.join(runtimeSrc, rel)), `Runtime не должен содержать ${rel}`).toBe(false);
+    }
+    for (const file of walkTypeScriptFiles(runtimeSrc)) {
+      const rel = path.relative(runtimeSrc, file).split(path.sep).join("/");
+      expect(rel.startsWith("games/"), `Runtime не должен содержать игровые адаптеры: ${rel}`).toBe(false);
+      const content = fs.readFileSync(file, "utf8");
+      const specs = extractImportSpecifiers(content);
+      expect(
+        specs.some((s) => /(?:^|\/)(?:remake-logic|logic-bridge|remake-validation|m68k-emulator)(?:\.js)?$/.test(s)),
+        `${rel} импортирует эмулятор/валидацию`,
+      ).toBe(false);
+    }
+
+    // Игровые адаптеры внедряются в Runtime на этапе сборки, а не импортируются из пакета.
+    const runtimeMain = fs.readFileSync(path.join(runtimeSrc, "remake", "main.ts"), "utf8");
+    expect(runtimeMain).toContain('from "virtual:remake-game"');
+    expect(runtimeMain).not.toMatch(/from\s+["'][^"']*games\//);
+
+    // В типах и коде Studio нет ROM-полей (romPath/romFile): только производные данные.
+    for (const file of walkTypeScriptFiles(studioSrc)) {
+      const content = fs.readFileSync(file, "utf8");
+      expect(content, `${path.relative(repoRoot, file)} содержит ROM-поле`).not.toMatch(
+        /\b(?:romPath|romFile)\??\s*:/,
+      );
+    }
+    // Studio, как и Runtime, не импортирует r2/эмулятор Extractor (кроме разрешённого графа).
+    for (const file of walkTypeScriptFiles(studioSrc)) {
+      const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
+      expect(specs.some((s) => s.startsWith(`${PACKAGE_NAMES.extractor}/`) || s === PACKAGE_NAMES.extractor)).toBe(false);
+    }
+
+    // Сборщик имеет право зависеть от Studio (адаптеры игры внедряются в бандл).
+    const builderManifest = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, PACKAGE_DIRS.builder, "package.json"), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    expect(builderManifest.dependencies?.[PACKAGE_NAMES.studio]).toBeDefined();
+  });
 });

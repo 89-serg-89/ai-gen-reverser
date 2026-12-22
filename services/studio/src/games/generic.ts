@@ -9,7 +9,7 @@ import type {
   GameEntityPlacement,
   GameSliceDefinition,
   GameVictoryCondition,
-} from "../remake/game-runtime.js";
+} from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 
 export function defaultAnimationForSprite(pack: RemakePack, spriteId: string | undefined): string | undefined {
   if (!spriteId) return undefined;

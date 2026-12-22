@@ -114,10 +114,15 @@ export function collectRemakeBundleAssets(
 export async function bundleRemakeRuntime(bundle: RemakeBundleInput): Promise<string> {
   const appRoot = resolveRemakeAppRoot();
   const virtualId = "virtual:remake-bundle";
+  const virtualGameId = "virtual:remake-game";
   const plugin = {
     name: "remake-build-virtual-bundle",
     resolveId(id: string) {
       if (id === virtualId) return `\0${virtualId}`;
+      // Этап 8.4: адаптеры игры принадлежат Studio и внедряются в бандл на сборке.
+      if (id === virtualGameId) {
+        return path.resolve(appRoot, "services", "studio", "src", "games", "index.ts");
+      }
       return null;
     },
     load(id: string) {

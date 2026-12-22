@@ -11,7 +11,7 @@ import * as path from "path";
 import {
   fnv1a64Hex,
   type ReplayTraceFrame,
-} from "@ai-gen-reverser/runtime/core/remake-validation.js";
+} from "@ai-gen-reverser/studio/validation.js";
 import type {
   GameEvent,
   GamePhase,
@@ -33,10 +33,15 @@ export async function buildRemakeRuntimeCode(bundle: RemakeBundleInput): Promise
   const promise = (async () => {
     const repoRoot = path.resolve(process.cwd());
     const virtualId = "virtual:remake-bundle";
+    const virtualGameId = "virtual:remake-game";
     const plugin = {
       name: "headless-remake-virtual-bundle",
       resolveId(id: string) {
         if (id === virtualId) return `\0${virtualId}`;
+        // Этап 8.4: адаптеры игры принадлежат Studio и внедряются в бандл на сборке.
+        if (id === virtualGameId) {
+          return path.resolve(repoRoot, "services", "studio", "src", "games", "index.ts");
+        }
         return null;
       },
       load(id: string) {

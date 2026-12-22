@@ -3,9 +3,9 @@
 // Игровой слой: GameRuntime (состояния/сущности/физика/камера/правила/HUD) + адаптер игры.
 
 import { bundle } from "virtual:remake-bundle";
+import { createGameDemoScript, createGameSlice } from "virtual:remake-game";
 import {
   parseLevelJson,
-  parseLogicProgramJson,
   parseRemakePack,
   parseSpriteAtlasJson,
   type LevelAsset,
@@ -13,8 +13,6 @@ import {
   type SpriteAtlas,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { parseGameplayAssetJson, type GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
-import { RemakeLogicRuntime } from "../core/remake-logic.js";
-import { createGameDemoScript, createGameSlice } from "../games/index.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
 import { parseSoundBankJson, type SoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
@@ -41,7 +39,6 @@ import {
 } from "./game-runtime.js";
 import { drawRuntimeEntities, drawRuntimeProjectiles } from "./entity-renderer.js";
 import { drawHudOverlay } from "./overlay.js";
-import { GameLogicBridge } from "./logic-bridge.js";
 
 function elementById<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -161,8 +158,7 @@ async function boot(): Promise<void> {
     console.warn(`Отсутствуют спрайты сцены: ${titleSpriteRuntime.missing.join(", ")}`);
   }
 
-  // Этап 7.5: исполняемая модель логики и данные игры из пака (браузерный M68k-рантайм).
-  let logicRuntime: RemakeLogicRuntime | null = null;
+  // Этап 7.5/8.4: данные игры из пака. logic/program.json в браузерном Runtime не исполняется.
   let gameplayAsset: GameplayAsset | null = null;
   if (pack.logic.gameplay) {
     const gameplayUrl = store.resolve(pack.logic.gameplay);
@@ -172,19 +168,6 @@ async function boot(): Promise<void> {
       throw new Error(`Ассет gameplay относится к игре '${gameplayAsset.game}', а не '${pack.game}'`);
     }
   }
-  if (pack.logic.program) {
-    const programUrl = store.resolve(pack.logic.program);
-    if (!programUrl) throw new Error(`Не найден ассет программы логики: ${pack.logic.program}`);
-    const program = parseLogicProgramJson(await loadTextAsset(programUrl));
-    if (program.game !== pack.game) {
-      throw new Error(`Ассет логики относится к игре '${program.game}', а не '${pack.game}'`);
-    }
-    logicRuntime = new RemakeLogicRuntime(program);
-  }
-  const logicBridge =
-    logicRuntime && gameplayAsset && gameplayAsset.entryPoints.length > 0
-      ? new GameLogicBridge(logicRuntime, gameplayAsset.entryPoints)
-      : null;
 
   // Этап 7.4: SoundBank + браузерный FM/PSG-синтезатор и аудио-менеджер.
   let soundBank: SoundBank | null = null;
@@ -340,7 +323,8 @@ async function boot(): Promise<void> {
     getStatus: () => statusElement.textContent ?? "",
     getError: () => document.getElementById("error")?.textContent ?? "",
     getFixedSteps: () => loop.stepCount,
-    getLogicState: () => logicBridge?.state() ?? null,
+    // Браузерный движок не исполняет логику; поле сохранено для совместимости debug API.
+    getLogicState: () => null,
     getAudioState: () => audioEngine?.state() ?? null,
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
@@ -420,19 +404,12 @@ async function boot(): Promise<void> {
       advanceSceneSprites(titleSpriteRuntime.handles, dt * 1000);
       const result = game.step(dt, inputMask);
       applyGameEvents(result.events);
-      if (logicBridge && game.phase === "level") logicBridge.applyInput(inputMask);
     });
 
     render();
 
     const pressed = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
     const player = game.player;
-    const logicState = logicBridge?.state();
-    const logicStatus = logicState
-      ? ` · Logic: ${logicState.calls} call(s), ${logicState.lastStopReason ?? "—"}${
-          logicState.inputEntry ? ` (${logicState.inputEntry})` : ""
-        }`
-      : "";
     const audioState = audioEngine?.state();
     const audioStatus = audioState
       ? ` · Audio: ${audioState.musicSongId ?? "—"}${audioState.musicPaused ? " (paused)" : ""}${
@@ -445,7 +422,7 @@ async function boot(): Promise<void> {
       game.entities.filter((entity) => entity.alive).length
     }/${game.entities.length} · Enemies: ${game.getEnemyCount()} · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"
-    }${logicStatus}${audioStatus}`;
+    }${audioStatus}`;
     if (status !== lastStatus) {
       statusElement.textContent = status;
       lastStatus = status;

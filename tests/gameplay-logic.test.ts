@@ -17,7 +17,7 @@ import {
   RemakeLogicRuntime,
   RemakeMemory,
   hexToBytes,
-} from "@ai-gen-reverser/runtime/core/remake-logic.js";
+} from "@ai-gen-reverser/extractor/core/remake-logic.js";
 import {
   parseLogicProgram,
   parseLogicProgramJson,
@@ -26,7 +26,7 @@ import {
   validateRemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
-import { runM68kEmulator } from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
+import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 import { buildM68kCodeImage, parseM68kDisassembly } from "@ai-gen-reverser/extractor/core/m68k.js";
 import { makeTmpWorkspace, REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 

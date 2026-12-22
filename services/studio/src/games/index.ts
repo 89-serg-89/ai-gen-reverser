@@ -1,18 +1,13 @@
 // Этап 7.6: реестр адаптеров игр для браузерного вертикального среза.
 // Браузерно-безопасно: только типы/данные, без Node/DOM-зависимостей.
 
-import type { GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
-import type { LevelAsset, RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
-import type { GameReplaySegment, GameSliceDefinition } from "../remake/game-runtime.js";
+import type { GameReplaySegment, GameSliceDefinition } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
+import type { GameAdapterContext } from "@ai-gen-reverser/runtime/remake/game-adapter.js";
 import { createDuneSlice } from "./dune/index.js";
 import { DUNE_DEMO_SCRIPT } from "./dune/demo.js";
 import { createGenericSlice } from "./generic.js";
 
-export interface GameAdapterContext {
-  pack: RemakePack;
-  gameplay?: GameplayAsset | null;
-  levelAssets?: ReadonlyMap<string, LevelAsset>;
-}
+export type { GameAdapterContext };
 
 /** Возвращает специализированный адаптер для известной игры либо обобщённый fallback. */
 export function createGameSlice(context: GameAdapterContext): GameSliceDefinition {

@@ -15,13 +15,13 @@ import {
   recordGameReplay,
   summarizeGameEvents,
   REPLAY_TRACE_SCHEMA_VERSION,
-} from "@ai-gen-reverser/runtime/core/remake-validation.js";
+} from "@ai-gen-reverser/studio/validation.js";
 import {
   parseLogicProgramJson,
   parseRemakePackJson,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { GameRuntime, type GameEvent } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
-import { createDuneSlice } from "@ai-gen-reverser/runtime/games/dune/index.js";
+import { createDuneSlice } from "@ai-gen-reverser/studio/games/dune/index.js";
 import {
   buildSyntheticRemakeFixture,
   SYNTHETIC_DEMO_SCRIPT,
@@ -29,9 +29,9 @@ import {
 } from "./helpers/remake-fixture.js";
 import { startHeadlessRemake } from "./helpers/headless-remake.js";
 import { SYNTHETIC_REMAKE_GOLDEN } from "./helpers/remake-golden.js";
-import { RemakeLogicRuntime } from "@ai-gen-reverser/runtime/core/remake-logic.js";
-import { GameLogicBridge } from "@ai-gen-reverser/runtime/remake/logic-bridge.js";
-import { runM68kEmulator } from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
+import { RemakeLogicRuntime } from "@ai-gen-reverser/extractor/core/remake-logic.js";
+import { GameLogicBridge } from "@ai-gen-reverser/extractor/core/logic-bridge.js";
+import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 import { INPUT_A, INPUT_RIGHT } from "@ai-gen-reverser/runtime/remake/input.js";
 import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
@@ -269,18 +269,12 @@ describe("Этап 7.7: headless-прогон браузерного ранта�
       const status = headless.getStatus();
       expect(status).toContain("Phase: victory (demo)");
       expect(status).toContain("Enemies: 0");
-      expect(status).toContain("Logic:");
+      // Этап 8.4: Runtime не исполняет M68k-логику (эмулятор перенесён в Extractor).
+      expect(status).not.toContain("Logic:");
       expect(status).toContain("Audio: mainTheme");
       expect(status).toContain("Fixed steps: 58");
 
-      const logicState = JSON.parse(JSON.stringify(headless.debug().getLogicState())) as {
-        calls: number;
-        lastStopReason: string | null;
-        inputEntry?: string;
-      };
-      expect(logicState.calls).toBeGreaterThan(0);
-      expect(logicState.lastStopReason).toBe("returned");
-      expect(logicState.inputEntry).toBe("readInput");
+      expect(headless.debug().getLogicState()).toBeNull();
 
       const audioState = JSON.parse(JSON.stringify(headless.debug().getAudioState())) as {
         musicSongId: string | null;

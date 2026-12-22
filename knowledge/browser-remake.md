@@ -127,10 +127,10 @@ node scripts/build-web.mjs sonic
 ## Логика как исполняемая модель и данные игры (Этап 7.5)
 
 - **Программа логики (`extracted/<game>/logic/program.json`)** — версионируемый JSON (`remakeLogicProgramSchema`, `schemaVersion: 1`, `game`, `functions[{ key, name, address, endAddress, instructionCount, codeHex }]`, `unresolvedTargets`, `warnings`). `LogicAnalyzerAgent` (и `TeamLeadAgent`/`analyze-logic`) собирает `codeHex` из `buildM68kCodeImage` (только байты окна функции, не ROM целиком) и пишет файл рядом с `.ts`; `remake` копирует его в `assets/logic/program.json` и ставит `logic.program`.
-- **Исполняемая модель (`packages/runtime/src/core/remake-logic.ts`, браузерно-безопасно)**:
+- **Исполняемая модель (`services/extractor/src/core/remake-logic.ts`, браузерно-безопасно)**:
   - `RemakeMemory` (`M68kMemoryBus`): 64KB work RAM `0xFF0000–0xFFFFFF`, загружаемые регионы кода/данных по оригинальным адресам, контроллеры `0xA10003/05/07`, I/O-бэкенд `{ readController?, readVdp?/writeVdp?, readSound?/writeSound?, read?, write?, onFrame? }`, `tickFrame()` (счётчик VBlank в RAM, по умолчанию `0xFF0006`, + `onFrame`), снимки RAM (`snapshotRamBase64`), `ioReadList`/`ioWriteList`.
   - `RemakeLogicRuntime(program, options)`: загружает окна кода функций в `RemakeMemory` и вызывает функцию по ключу/имени/адресу через `callFunction(target, { maxSteps?, maxCycles?, registers?, preserveRegisters? })`. Исполнение идёт тем же детерминированным `M68kState` (подмножество 68000, что и у эмулятора): реальные `JSR`/`BSR`/`RTS` между функциями по адресам, прямые и косвенные `JMP (An)`/`JSR (An)`, jump-таблицы через `loadDataRegion(address, bytes)`; `RTS` на сентинел `0` завершает вызов (`stopReason: "returned"`), возвращаются регистры/флаги/`trace`/предупреждения. Неподдерживаемые инструкции/выход за окно кода дают останов (`unsupported-opcode`/`address-error`), а не молчаливый `TODO`.
-  - Тот же сценарий в `runM68kEmulator` (ROM + `initialMemory` + `inputFrames`) даёт идентичные RAM/регистры — это используется в тестах как эталонная сверка.
+  - Тот же сценарий в `runM68kEmulator` (ROM + `initialMemory` + `inputFrames`) даёт идентичные RAM/регистры — это используется в тестах как эталонная сверка. С этапа 8.4 исполняемая модель принадлежит Extractor и в браузерном Runtime не запускается; `GameLogicBridge` (`services/extractor/src/core/logic-bridge.ts`) — тоже инструмент Extractor для сверки/отладки, а не часть браузерного игрового цикла.
 - **Данные игры (`packages/contracts/src/gameplay.ts`)** — секции конфига:
   - `gameplay`: `entities` (статы/спрайт/фракция/speed/attackRange/размеры), `initialState` (`level?`, `entities[{ id?, type, x, y, stats? }]`, `variables`), `rules` (`player?`, `damageFormula?`, `victoryCondition?`, `defeatCondition?`);
   - `logic.data`: `tables` (`{ address, entrySize, count, fields[{ name, offset, type }] }`, типы `u8/i8/u16/i16/u32/i32`), `constants`, `entryPoints` (`{ function? | address?, description? }`);
@@ -197,7 +197,7 @@ node scripts/build-web.mjs sonic
   - `runGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })`,
     `replayInputAt(script, step)`, `replayLength(script)` — детерминированные скриптованные
     прогоны (фиксированные отрезки `{ frames, input }`), основа для 7.7 и `?demo=1`.
-- **Адаптеры `packages/runtime/src/games/`**:
+- **Адаптеры `services/studio/src/games/`**:
   - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
     выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и
     констант/переменных (`goalX/Y/Width/Height`, `missionMs`), выбирает level-сцену/ассет
@@ -217,19 +217,22 @@ node scripts/build-web.mjs sonic
   с полупрозрачным фоном и подсказками; текст рисуется встроенным пиксельным шрифтом 5x7
   (`packages/runtime/src/remake/pixel-font.ts`, `fillRect`-пиксели, ASCII + кириллица, перенос по словам),
   а не `fillText`, поэтому строки HUD остаются чёткими при целочисленном масштабировании
-  канваса и не зависят от системных шрифтов; `logic-bridge.ts` (`GameLogicBridge`) на каждом кадре
-  уровня передаёт маску ввода в контроллер `RemakeMemory` и вызывает entry point `input`
-  (если он есть в `gameplay.entryPoints` и `logic.program`), агрегируя stop reason/warnings.
-  `main.ts` создаёт `GameRuntime(createGameSlice(...))`, применяет события к `AudioEngine`
-  (музыка/пауза/SFX), рендерит фазу/уровень/сущности/HUD и обновляет статус.
+  канваса и не зависят от системных шрифтов. С этапа 8.4 Runtime не исполняет M68k-логику:
+  `GameLogicBridge`/`RemakeLogicRuntime` живут в Extractor (`core/logic-bridge.ts`,
+  `core/remake-logic.ts`), а `main.ts` получает игровой адаптер на сборке через
+  `virtual:remake-game` (реализация — `services/studio/src/games/`), создаёт
+  `GameRuntime(createGameSlice(...))`, применяет события к `AudioEngine`
+  (музыка/пауза/SFX), рендерит фазу/уровень/сущности/HUD и обновляет статус;
+  `getLogicState()` возвращает `null`.
   В `index.html` для канваса оставлен `image-rendering: pixelated` (без `crisp-edges`).
 - **Тесты**: `tests/game-slice.test.ts`; ограничения — физика/правила являются
-  детерминированной моделью рантайма, а не побитовой эмуляцией 68k; мост логики исполняет
-  `input`, но не изменяет физику; точные тайминги/прерывания VDP не моделируются.
+  детерминированной моделью рантайма, а не побитовой эмуляцией 68k; мост логики (Extractor)
+  исполняет `input`, но не изменяет физику и не подключён к браузерному Runtime; точные
+  тайминги/прерывания VDP не моделируются.
 
 ## Дифференциальная валидация и регрессии (Этап 7.7)
 
-- **`packages/runtime/src/core/remake-validation.ts`** (браузерно-безопасно, без Node-зависимостей):
+- **`services/studio/src/validation.ts`** (браузерно-безопасно, без Node-зависимостей):
   - `recordGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })` — покадровая
     трасса `GameReplayTrace` (`schemaVersion: 1`, `frames[{ step, events, snapshot }]`,
     агрегированные `events`, `eventSummary`, `finalSnapshot`, 64-битный FNV-1a `hash`);
@@ -336,24 +339,24 @@ node scripts/build-web.mjs sonic
   масштабированием и фиксированным шагом 1/60 с; загрузка пака/ассетов из встроенного
   бандла; сцены/спрайты/уровни (`sprite-runtime.ts`, `level-renderer.ts`,
   `level-runtime.ts`); `GameRuntime` (фазы boot→title→menu→level⇄pause→victory/
-  gameOver, сущности/физика/камера/правила/HUD/события) и адаптеры `packages/runtime/src/games/`
-  (Dune + generic); исполняемая логика `RemakeLogicRuntime`/`GameLogicBridge` (M68k-
-  интерпретатор `M68kState` + `RemakeMemory`); звук `AudioEngine`/`SongSynthesizer`
-  (YM2612 FM + SN76489 PSG + DAC, WebAudio AudioWorklet/fallback); `?demo=1` —
-  детерминированный скриптованный реплей.
+  gameOver, сущности/физика/камера/правила/HUD/события) + адаптеры `services/studio/src/games/`
+  (Dune + generic), внедряемые на Vite-сборке через `virtual:remake-game`; M68k-эмулятор,
+  `RemakeLogicRuntime`/`GameLogicBridge` принадлежат Extractor и в браузерном Runtime не
+  исполняются; звук — `AudioEngine`/`SongSynthesizer` (YM2612 FM + SN76489 PSG + DAC,
+  WebAudio AudioWorklet/fallback); `?demo=1` — детерминированный скриптованный реплей.
 - **Ограничения (итог)**: это не эмулятор ROM и не побитовая эмуляция железа —
   физика/правила/синтез являются детерминированными моделями; VDP-растры/HInt,
   окно, точные тайминги 68k/Z80 и YM2612 (SSG-EG/special mode) не моделируются;
-  логика исполняется окнами инструкций из плана (`program.json`), а мост передаёт ввод
-  в entry point `input`, не заменяя игровую физику; новые игры требуют описания секций
-  конфига (и при необходимости адаптера в `packages/runtime/src/games/`).
+  логика исполняется окнами инструкций из плана (`program.json`) только в инструментах Extractor
+  (сверка/отладка); браузерный Runtime с этапа 8.4 её не исполняет; новые игры требуют описания секций
+  конфига (и при необходимости адаптера в `services/studio/src/games/`, подключаемого на сборке).
 - **Как добавить игру**: (1) описать адреса/форматы в
   `workspace/games-configs/<game>.json` (минимум `graphics.titleScreen`; далее
   `graphics.sprites`, `levels`, `sounds.music/sfx/patches`, `logic.functions/data`,
   `gameplay`, `remake`); (2) выполнить `inspect`/`full-reverse`/`extract-all`, при
   необходимости `extract-audio`, `analyze-gameplay`; (3) `build-remake <game>`
   (или `build-remake <game> --serve` для предпросмотра); (4) для нестандартной игры —
-  зарегистрировать адаптер в `packages/runtime/src/games/index.ts` (generic-адаптер покрывает игры с
+  зарегистрировать адаптер в `services/studio/src/games/index.ts` (generic-адаптер покрывает игры с
   `gameplay.json` и level-сценой); (5) для реального ROM опционально прогнать
   `tests/remake-validation.test.ts` (skipIf-тест) и аудит пака.
 - **Тесты 7.8**: `tests/remake-build.test.ts` (сборка/`build.json`/детерминизм,

@@ -13,7 +13,7 @@ import {
   type EmulatorSize,
   type EmulatorSnapshotSpec,
   type M68kStopReason,
-} from "@ai-gen-reverser/runtime/core/m68k-emulator.js";
+} from "../core/m68k-emulator.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export const DEFAULT_EMULATOR_STEPS = 1000;

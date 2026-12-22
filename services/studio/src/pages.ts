@@ -1,4 +1,4 @@
-import type { FullReverseManifest } from "@ai-gen-reverser/contracts/full-report.js";
+import type { StudioManifest } from "./types.js";
 
 export interface FileEntryInfo {
   relPath: string;
@@ -289,7 +289,7 @@ function statusBadge(status: string): string {
   return `<span class="badge${cls}">${escapeHtml(status)}</span>`;
 }
 
-function manifestSection(manifest: FullReverseManifest, game: string): string {
+function manifestSection(manifest: StudioManifest, game: string): string {
   const title = manifest.header?.name || manifest.header?.domesticName || manifest.header?.overseasName || game;
   const graphicsLinks: string[] = [];
   if (manifest.graphics?.titleScreenPath) {
@@ -337,7 +337,7 @@ function manifestSection(manifest: FullReverseManifest, game: string): string {
 
 export function renderGamePage(params: {
   game: string;
-  manifest: FullReverseManifest | null;
+  manifest: StudioManifest | null;
   files: FileEntryInfo[];
   reportMarkdown?: string;
   filesTruncated?: boolean;

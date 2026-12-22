@@ -21,10 +21,10 @@ import {
   runGameReplay,
   type GameSliceDefinition,
 } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
-import { createGameDemoScript, createGameSlice } from "@ai-gen-reverser/runtime/games/index.js";
-import { createDuneSlice } from "@ai-gen-reverser/runtime/games/dune/index.js";
-import { DUNE_DEMO_SCRIPT } from "@ai-gen-reverser/runtime/games/dune/demo.js";
-import { createGenericSlice } from "@ai-gen-reverser/runtime/games/generic.js";
+import { createGameDemoScript, createGameSlice } from "@ai-gen-reverser/studio/games/index.js";
+import { createDuneSlice } from "@ai-gen-reverser/studio/games/dune/index.js";
+import { DUNE_DEMO_SCRIPT } from "@ai-gen-reverser/studio/games/dune/demo.js";
+import { createGenericSlice } from "@ai-gen-reverser/studio/games/generic.js";
 import {
   INPUT_A,
   INPUT_B,
@@ -41,9 +41,9 @@ import {
 import { drawHudOverlay } from "@ai-gen-reverser/runtime/remake/overlay.js";
 import type { SpriteAtlas } from "@ai-gen-reverser/contracts/remake-pack.js";
 import type { RemakeDrawContext } from "@ai-gen-reverser/runtime/remake/renderer.js";
-import { RemakeLogicRuntime } from "@ai-gen-reverser/runtime/core/remake-logic.js";
+import { RemakeLogicRuntime } from "@ai-gen-reverser/extractor/core/remake-logic.js";
 import { parseLogicProgram } from "@ai-gen-reverser/contracts/remake-pack.js";
-import { GameLogicBridge } from "@ai-gen-reverser/runtime/remake/logic-bridge.js";
+import { GameLogicBridge } from "@ai-gen-reverser/extractor/core/logic-bridge.js";
 import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 function simpleDefinition(overrides: Partial<GameSliceDefinition> = {}): GameSliceDefinition {

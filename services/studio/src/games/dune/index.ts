@@ -7,7 +7,7 @@ import type {
   GameEntityDefinition,
   GameEntityPlacement,
   GameSliceDefinition,
-} from "../../remake/game-runtime.js";
+} from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 import {
   defaultAnimationForSprite,
   deriveGameRules,
