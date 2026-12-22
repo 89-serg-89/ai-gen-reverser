@@ -91,6 +91,16 @@
 - Стабильные ID (`<kind>:<value>`, например `rom:0x000EC0`, `scene:title`, `asset:level:...`) и детерминированные `contentHash` (канонический JSON + чистый SHA-256) обязательны для элементов и верхнего уровня; `sealBasePack` пересчитывает хеши, `validateBasePack`/`parseBasePack` проверяют схему, ссылки, уникальность ID и целостность хешей.
 - `buildBasePackFromRemakePack(remake, options?)` собирает Base Pack из текущего Remake Pack: стабильные ID/хеши ассетов, разметка и открытая логика из `logic.functions`, базовая оценка паспорта качества; разметку/ядро/трассы/паспорт можно передать явно. ROM/`romPath` в Base Pack не попадают.
 
+### 🧩 Project: слои правок поверх Base (Этап 8.3)
+
+Контракт модифицируемости проекта описан в `packages/contracts/src/project.ts`:
+
+- `Project` (`schemaVersion: 1`): `id`, `name`, `game`, `version` (semver), `base` (`schemaVersion`/`game`/`contentHash`/`title?` — привязка к конкретной Base Pack), `provenance` (источник `manual|extractor|llm|import|template|sdk`, инструмент/автор/`baseContentHash`), `layers[]`, `conflictPolicy` (`onConflict: error|last-wins|first-wins` + явные `resolutions`) и `contentHash`.
+- Слои `assets` / `data` / `bindings` / `hooks` / `overrides` / `patches` / `new`: у каждого `id`, `kind`, `name`, `version`, `enabled`, `order`, `provenance`, `contentHash` и типизированные `changes[]` с `id`, `targetId` (стабильные ID базы, не позиции массивов) и операциями (`replace/remove`, `set/patch/delete`, `set/remove`, `apply`/`replace`, создание новых элементов). Патчи и хуки хранят читаемый TS/handler или ссылку на ассет; override требует `code` или `asset` и опциональный контракт (`inputs`/`outputs`/`preservesMemory`). Слои не содержат ROM-полей и путей к ROM; base-ассеты правятся по стабильному ID.
+- `sealProject`, `validateProject`, `parseProject`, `parseProjectJson`, `verifyProjectHashes` нормализуют defaults и проверяют схему, уникальность ID слоёв/изменений/новых элементов, безопасные пути, ссылки явных разрешений на существующие слои и реально затрагиваемые ими цели, а также хеши слоёв и верхнего уровня. `createProjectForBase(base, options)` создаёт проект, привязанный к Base Pack; `checkProjectBase` сигнализирует о несовпадении игры или `base.contentHash` (нужно перебазирование).
+- `sortProjectLayers` / `resolveProjectPlan`: детерминированный порядок применения `assets → data → bindings → hooks → overrides → patches → new`, внутри kind — `order`, затем `id`; `enabled: false` исключаются. Конфликт — пересечение разных активных слоёв по `(kind, targetId)` (включая создание одинакового нового ID); несколько изменений одного слоя применяются последовательно. Явное разрешение побеждает политику; `error` оставляет конфликт неразрешённым (`ok: false`, конфликтующие изменения не применяются), `first-wins`/`last-wins` выбирают слой по порядку применения. План содержит `layers`, `entries`, `applied`, `skipped` (с `supersededBy`), `conflicts`, `unresolved`.
+- Тесты: `tests/project.test.ts`.
+
 ### 🔍 Анализ ROM (реализовано)
 
 - Парсинг заголовка Sega ROM (название, copyright, контрольная сумма, адреса ROM/RAM, region)
