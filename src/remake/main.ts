@@ -1,5 +1,6 @@
-// Этап 7.1: точка входа браузерного рантайма ремейка.
+// Этап 7.6: точка входа браузерного рантайма ремейка — вертикальный срез.
 // Читает только встроенный Remake Pack и ассеты (data URL); ROM/Node/сеть не требуются.
+// Игровой слой: GameRuntime (состояния/сущности/физика/камера/правила/HUD) + адаптер игры.
 
 import { bundle } from "virtual:remake-bundle";
 import {
@@ -13,14 +14,9 @@ import {
 } from "../core/remake-pack.js";
 import { parseGameplayAssetJson, type GameplayAsset } from "../core/gameplay.js";
 import { RemakeLogicRuntime } from "../core/remake-logic.js";
+import { createGameDemoScript, createGameSlice } from "../games/index.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
-import {
-  advanceLevelRuntime,
-  createLevelRuntime,
-  renderLevelRuntime,
-  type LevelRuntime,
-} from "./level-runtime.js";
 import { parseSoundBankJson, type SoundBank } from "../core/sound-bank.js";
 import {
   attachBrowserAudioOutput,
@@ -29,13 +25,23 @@ import {
   type BrowserAudioOutput,
 } from "./audio-runtime.js";
 import { createMapAssetStore, findMissingPackAssets, resolveScene } from "./pack-loader.js";
-import { computeIntegerScale, type RemakeDrawContext } from "./renderer.js";
+import { computeIntegerScale, drawScene, type RemakeDrawContext } from "./renderer.js";
+import { renderLevelFrame } from "./level-renderer.js";
 import {
   advanceSceneSprites,
   createSceneSpriteRuntime,
-  drawSceneSprites,
   drawSceneWithSprites,
 } from "./sprite-runtime.js";
+import {
+  GameRuntime,
+  replayInputAt,
+  replayLength,
+  type GameEvent,
+  type GamePhase,
+} from "./game-runtime.js";
+import { drawRuntimeEntities, drawRuntimeProjectiles } from "./entity-renderer.js";
+import { drawHudOverlay } from "./overlay.js";
+import { GameLogicBridge } from "./logic-bridge.js";
 
 function elementById<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -99,10 +105,12 @@ async function boot(): Promise<void> {
   if (missing.length > 0) {
     throw new Error(`В сборке отсутствуют ассеты пака: ${missing.join(", ")}`);
   }
-  const scene = resolveScene(pack);
+  const titleScene = resolveScene(pack);
 
+  // Фоновые изображения всех сцен пака (title/menu/level-background).
   const images = new Map<string, HTMLImageElement>();
-  if (scene.background) {
+  for (const scene of pack.scenes) {
+    if (!scene.background || images.has(scene.background.asset)) continue;
     const backgroundUrl = store.resolve(scene.background.asset);
     if (!backgroundUrl) {
       throw new Error(`Не найден URL фонового ассета сцены: ${scene.background.asset}`);
@@ -110,7 +118,7 @@ async function boot(): Promise<void> {
     images.set(scene.background.asset, await loadImage(backgroundUrl));
   }
 
-  // Этап 7.3: JSON-ассеты тайловых уровней (загружаются из пака по data URL).
+  // JSON-ассеты тайловых уровней (загружаются из пака по data URL).
   const levelAssets = new Map<string, LevelAsset>();
   for (const levelEntry of pack.levels) {
     const levelUrl = store.resolve(levelEntry.asset);
@@ -121,19 +129,12 @@ async function boot(): Promise<void> {
     }
     levelAssets.set(levelEntry.id, parsedLevel);
   }
-  let levelRuntime: LevelRuntime | null = null;
-  if (scene.levelId) {
-    const levelAsset = levelAssets.get(scene.levelId);
-    if (!levelAsset) throw new Error(`Уровень сцены '${scene.levelId}' не найден в паке`);
-    levelRuntime = createLevelRuntime(levelAsset, {
-      viewport: { width: pack.viewport.width, height: pack.viewport.height },
-    });
-  }
   const levelCanvas = document.createElement("canvas");
   levelCanvas.width = pack.viewport.width;
   levelCanvas.height = pack.viewport.height;
   const levelContext = levelCanvas.getContext("2d");
 
+  // Спрайт-атласы (PNG+JSON) из пака.
   const spriteAtlases = new Map<string, SpriteAtlas>();
   const spriteImages = new Map<string, HTMLImageElement>();
   for (const sprite of pack.sprites) {
@@ -149,13 +150,15 @@ async function boot(): Promise<void> {
     spriteAtlases.set(sprite.id, atlas);
     spriteImages.set(sprite.id, await loadImage(imageUrl));
   }
-  const spriteRuntime = createSceneSpriteRuntime(
-    scene,
+
+  // Спрайты заглавной сцены (7.2).
+  const titleSpriteRuntime = createSceneSpriteRuntime(
+    titleScene,
     (spriteId) => spriteAtlases.get(spriteId),
     (spriteId) => spriteImages.get(spriteId),
   );
-  if (spriteRuntime.missing.length > 0) {
-    console.warn(`Отсутствуют спрайты сцены: ${spriteRuntime.missing.join(", ")}`);
+  if (titleSpriteRuntime.missing.length > 0) {
+    console.warn(`Отсутствуют спрайты сцены: ${titleSpriteRuntime.missing.join(", ")}`);
   }
 
   // Этап 7.5: исполняемая модель логики и данные игры из пака (браузерный M68k-рантайм).
@@ -178,6 +181,10 @@ async function boot(): Promise<void> {
     }
     logicRuntime = new RemakeLogicRuntime(program);
   }
+  const logicBridge =
+    logicRuntime && gameplayAsset && gameplayAsset.entryPoints.length > 0
+      ? new GameLogicBridge(logicRuntime, gameplayAsset.entryPoints)
+      : null;
 
   // Этап 7.4: SoundBank + браузерный FM/PSG-синтезатор и аудио-менеджер.
   let soundBank: SoundBank | null = null;
@@ -250,12 +257,6 @@ async function boot(): Promise<void> {
   }
   window.addEventListener("pointerdown", () => void resumeAudio());
   window.addEventListener("keydown", () => void resumeAudio());
-  if (audioEngine && scene.music) {
-    audioEngine.playMusic(scene.music);
-  }
-  // Пытаемся запустить звук сразу (сработает, если браузер разрешает автозапуск).
-  // Если политика автозапуска блокирует AudioContext, звук включится по первому жесту/кнопке.
-  void resumeAudio();
   const sfxIds = pack.audio.sfx.map((event) => event.id);
   window.addEventListener("keydown", (event) => {
     if (!audioEngine) return;
@@ -291,9 +292,96 @@ async function boot(): Promise<void> {
   applyScale();
   window.addEventListener("resize", applyScale);
 
+  // Этап 7.6: игровой слой — адаптер игры + детерминированный GameRuntime.
+  const game = new GameRuntime(
+    createGameSlice({ pack, gameplay: gameplayAsset, levelAssets }),
+  );
+  const sceneById = (sceneId: string | undefined) =>
+    sceneId !== undefined ? pack.scenes.find((scene) => scene.id === sceneId) : undefined;
+  const titleDisplayScene = sceneById(game.definition.titleSceneId) ?? titleScene;
+  const menuDisplayScene = sceneById(game.definition.menuSceneId) ?? titleDisplayScene;
+  const levelBackgroundScene = sceneById(game.definition.backgroundSceneId) ?? titleDisplayScene;
+  const levelAsset = game.definition.level ?? null;
+
+  const applyGameEvents = (events: readonly GameEvent[]): void => {
+    for (const event of events) {
+      if (event.type === "music") {
+        audioEngine?.playMusic(event.id);
+      } else if (event.type === "sfx") {
+        audioEngine?.playSfx(event.id);
+      } else if (event.type === "phase") {
+        if (event.phase === "pause") audioEngine?.pauseMusic();
+        else if (event.previous === "pause" && event.phase === "level") audioEngine?.resumeMusic();
+      }
+    }
+  };
+  applyGameEvents(game.boot());
+  void resumeAudio();
+
+  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+  const demoMode = params.get("demo") === "1";
+  const demoScript = createGameDemoScript(pack.game);
+  const demoLength = replayLength(demoScript);
+  let demoStep = 0;
+
   const loop = new FixedStepLoop();
   let lastTime = performance.now();
   let lastStatus = "";
+
+  const drawLevelScene = (phase: GamePhase) => {
+    if (levelAsset) {
+      const frame = renderLevelFrame(levelAsset, {
+        viewport: { width: pack.viewport.width, height: pack.viewport.height },
+        camera: game.camera,
+        timeMs: game.missionTimeMs,
+      });
+      if (levelContext) {
+        const imageData = levelContext.createImageData(frame.width, frame.height);
+        imageData.data.set(frame.data);
+        levelContext.putImageData(imageData, 0, 0);
+        context.imageSmoothingEnabled = false;
+        context.drawImage(levelCanvas, 0, 0, pack.viewport.width, pack.viewport.height);
+      } else {
+        context.fillStyle = "#000";
+        context.fillRect(0, 0, pack.viewport.width, pack.viewport.height);
+      }
+    } else {
+      drawScene(drawContext, pack, levelBackgroundScene, (assetPath) => images.get(assetPath));
+    }
+    const entitySources = {
+      resolveAtlas: (spriteId: string) => spriteAtlases.get(spriteId),
+      resolveImage: (spriteId: string) => spriteImages.get(spriteId),
+    };
+    if (phase !== "gameOver") {
+      drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
+      drawRuntimeProjectiles(drawContext, game.projectiles, game.camera);
+    }
+  };
+
+  const render = () => {
+    const phase = game.phase;
+    if (phase === "title" || phase === "menu" || phase === "boot") {
+      const scene = phase === "menu" ? menuDisplayScene : titleDisplayScene;
+      drawSceneWithSprites(
+        drawContext,
+        pack,
+        scene,
+        (assetPath) => images.get(assetPath),
+        titleSpriteRuntime.handles,
+      );
+    } else {
+      drawLevelScene(phase);
+    }
+    const hud = game.hud();
+    drawHudOverlay(
+      context as unknown as Parameters<typeof drawHudOverlay>[0],
+      {
+        viewport: pack.viewport,
+        lines: hud.lines,
+        prompt: hud.prompt,
+      },
+    );
+  };
 
   const frame = (now: number) => {
     const deltaSeconds = (now - lastTime) / 1000;
@@ -303,39 +391,30 @@ async function boot(): Promise<void> {
     const activePad = Array.from(pads).find((pad) => pad !== null && pad.connected) ?? null;
     gamepad.setMask(gamepadMask(activePad));
 
-    const inputMask = keyboard.mask | gamepad.mask;
     loop.advance(deltaSeconds, (dt) => {
-      // 7.2: анимации спрайтов сцены продвигаются детерминированно на фиксированном шаге.
-      advanceSceneSprites(spriteRuntime.handles, dt * 1000);
-      // 7.3: время/камера/автопрокрутка/палитровые циклы уровня.
-      if (levelRuntime) advanceLevelRuntime(levelRuntime, dt, inputMask);
+      let inputMask = keyboard.mask | gamepad.mask;
+      if (demoMode && inputMask === 0) {
+        const terminal = game.phase === "victory" || game.phase === "gameOver";
+        if (!terminal && demoStep < demoLength) {
+          inputMask = replayInputAt(demoScript, demoStep);
+        }
+        demoStep++;
+      }
+      advanceSceneSprites(titleSpriteRuntime.handles, dt * 1000);
+      const result = game.step(dt, inputMask);
+      applyGameEvents(result.events);
+      if (logicBridge && game.phase === "level") logicBridge.applyInput(inputMask);
     });
 
-    if (levelRuntime) {
-      const frame = renderLevelRuntime(levelRuntime);
-      if (levelContext) {
-        const imageData = levelContext.createImageData(frame.width, frame.height);
-        imageData.data.set(frame.data);
-        levelContext.putImageData(imageData, 0, 0);
-        drawContext.imageSmoothingEnabled = false;
-        drawContext.drawImage(levelCanvas as unknown as CanvasImageSource, 0, 0, pack.viewport.width, pack.viewport.height);
-      }
-      drawSceneSprites(drawContext, scene, spriteRuntime.handles);
-    } else {
-      drawSceneWithSprites(
-        drawContext,
-        pack,
-        scene,
-        (assetPath) => images.get(assetPath),
-        spriteRuntime.handles,
-      );
-    }
+    render();
 
     const pressed = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
-    const levelStatus = levelRuntime
-      ? ` · Level: ${levelRuntime.level.id} camera ${Math.round(levelRuntime.camera.x)},${Math.round(
-          levelRuntime.camera.y,
-        )}`
+    const player = game.player;
+    const logicState = logicBridge?.state();
+    const logicStatus = logicState
+      ? ` · Logic: ${logicState.calls} call(s), ${logicState.lastStopReason ?? "—"}${
+          logicState.inputEntry ? ` (${logicState.inputEntry})` : ""
+        }`
       : "";
     const audioState = audioEngine?.state();
     const audioStatus = audioState
@@ -343,16 +422,11 @@ async function boot(): Promise<void> {
           audioOutput ? ` [${audioOutput.context.state}]` : ""
         }${sfxIds.length > 0 ? ` · SFX: 1-${sfxIds.length}` : ""}`
       : "";
-    const logicStatus = logicRuntime
-      ? ` · Logic: ${logicRuntime.program.functions.length} fn${
-          gameplayAsset
-            ? `, entities: ${Object.keys(gameplayAsset.entities).length}, tables: ${gameplayAsset.tables.length}`
-            : ""
-        }`
-      : "";
-    const status = `Game: ${pack.game} · Scene: ${scene.id} (${scene.kind})${levelStatus} · Sprites: ${
-      spriteRuntime.handles.length
-    } · Fixed steps: ${loop.stepCount} · Input: ${
+    const status = `Game: ${pack.game} · Phase: ${game.phase}${demoMode ? " (demo)" : ""} · Time: ${Math.round(
+      game.missionTimeMs / 1000,
+    )}s${player ? ` · HP: ${Math.ceil(player.hp)}/${Math.ceil(player.maxHp)}` : ""} · Entities: ${
+      game.entities.filter((entity) => entity.alive).length
+    }/${game.entities.length} · Enemies: ${game.getEnemyCount()} · Fixed steps: ${loop.stepCount} · Input: ${
       pressed.length > 0 ? pressed.join(", ") : "—"
     }${logicStatus}${audioStatus}`;
     if (status !== lastStatus) {

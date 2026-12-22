@@ -171,9 +171,28 @@ export function computeSpriteHitboxScreenRect(
   };
 }
 
-function drawSpriteHandle(ctx: RemakeDrawContext, handle: RuntimeSpriteHandle): void {
-  const { frame } = resolveSpriteAnimationFrame(handle.atlas, handle.state);
-  const { placement, image } = handle;
+/** Возвращает кадр анимации по времени elapsedMs (без изменения состояния). */
+export function resolveSpriteAnimationFrameAtTime(
+  atlas: SpriteAtlas,
+  animationName: string | undefined,
+  elapsedMs: number,
+): { frame: SpriteAtlasFrame; frameIndex: number; animationFrameIndex: number } {
+  return resolveSpriteAnimationFrame(atlas, { animation: animationName ?? Object.keys(atlas.animations)[0], elapsedMs });
+}
+
+/**
+ * Рисует кадр атласа с точкой привязки origin в (anchorX, anchorY) с учётом flips.
+ * Используется сценами (7.2) и динамическими сущностями игрового слоя (7.6).
+ */
+export function drawAtlasFrame(
+  ctx: RemakeDrawContext,
+  image: CanvasImageSource,
+  frame: SpriteAtlasFrame,
+  anchorX: number,
+  anchorY: number,
+  hflip = false,
+  vflip = false,
+): void {
   const drawAtOriginX = -frame.originX;
   const drawAtOriginY = -frame.originY;
   const canTransform =
@@ -183,10 +202,8 @@ function drawSpriteHandle(ctx: RemakeDrawContext, handle: RuntimeSpriteHandle): 
     typeof ctx.scale === "function";
   if (canTransform) {
     ctx.save!();
-    ctx.translate!(placement.x, placement.y);
-    if (placement.hflip || placement.vflip) {
-      ctx.scale!(placement.hflip ? -1 : 1, placement.vflip ? -1 : 1);
-    }
+    ctx.translate!(anchorX, anchorY);
+    if (hflip || vflip) ctx.scale!(hflip ? -1 : 1, vflip ? -1 : 1);
     ctx.drawImage(
       image,
       frame.x,
@@ -208,10 +225,24 @@ function drawSpriteHandle(ctx: RemakeDrawContext, handle: RuntimeSpriteHandle): 
     frame.y,
     frame.width,
     frame.height,
-    placement.x + drawAtOriginX,
-    placement.y + drawAtOriginY,
+    anchorX + drawAtOriginX,
+    anchorY + drawAtOriginY,
     frame.width,
     frame.height,
+  );
+}
+
+function drawSpriteHandle(ctx: RemakeDrawContext, handle: RuntimeSpriteHandle): void {
+  const { frame } = resolveSpriteAnimationFrame(handle.atlas, handle.state);
+  const { placement, image } = handle;
+  drawAtlasFrame(
+    ctx,
+    image,
+    frame,
+    placement.x,
+    placement.y,
+    placement.hflip,
+    placement.vflip,
   );
 }
 

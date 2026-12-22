@@ -116,8 +116,8 @@ node scripts/build-web.mjs sonic
 - Анимации спрайтов/уровня задаются в конфиге, автоматическое восстановление из кода не
   реализовано; переключение анимаций логикой — 7.5–7.6.
 - Звук (7.4): в пак встраивается SoundBank JSON; браузерный рантайм синтезирует YM2612 4-op FM + SN76489 PSG + DAC-сэмплы через `AudioEngine`/`SongSynthesizer` (WebAudio ScriptProcessor). MIDI/WAV-ассеты остаются в паке для совместимости/внешних плееров; точное соответствие аппаратному YM2612 (LFO/SSG-EG/точные тайминги Z80) не моделируется, PSG-патчи Dune аппроксимированы (tone/noise + огибающая).
-- Логика (7.5): исполняемая модель `logic/program.json` загружается в браузерный `RemakeLogicRuntime` (браузерно-безопасный M68k-интерпретатор `M68kState` + `RemakeMemory`), но привязка к игровым событиям/сценам и игровой цикл — 7.6.
-- Игровой слой (меню/миссия/победа/поражение) и headless-регрессии — 7.6–7.7; экспорт одной командой — 7.8.
+- Логика (7.5): исполняемая модель `logic/program.json` загружается в браузерный `RemakeLogicRuntime` (браузерно-безопасный M68k-интерпретатор `M68kState` + `RemakeMemory`); в 7.6 мост `GameLogicBridge` передаёт маску ввода в entry point `input` на каждом кадре уровня.
+- Игровой слой и вертикальный срез — 7.6 (см. раздел ниже).
 - Добавление новой игры: получить `manifest.json` через `full-reverse`, при необходимости добавить `remake`/`graphics.sprites`/`levels` в конфиг, выполнить `extract-sprites`/`extract-levels <rom>`, затем `remake <game>` и `node scripts/build-web.mjs <game>`.
 
 ## Логика как исполняемая модель и данные игры (Этап 7.5)
@@ -160,3 +160,65 @@ node scripts/build-web.mjs sonic
   YM2612/Z80: таблица EG-скоростей/LFO/PSG-огибающие аппроксимированы, special mode канала 3/6
   и SSG-EG не моделируются (патчи помечаются warning в SoundBank), точная калибровка против
   эталонного рендера не гарантируется.
+
+## Игровой слой и вертикальный срез (Этап 7.6)
+
+- **`src/remake/game-runtime.ts`** (браузерно-безопасно, без Node/DOM):
+  - `GameRuntime(definition)` — детерминированный конечный автомат фаз:
+    `boot → title → menu → level ⇄ pause → victory/gameOver → рестарт/возврат`.
+    Ввод — битовая маска `INPUT_*`, «нажатие» определяется по фронту (бит появился
+    относительно предыдущего `step`), поэтому удержание кнопки не повторяет переход.
+    `boot()`/`step()` из `boot` запускают музыку title; `A`/`Start` в title открывает меню,
+    в меню начинает миссию, `Start` в уровне ставит паузу, `B` из паузы/результата возвращает
+    на заглавный экран, `A`/`Start` в `victory`/`gameOver` перезапускает миссию.
+  - `GameSliceDefinition` — контракт адаптера: `game`, `title`, `viewport`, id сцен
+    (`titleSceneId`/`menuSceneId`/`backgroundSceneId`/`levelSceneId`), опциональный
+    `LevelAsset`, `entities` (фракция/спрайт/анимация/статы/скорость/размеры/attackRange),
+    `playerType`, `initialEntities`, `initialVariables`, `rules`
+    (`victory`: `defeatEnemies`/`collectAll`/`reachGoal`/`surviveMs`; `defeat`:
+    `playerDead`/`timeout`; `missionMs`, `goal`, `enemyChase`), `audio` (id музыки/SFX) и
+    `labels`.
+  - Сущности: игрок движется по 8 направлениям с нормализацией диагонали, враги преследуют
+    и/или стреляют при `attackRange` + `projectileSpeed`/`damage`, контактный урон
+    `contactDamage` с кулдауном; игрок стреляет при удержании `A`, если заданы
+    `damage`/`projectileSpeed`/`fireCooldownMs`/`attackRange`. Снаряды имеют TTL, радиус,
+    урон, сталкиваются с твёрдыми тайлами уровня (`isSolidLevelPixel`) и сущностями
+    противоположной фракции; нейтральные `collectible` подбираются касанием.
+  - Коллизии/камера: при наличии `level.collision` движение идёт через `moveLevelRect`
+    (шаг ≤1px, раздельные оси), затем clamp к границам арены; камера центрируется на игроке
+    и ограничивается `arena - viewport`, в fallback-арене (viewport) остаётся `(0,0)`.
+  - События шага (`GameEvent`): `music`/`sfx` (id), `phase`, `victory`, `defeat`
+    (`reason`), `shot`, `entityDefeated`; `hud()` отдаёт строки/подсказку для фазы;
+    `snapshot()` — сериализуемое состояние для регрессий/реплеев.
+  - `runGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })`,
+    `replayInputAt(script, step)`, `replayLength(script)` — детерминированные скриптованные
+    прогоны (фиксированные отрезки `{ frames, input }`), основа для 7.7 и `?demo=1`.
+- **Адаптеры `src/games/`**:
+  - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
+    выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и
+    констант/переменных (`goalX/Y/Width/Height`, `missionMs`), выбирает level-сцену/ассет
+    (или фон title-сцены), музыку сцен.
+  - `dune/index.ts` — `createDuneSlice`: Dune-специфика (fallback-сущности `missile`/`raider`
+    и позиции, если gameplay отсутствует/неполон, привязка анимаций из `pack.sprites[].animations`,
+    аудио id `missionSelect`/`titleCue` при наличии в `pack.audio.sfx`, подписи). Конфиг Dune
+    дополнен боевыми сущностями `missile` (игрок, hp/огонь) и `raider` (враг, контактный урон),
+    миссией из трёх размещений, `missionMs` и условиями победы/поражения. Level-ассета в
+    конфиге Dune пока нет — срез рендерит заглавный фон как арену 320×224; при появлении
+    `levels`/level-сцены адаптер автоматически использует тайловый уровень.
+  - `dune/demo.ts` (`DUNE_DEMO_SCRIPT`) и `index.ts` (`createGameSlice`,
+    `createGameDemoScript`) — реестр; `?demo=1` в браузере проигрывает фиксированный ввод
+    title → menu → mission → победа (после терминальной фазы ввод обнуляется).
+- **Рантайм/браузер**: `entity-renderer.ts` рисует сущности из атласов (`drawAtlasFrame`,
+  анимация по `animationMs`, камера, origin, hflip) и снаряды; `overlay.ts` — HUD-панель
+  с полупрозрачным фоном и подсказками; текст рисуется встроенным пиксельным шрифтом 5x7
+  (`src/remake/pixel-font.ts`, `fillRect`-пиксели, ASCII + кириллица, перенос по словам),
+  а не `fillText`, поэтому строки HUD остаются чёткими при целочисленном масштабировании
+  канваса и не зависят от системных шрифтов; `logic-bridge.ts` (`GameLogicBridge`) на каждом кадре
+  уровня передаёт маску ввода в контроллер `RemakeMemory` и вызывает entry point `input`
+  (если он есть в `gameplay.entryPoints` и `logic.program`), агрегируя stop reason/warnings.
+  `main.ts` создаёт `GameRuntime(createGameSlice(...))`, применяет события к `AudioEngine`
+  (музыка/пауза/SFX), рендерит фазу/уровень/сущности/HUD и обновляет статус.
+  В `index.html` для канваса оставлен `image-rendering: pixelated` (без `crisp-edges`).
+- **Тесты**: `tests/game-slice.test.ts`; ограничения — физика/правила являются
+  детерминированной моделью рантайма, а не побитовой эмуляцией 68k; мост логики исполняет
+  `input`, но не изменяет физику; точные тайминги/прерывания VDP не моделируются.

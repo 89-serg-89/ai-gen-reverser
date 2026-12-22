@@ -283,6 +283,13 @@ export interface GameplayEntryPoint {
   description?: string;
 }
 
+export interface GameplayAssetRules {
+  player?: string;
+  damageFormula?: string;
+  victoryCondition?: string;
+  defeatCondition?: string;
+}
+
 /** Этап 7.5: валидируемый JSON-ассет данных игры (extracted/<game>/gameplay/gameplay.json). */
 export interface GameplayAsset {
   schemaVersion: 1;
@@ -293,6 +300,8 @@ export interface GameplayAsset {
     entities: GameplayEntityPlacement[];
     variables: Record<string, number>;
   };
+  /** Этап 7.6: строковые правила игры из gameplay.rules (условия победы/поражения/игрок). */
+  rules: GameplayAssetRules;
   tables: ExtractedDataTable[];
   constants: Record<string, number>;
   entryPoints: GameplayEntryPoint[];
@@ -347,6 +356,14 @@ export const gameplayAssetSchema = z.object({
     ),
     variables: z.record(z.string(), z.number()),
   }),
+  rules: z
+    .object({
+      player: z.string().min(1).optional(),
+      damageFormula: z.string().min(1).optional(),
+      victoryCondition: z.string().min(1).optional(),
+      defeatCondition: z.string().min(1).optional(),
+    })
+    .default({}),
   tables: z.array(gameplayTableAssetSchema),
   constants: z.record(z.string(), z.number()),
   entryPoints: z.array(
@@ -441,6 +458,16 @@ export function buildGameplayAsset(input: BuildGameplayAssetInput): GameplayAsse
       ...(initial.level !== undefined ? { level: initial.level } : {}),
       entities: placements,
       variables: { ...(initial.variables ?? {}) },
+    },
+    rules: {
+      ...(gameplay.rules?.player !== undefined ? { player: gameplay.rules.player } : {}),
+      ...(gameplay.rules?.damageFormula !== undefined ? { damageFormula: gameplay.rules.damageFormula } : {}),
+      ...(gameplay.rules?.victoryCondition !== undefined
+        ? { victoryCondition: gameplay.rules.victoryCondition }
+        : {}),
+      ...(gameplay.rules?.defeatCondition !== undefined
+        ? { defeatCondition: gameplay.rules.defeatCondition }
+        : {}),
     },
     tables,
     constants: { ...(logicData.constants ?? {}) },

@@ -262,6 +262,14 @@
 
 **Результат:** играбельный вертикальный срез в браузере: управление с клавиатуры/геймпада, спрайты/уровень/звук/логика работают вместе, без Node/ROM/сети в рантайме.
 
+**Реализовано (7.6):**
+
+- `src/remake/game-runtime.ts` (браузерно-безопасно): `GameRuntime` — детерминированный конечный автомат `boot → title → menu → level ⇄ pause → gameOver/victory` с рестартом/возвратом, система сущностей из `gameplay.entities`/`initialState` (фракции, hp/статы, скорость, дальность, кулдауны), движение игрока с нормализацией диагонали/границами арены, преследование/контактный и дальний бой врагов, снаряды, сбор предметов, коллизии с уровнем (`moveLevelRect`/`isSolidLevelPixel`), камера с clamp, правила `defeatEnemies`/`collectAll`/`reachGoal`/`surviveMs` и поражение `playerDead`/`timeout`, HUD/подсказки, события `music`/`sfx`/`phase`/`victory`/`defeat`/`shot`/`entityDefeated`; `runGameReplay`/`replayInputAt`/`replayLength` — детерминированные скриптованные реплеи; `snapshot()` для регрессий.
+- `src/core/gameplay.ts`: `GameplayAsset.rules` (строковые `player`/`damageFormula`/`victoryCondition`/`defeatCondition` из `gameplay.rules`, обратная совместимость — отсутствующее поле даёт `{}`); `GameConfig` Dune дополнен боевыми сущностями `missile` (игрок) и `raider` (враг), миссией из 3 размещений, `missionMs` и правилами победы/поражения.
+- Адаптеры `src/games/`: `generic.ts` (`createGenericSlice`, вывод правил из `gameplay.rules`/констант/переменных, подключение level-сцены/фона, музыки сцен), `dune/index.ts` (`createDuneSlice`: fallback-сущности/позиции, анимации по атласам, звуковые id `missionSelect`/`titleCue`, Dune-подписи), `dune/demo.ts` (`DUNE_DEMO_SCRIPT`), `index.ts` (реестр адаптеров и демо-скриптов).
+- Рантайм/браузер: `src/remake/entity-renderer.ts` (отрисовка динамических сущностей из атласов с камерой/origin/flips/zIndex, снаряды), `overlay.ts` (HUD-панель/подсказки), `logic-bridge.ts` (`GameLogicBridge`: передача маски ввода в entry point `input` из `gameplay.entryPoints` и `RemakeLogicRuntime`), `main.ts` переписан на `GameRuntime` + адаптер: фазы/сцены/уровень/сущности/HUD/события аудио (музыка/пауза/SFX), статус с фазой/HP/врагами/логикой; `?demo=1` проигрывает скриптованный демо-реплей; `sprite-runtime.ts` экспортирует `drawAtlasFrame`/`resolveSpriteAnimationFrameAtTime`.
+- Тесты: `tests/game-slice.test.ts` (автомат фаз/пауза/рестарт, поражение/таймаут/дальний бой, коллизии/камера, детерминизм и реплеи, Dune-срез и демо до победы, fallback/поражение, generic-правила/level-сцена, рендер сущностей/HUD, мост логики, валидность конфига Dune); документация — `knowledge/browser-remake.md` (раздел 7.6), `AGENTS.md`, `README.md`.
+
 #### Этап 7.7: Дифференциальная валидация и регрессии (3–5 дней)
 
 **Что делаем:**

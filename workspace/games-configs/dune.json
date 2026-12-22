@@ -180,25 +180,54 @@
       "missile": {
         "name": "Missile",
         "sprite": "missile",
-        "faction": "neutral",
-        "stats": { "speed": 1 }
+        "faction": "player",
+        "speed": 96,
+        "width": 16,
+        "height": 16,
+        "stats": {
+          "hp": 3,
+          "damage": 1,
+          "fireCooldownMs": 180,
+          "projectileSpeed": 240,
+          "projectileLifeMs": 1200
+        }
+      },
+      "raider": {
+        "name": "Raider",
+        "sprite": "explosion",
+        "faction": "enemy",
+        "speed": 24,
+        "width": 16,
+        "height": 16,
+        "stats": {
+          "hp": 1,
+          "contactDamage": 1,
+          "contactCooldownMs": 800
+        }
       },
       "explosion": {
         "name": "Explosion",
         "sprite": "explosion",
         "faction": "neutral",
+        "width": 16,
+        "height": 16,
         "stats": {}
       }
     },
     "initialState": {
       "entities": [
-        { "id": "title-explosion", "type": "explosion", "x": 250, "y": 80 },
-        { "id": "title-missile", "type": "missile", "x": 60, "y": 170 }
+        { "id": "player", "type": "missile", "x": 48, "y": 112 },
+        { "id": "raider-1", "type": "raider", "x": 220, "y": 112 },
+        { "id": "raider-2", "type": "raider", "x": 264, "y": 112 }
       ],
-      "variables": {}
+      "variables": {
+        "missionMs": 180000
+      }
     },
     "rules": {
-      "player": "missile"
+      "player": "missile",
+      "victoryCondition": "defeat all enemies",
+      "defeatCondition": "player dead or timeout"
     }
   },
   "remake": {
