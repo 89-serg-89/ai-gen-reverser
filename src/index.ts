@@ -53,10 +53,12 @@ import {
   type CorpusEntry,
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
+import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser/extractor/core/vdp-assets.js";
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
-import { stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
+import { parseHardwareTraceJson, stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
+import * as crypto from "crypto";
 import type { VdpRegion } from "@ai-gen-reverser/extractor/core/vdp.js";
 
 config();
@@ -87,6 +89,7 @@ const KNOWN_COMMANDS = new Set([
   "diff-bench",
   "corpus",
   "code-map",
+  "extract-vdp-assets",
   "render-vdp",
   "render-audio",
   "web",
@@ -144,6 +147,8 @@ Usage:
     (Этап 9.7: корпусный прогон ROM — старт/меню/геймплей, отчёт rom-corpus, опционально оракул, трассы и эталонные кадры в workspace/extracted/)
   node dist/index.js code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]
     (Этап 10.1: карта кода/данных без конфига — обход от векторов, JSR/JMP, jump-таблиц, fuzz-покрытие, границы функций, вызовы и кандидаты имён)
+  node dist/index.js extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace file] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]
+    (Этап 10.2: графика/спрайты/анимации/уровни/сцены из VDP-трассы — отчёт vdp-assets и PNG в extracted/<game>/vdp/)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
@@ -758,6 +763,153 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Code map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "extract-vdp-assets") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let frames: number | undefined;
+      let maxSteps: number | undefined;
+      let tracePath: string | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let maxScenes: number | undefined;
+      let maxSpriteFrames: number | undefined;
+      let maxAnimations: number | undefined;
+      let maxLevels: number | undefined;
+      let maxAnimationFrames: number | undefined;
+      let sheetWidth: number | undefined;
+      const intOptions = new Set([
+        "--frames",
+        "--max-steps",
+        "--max-scenes",
+        "--max-sprite-frames",
+        "--max-animations",
+        "--max-levels",
+        "--max-animation-frames",
+        "--sheet-width",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--region" || arg === "--trace" || intOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+          } else if (arg === "--trace") {
+            tracePath = trimmed;
+          } else {
+            if (!/^\d+$/.test(trimmed)) throw new Error(`${arg} must be a non-negative integer`);
+            const parsed = Number(trimmed);
+            if (arg === "--frames") frames = parsed;
+            else if (arg === "--max-steps") maxSteps = parsed;
+            else if (arg === "--max-scenes") maxScenes = parsed;
+            else if (arg === "--max-sprite-frames") maxSpriteFrames = parsed;
+            else if (arg === "--max-animations") maxAnimations = parsed;
+            else if (arg === "--max-levels") maxLevels = parsed;
+            else if (arg === "--max-animation-frames") maxAnimationFrames = parsed;
+            else if (arg === "--sheet-width") sheetWidth = parsed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (tracePath !== undefined && (frames !== undefined || maxSteps !== undefined)) {
+        throw new Error("--frames/--max-steps cannot be used with --trace");
+      }
+      const resolveWorkspaceInput = async (value: string, label: string): Promise<string> => {
+        if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
+        try {
+          return await resolveExistingInsideWorkspace(value, label);
+        } catch (cwdError) {
+          const candidate = path.resolve(getWorkspaceRoot(), value);
+          try {
+            return await resolveExistingInsideWorkspace(candidate, label);
+          } catch {
+            throw cwdError;
+          }
+        }
+      };
+      const absRom = await resolveWorkspaceInput(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const assetOptions = {
+        ...(maxScenes !== undefined ? { maxScenes } : {}),
+        ...(maxSpriteFrames !== undefined ? { maxSpriteFrames } : {}),
+        ...(maxAnimations !== undefined ? { maxAnimations } : {}),
+        ...(maxLevels !== undefined ? { maxLevels } : {}),
+        ...(maxAnimationFrames !== undefined ? { maxAnimationFrames } : {}),
+        ...(sheetWidth !== undefined ? { sheetWidth } : {}),
+      };
+      let analysis;
+      if (tracePath !== undefined) {
+        const absTrace = await resolveWorkspaceInput(tracePath, "--trace");
+        let trace;
+        try {
+          trace = parseHardwareTraceJson(fs.readFileSync(absTrace, "utf8"));
+        } catch (error) {
+          throw new Error(`invalid --trace HardwareTrace: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const romSha = crypto.createHash("sha256").update(rom).digest("hex");
+        if (rom.length !== trace.rom.size || romSha !== trace.rom.sha256) {
+          throw new Error("ROM does not match --trace (size or sha256 mismatch)");
+        }
+        analysis = analyzeVdpTraceAssets(trace, { ...assetOptions, mode: "trace" });
+      } else {
+        analysis = extractVdpAssetsFromRom(rom, {
+          ...assetOptions,
+          ...(frames !== undefined ? { frames } : {}),
+          ...(maxSteps !== undefined ? { maxSteps } : {}),
+          region,
+        });
+      }
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "vdp", "vdp_assets.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      for (const file of analysis.files) {
+        const target = path.join(path.dirname(absOutput), ...file.path.split("/"));
+        const absTarget = await resolveExtractedOutputPath(target);
+        fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+        fs.writeFileSync(absTarget, file.png);
+      }
+      fs.writeFileSync(absOutput, `${JSON.stringify(analysis.report, null, 2)}\n`, "utf8");
+      const { report } = analysis;
+      console.log(`VDP assets saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Frames: ${report.summary.frames} (display ${report.summary.displayEnabledFrames}, blank ${report.summary.displayDisabledFrames})`,
+      );
+      console.log(
+        `Scenes: ${report.summary.scenes}, palettes: ${report.summary.palettes}, tiles: ${report.summary.tiles}, sprite frames: ${report.summary.spriteFrames}, animations: ${report.summary.animations}, levels: ${report.summary.levels}, images: ${report.summary.artifacts}`,
+      );
+      for (const scene of report.scenes) {
+        console.log(
+          `  ${scene.id}: frames ${scene.startFrame}..${scene.endFrame}, ${scene.width}x${scene.height}, ${scene.kind}, representative ${scene.representativeFrame} -> ${scene.image}`,
+        );
+      }
+      for (const animation of report.animations) {
+        console.log(
+          `  ${animation.id}: slot ${animation.slot}, frames ${animation.startFrame}..${animation.endFrame}, ${animation.frames.length} key frame(s), loop ${animation.loop}`,
+        );
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`VDP assets failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

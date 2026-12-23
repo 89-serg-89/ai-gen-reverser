@@ -28,6 +28,7 @@
     "diff-bench": "node dist/index.js diff-bench",
     "corpus": "node dist/index.js corpus",
     "code-map": "node dist/index.js code-map",
+    "extract-vdp-assets": "node dist/index.js extract-vdp-assets",
     "web": "node dist/index.js web",
     "remake": "node dist/index.js remake",
     "export-remake-pack": "node dist/index.js export-remake-pack",
