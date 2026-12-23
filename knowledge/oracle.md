@@ -183,12 +183,29 @@ node dist/index.js oracle "./workspace/roms/dune/Dune - The Battle for Arrakis (
 `codeCoverage.available = false` (libretro не отдаёт исполненные PC). CLI: `oracle ... --trace`.
 Трасса детерминирована и валидируется той же zod-схемой, что и трасса встроенного эмулятора.
 
+## Дифференциальный стенд и кэш эталонных трасс (Этап 9.6)
+
+`services/extractor/src/oracle/differential-bench.ts` запускает оракул и `runM68kEmulator` на одном
+ROM/вводе и возвращает отчёт `differential-bench` v1: первый расходящийся кадр (SHA-256 RGBA),
+RAM-diff по снимкам (диапазоны/первое смещение/усечение), звуковой diff (общий PCM, покадровые
+PCM-хеши, метрики RMS/peak/mean/max и выравнивание по лучшему лагу ±`maxLagSamples`). Эталонная
+трасса кэшируется локально в gitignored `workspace/traces/oracle-cache/<sha256>.json` (формат
+`oracle-trace-cache` v1; ключ включает пин `ORACLE_SPEC`, ROM, кадры, нормализованный ввод и
+снимки; валидация base64↔size↔SHA-256, атомарная запись, `--no-cache` отключает кэш,
+`--cache-dir` только внутри `workspace/traces/`). RAM-снимки оракула на кадре `f` сравниваются с
+эмулятором на `atFrame = f + 1`; байты work RAM совпадают по порядку (проверено на Dune). Ввод
+RetroPad маппится в активный-low байт 3-кнопочного контроллера (без `start/select/x/y/l/r`).
+CLI: `diff-bench <rom> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache]
+[--cache-dir path] [--max-steps n] [--output path]`; отчёт только в `workspace/extracted/`.
+Детали формата/ограничений и тесты — `knowledge/differential-bench.md`, `tests/differential-bench.test.ts`.
+
 ## Ограничения
 
 - Это **эталон**, а не наш эмулятор: формат `HardwareTrace` реализован в 9.5 (и для оракула, и
-  для встроенного эмулятора), дифференциальный стенд (9.6) и корпусный прогон (9.7) появятся
-  позже; в 9.1 фиксируются контракт запуска/пин/вывод, в 9.4 — точечная сверка PCM на
-  синтетических probe-ROM (PSG, Z80 handshake, DAC YM2612).
+  для встроенного эмулятора), дифференциальный стенд — в 9.6 (кэш трасс в `workspace/traces/`,
+  отчёт `differential-bench`), корпусный прогон (9.7) — следующий шаг; в 9.1 фиксируются
+  контракт запуска/пин/вывод, в 9.4 — точечная сверка PCM на синтетических probe-ROM (PSG,
+  Z80 handshake, DAC YM2612).
 - Моделируется стандартный Genesis/Mega Drive (ядро поддерживает также SMS/GG, но интерфейс
   9.1 рассчитан на Genesis; для других систем нужны отдельные проверки).
 - Поддерживаются пиксельные форматы libretro `0RGB1555`, `XRGB8888`, `RGB565` (Genesis Plus GX

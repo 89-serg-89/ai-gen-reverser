@@ -306,9 +306,10 @@ AC-спада после выравнивания по пику, корреля�
 **Ограничения 9.4.** YM2612/PSG — sample-based детерминированная модель, а не такт-в-такт кремний
 (SSG-EG, CH3 special mode/CSM, точные LFO/огибающие упрощены); Z80/M68k-такты приближённые;
 побитовое совпадение PCM с оракулом не гарантируется (сравнение по форме/амплитуде/частоте после
-выравнивания); полный дифференциальный звуковой стенд — этап 9.6. Обмен с реальной игрой Dune в
-420 кадрах достигает Z80-драйвера, но автоматическая сверка музыкального вывода Dune с оракулом
-отложена до 9.6.
+выравнивания); полный дифференциальный стенд реализован в 9.6 (`knowledge/differential-bench.md`,
+`services/extractor/src/oracle/differential-bench.ts`, CLI `diff-bench`). На локальном прогоне Dune
+120 кадров PCM эмулятора ещё тише эталона (RMS 0 против ~41) — стенд фиксирует это как
+диагностируемый разрыв, а не как ошибку запуска.
 
 ## Связанные модули
 
@@ -322,4 +323,5 @@ AC-спада после выравнивания по пику, корреля�
 - `services/extractor/src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией,
   `vdpRegion`/`captureVdpFrames`/`includeVdpMemory` и записью JSON в `workspace/extracted/`;
 - `services/extractor/src/core/m68k.ts` — детерминированный перевод M68k→TS (Этап 5.1);
+- `services/extractor/src/oracle/differential-bench.ts` — дифференциальный стенд «эмулятор vs оракул», кэш эталонных трасс и CLI `diff-bench` (Этап 9.6, `knowledge/differential-bench.md`);
 - `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md`, `knowledge/vdp-registers.md` — соглашения по логике, VDP и шаблонам.

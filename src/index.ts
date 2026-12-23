@@ -38,6 +38,11 @@ import {
   getOracleInstallationStatus,
   runOracle,
 } from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
+import {
+  DEFAULT_DIFFERENTIAL_FRAMES,
+  runDifferentialBench,
+  type DifferentialBenchReport,
+} from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 import { stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
@@ -68,6 +73,7 @@ const KNOWN_COMMANDS = new Set([
   "oracle",
   "emulate",
   "hardware-trace",
+  "diff-bench",
   "render-vdp",
   "render-audio",
   "web",
@@ -119,6 +125,8 @@ Usage:
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
   node dist/index.js hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]
     (Этап 9.5: версионируемый HardwareTrace — дельты VDP/звука, ввод, снимки RAM, покрытие кода)
+  node dist/index.js diff-bench <rom-path> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir path] [--max-steps n] [--output path]
+    (Этап 9.6: дифференциальный стенд «наш эмулятор vs эталон» — первый расходящийся кадр, RAM-diff, звуковой diff; кэш эталонных трасс в workspace/traces/)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
@@ -722,6 +730,13 @@ async function main(): Promise<void> {
       }
     }
     return;
+  }
+
+  if (command === "diff-bench" && !romPath) {
+    console.error(
+      "Usage: diff-bench <rom-path> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir path] [--max-steps n] [--output path]",
+    );
+    process.exit(1);
   }
 
   if (!romPath) {
@@ -1365,6 +1380,146 @@ async function main(): Promise<void> {
         }
       } catch (error) {
         console.error(`Hardware trace failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      break;
+    }
+    case "diff-bench": {
+      messageBus.log("Main", "info", "Running differential bench...");
+      try {
+        const args = process.argv.slice(4);
+        let frames: number | undefined;
+        let inputPath: string | undefined;
+        let snapshotFrames: number[] | undefined;
+        let region: VdpRegion = "ntsc";
+        let useCache = true;
+        let cacheDir: string | undefined;
+        let maxSteps: number | undefined;
+        let outputPath: string | undefined;
+        const parseSnapshotList = (value: string): number[] => {
+          if (value.trim().length === 0) throw new Error("--snapshot requires a comma-separated list of frames");
+          return value.split(",").map((part) => {
+            const trimmed = part.trim();
+            if (!/^\d+$/.test(trimmed)) {
+              throw new Error(`--snapshot expects non-negative integer frames (got '${part}')`);
+            }
+            return Number(trimmed);
+          });
+        };
+        for (let index = 0; index < args.length; index++) {
+          const arg = args[index];
+          if (arg === "--no-cache") {
+            useCache = false;
+          } else if (arg === "--input" || arg === "--snapshot" || arg === "--region" || arg === "--cache-dir" || arg === "--max-steps" || arg === "--output") {
+            const value = args[++index];
+            if (value === undefined || value.trim().length === 0) {
+              throw new Error(`${arg} requires a non-empty value`);
+            }
+            const trimmed = value.trim();
+            if (arg === "--input") inputPath = trimmed;
+            else if (arg === "--snapshot") snapshotFrames = parseSnapshotList(trimmed);
+            else if (arg === "--region") {
+              if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+              region = trimmed;
+            } else if (arg === "--cache-dir") cacheDir = trimmed;
+            else if (arg === "--max-steps") {
+              if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > 50_000_000) {
+                throw new Error("--max-steps must be an integer in 1..50000000");
+              }
+              maxSteps = Number(trimmed);
+            } else outputPath = trimmed;
+          } else if (arg.startsWith("--")) {
+            throw new Error(`unknown option ${arg}`);
+          } else if (frames === undefined) {
+            if (!/^\d+$/.test(arg) || Number(arg) < 1 || Number(arg) > 600) {
+              throw new Error("frames must be an integer in 1..600");
+            }
+            frames = Number(arg);
+          } else {
+            throw new Error(`unexpected argument ${arg}`);
+          }
+        }
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        let input: unknown;
+        if (inputPath) {
+          const absInput = await resolveExistingInsideWorkspace(inputPath, "--input");
+          try {
+            input = JSON.parse(fs.readFileSync(absInput, "utf8"));
+          } catch (error) {
+            throw new Error(`failed to parse --input JSON: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        let absOutput: string | null = null;
+        if (outputPath !== undefined) {
+          absOutput = await resolveExtractedOutputPath(outputPath);
+          if (!/\.json$/i.test(absOutput)) throw new Error("--output must end with .json");
+        }
+        const report: DifferentialBenchReport = await runDifferentialBench({
+          rom,
+          frames: frames ?? DEFAULT_DIFFERENTIAL_FRAMES,
+          ...(input !== undefined ? { input } : {}),
+          ...(snapshotFrames !== undefined ? { snapshotFrames } : {}),
+          region,
+          ...(maxSteps !== undefined ? { maxSteps } : {}),
+          useCache,
+          ...(cacheDir !== undefined ? { cacheDir } : {}),
+        });
+        console.log(
+          `Differential bench: ai-gen-reverser vs ${report.oracle.engine} (${report.oracle.id}, ${report.oracle.libraryVersion})`,
+        );
+        console.log(`ROM: ${report.rom.size} bytes, sha256 ${report.rom.sha256}`);
+        console.log(
+          `Frames: ${report.frames.requested} requested, ${report.frames.compared} compared, ${report.frames.matched} matched`,
+        );
+        const divergence = report.frames.firstDivergence;
+        if (divergence) {
+          const describeSide = (side: DifferentialBenchReport["frames"]["entries"][number]["oracle"]): string =>
+            side ? `${side.width}x${side.height} sha256 ${side.sha256}` : "missing";
+          console.log(
+            `First diverging frame: ${divergence.frame} (oracle ${describeSide(divergence.oracle)}; emulator ${describeSide(divergence.emulator)})`,
+          );
+        } else {
+          console.log("First diverging frame: none");
+        }
+        console.log(
+          `Emulator: stop ${report.emulator.stopReason}, ${report.emulator.frames} frame(s), ${report.emulator.steps} step(s), ${report.emulator.cycles} cycle(s), ${report.emulator.capturedFrames} captured frame(s)`,
+        );
+        console.log(
+          `RAM diff: ${report.ram.snapshots.length} snapshot(s), first divergent frame ${report.ram.firstDivergentFrame ?? "none"}, ${report.ram.totalDifferingBytes} differing byte(s)`,
+        );
+        for (const snapshot of report.ram.snapshots) {
+          const rangesNote = snapshot.rangesTruncated ? ", ranges truncated" : "";
+          const firstNote = snapshot.firstDifference !== null ? `, first at ${snapshot.firstDifference}` : "";
+          console.log(
+            `  Snapshot frame ${snapshot.frame}: ${snapshot.status}, ${snapshot.differingBytes} differing byte(s), ${snapshot.ranges.length} range(s)${firstNote}${rangesNote}`,
+          );
+        }
+        console.log(
+          `Audio: oracle ${report.audio.oracle.frames} sample(s) @ ${report.audio.oracle.sampleRate} Hz sha256 ${report.audio.oracle.sha256}; emulator ${report.audio.emulator.frames} sample(s) @ ${report.audio.emulator.sampleRate} Hz sha256 ${report.audio.emulator.sha256}; equal: ${report.audio.equal ? "yes" : "no"}`,
+        );
+        console.log(`Audio first diverging frame: ${report.audio.firstDivergingFrame ?? "none"}`);
+        console.log(
+          `PCM diff: compared ${report.audio.pcm.comparedFrames} frame(s), differing ${report.audio.pcm.differingSampleFrames}, max delta ${report.audio.pcm.maxAbsDelta}, RMS oracle ${report.audio.pcm.rmsOracle} / emulator ${report.audio.pcm.rmsEmulator}, best lag ${report.audio.pcm.alignment.bestLagSamples} sample(s) (correlation ${report.audio.pcm.alignment.correlation})`,
+        );
+        const cacheState = !report.cache.enabled
+          ? "disabled"
+          : report.cache.hit
+            ? "hit"
+            : report.cache.written
+              ? "miss (written)"
+              : "miss";
+        console.log(
+          `Oracle cache: ${cacheState}${report.cache.file ? ` ${report.cache.file}` : ""} (key ${report.cache.key})`,
+        );
+        for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+        if (absOutput) {
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+          console.log(`Differential report saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+      } catch (error) {
+        console.error(`Differential bench failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
       break;
