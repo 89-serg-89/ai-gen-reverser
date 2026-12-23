@@ -38,6 +38,9 @@ import {
   getOracleInstallationStatus,
   runOracle,
 } from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
+import { PNG } from "pngjs";
+import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
+import type { VdpRegion } from "@ai-gen-reverser/extractor/core/vdp.js";
 
 config();
 
@@ -63,6 +66,7 @@ const KNOWN_COMMANDS = new Set([
   "search-knowledge",
   "oracle",
   "emulate",
+  "render-vdp",
   "web",
   "remake",
   "export-remake-pack",
@@ -110,6 +114,8 @@ Usage:
     (Этап 9.1: dev-only headless-эталон Genesis Plus GX (WASM, не входит в продукт): кадры/звук/RAM/VRAM для сверки)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
+  node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
+    (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js web [port] [host]
     (менеджер распакованных игр: workspace/extracted — игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
   node dist/index.js remake [game]
@@ -1214,6 +1220,106 @@ async function main(): Promise<void> {
         console.log(`Table '${table.id}': ${table.count} row(s), ${table.fields.length} field(s) at ${table.address}`);
       }
       if (data.savedPath) console.log(`Data tables saved: workspace/${formatWorkspacePath(data.savedPath)}`);
+      break;
+    }
+    case "render-vdp": {
+      messageBus.log("Main", "info", "Running VDP render...");
+      try {
+        if (!romPath) {
+          console.error("Usage: render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]");
+          process.exit(1);
+        }
+        const positionals: string[] = [];
+        let region: VdpRegion = "ntsc";
+        const rawArgs = process.argv.slice(4);
+        for (let i = 0; i < rawArgs.length; i++) {
+          const arg = rawArgs[i];
+          if (arg === "--region") {
+            const value = rawArgs[i + 1];
+            if (value !== "ntsc" && value !== "pal") {
+              console.error("--region must be 'ntsc' or 'pal'");
+              process.exit(1);
+            }
+            region = value;
+            i++;
+          } else if (arg.startsWith("--")) {
+            console.error(`Unknown option: ${arg}`);
+            process.exit(1);
+          } else {
+            positionals.push(arg);
+          }
+        }
+        let frames = 1;
+        if (positionals[0] !== undefined) {
+          if (!/^\d+$/.test(positionals[0]) || Number(positionals[0]) < 1 || Number(positionals[0]) > 600) {
+            console.error("frames must be an integer in 1..600");
+            process.exit(1);
+          }
+          frames = Number(positionals[0]);
+        }
+        let absOutput: string | null = null;
+        if (positionals.length > 2) {
+          console.error(`Unexpected argument: ${positionals[2]}`);
+          process.exit(1);
+        }
+        if (positionals[1] !== undefined) {
+          absOutput = await resolveExtractedOutputPath(positionals[1]);
+          if (!/\.png$/i.test(absOutput)) {
+            console.error("output-path must end with .png");
+            process.exit(1);
+          }
+        }
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        const maxSteps = Math.min(50_000_000, frames * 50000 + 1000);
+        const result = runM68kEmulator(rom, {
+          exceptionMode: "vector",
+          sentinelReturn: false,
+          maxSteps,
+          maxFrames: frames,
+          traceLimit: 0,
+          vdpRegion: region,
+          captureVdpFrames: [frames - 1],
+        });
+        const vdp = result.vdp;
+        console.log(
+          `VDP: ${vdp.region.toUpperCase()} ${vdp.activeWidth}x${vdp.activeHeight} (${vdp.h40 ? "H40" : "H32"}/${
+            vdp.v30 ? "V30" : "V28"
+          }), display ${vdp.flags.displayEnabled ? "on" : "off"}${
+            vdp.flags.shadowHighlight ? ", shadow/highlight" : ""
+          }, status ${vdp.status.toString(16).padStart(4, "0")}`,
+        );
+        console.log(
+          `VDP timing: frame ${vdp.frame}, line ${vdp.line}/${vdp.linesPerFrame}, cycles ${vdp.cycles} (${vdp.cyclesPerLine}/line), V ${vdp.vCounter}, H ${vdp.hCounter}`,
+        );
+        console.log(
+          `VDP DMA: transfers ${vdp.dma.transfers}, fills ${vdp.dma.fillOps}, copies ${vdp.dma.copyOps}, words ${vdp.dma.wordsTransferred}`,
+        );
+        console.log(
+          `VDP interrupts: vblank ${vdp.interrupts.vblankCount}, hblank ${vdp.interrupts.hblankCount}; emulator stop: ${result.stopReason} after ${result.steps} step(s), ${result.frames} frame(s)`,
+        );
+        const frame = result.vdpFrames[0];
+        if (!frame) {
+          console.error(`No frame captured (stop: ${result.stopReason}, steps: ${result.steps})`);
+          process.exit(1);
+        }
+        console.log(
+          `Frame ${frame.frame}: ${frame.width}x${frame.height} RGBA, display ${frame.displayEnabled ? "on" : "off"}, sprite overflow ${
+            frame.spriteOverflow ? 1 : 0
+          }, collision ${frame.spriteCollision ? 1 : 0}`,
+        );
+        if (absOutput) {
+          const rgba = Buffer.from(frame.rgbaBase64, "base64");
+          const png = new PNG({ width: frame.width, height: frame.height });
+          png.data = rgba;
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, PNG.sync.write(png));
+          console.log(`VDP frame saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+      } catch (error) {
+        console.error(`VDP render failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       break;
     }
     case "emulate": {

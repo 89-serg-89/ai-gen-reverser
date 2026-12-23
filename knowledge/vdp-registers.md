@@ -236,3 +236,19 @@ JSON валидируется `spriteAtlasSchema` (`packages/contracts/src/remak
 - Сложные форматы спрайтов/уровней конкретной игры (Dune) подключаются через
   `definitions`, `metatiles`/`levels` и существующие декодеры сжатия; автоопределение
   адресов уровней и формата — нет.
+
+## Этап 9.3: исполняемая модель VDP (эмулятор и оракул)
+
+Для проверки гипотез и сверки с эталоном аппаратный VDP реализован в
+`services/extractor/src/core/vdp.ts` (`GenesisVdp`, `renderVdpFrame`,
+`packCramWord`/`unpackCramWord`, `vdpColorToRgb`): регистры 0..23 (включая HInt-счётчик
+`reg10` и HScroll-маски `reg11 & 3`, 2-cell VScroll `reg11 & 4`, H40/`reg12 & 1`,
+shadow/highlight `reg12 & 8`), VRAM 64КБ/CRAM 64×9 бит/VSRAM 40 слов, порты
+data/control/status/HV, DMA (68k→VDP с 128-КБ окном, fill, copy), H/V-счётчики,
+VBlank (IRQ уровня 6) и HBlank (IRQ уровня 4), растеризация активной области
+(320/256×224/240) из состояния: плоскости A/B, H/V-scroll, окно (split X/Y,
+полная строка/полоса), SAT со спрайтами (лимиты 20/16 на строку, 320/256 пикселей,
+маска X=0, overflow/collision), приоритеты слоёв, shadow/highlight и left-column
+blanking. Модель подключена к `GenesisMemory`/`runM68kEmulator`/`EmulatorStateTool`
+и CLI `render-vdp`; подробности и ограничения (приближённые такты/HV-тайминг,
+нет Z80/YM/PSG до 9.4) — `knowledge/emulator.md`.

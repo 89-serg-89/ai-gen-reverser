@@ -10,6 +10,7 @@ export * from "./core/llm-provider.js";
 export * from "./core/logic.js";
 export * from "./core/m68k.js";
 export * from "./core/m68k-emulator.js";
+export * from "./core/vdp.js";
 export * from "./core/remake-logic.js";
 export * from "./core/logic-bridge.js";
 export * from "./core/message-bus.js";

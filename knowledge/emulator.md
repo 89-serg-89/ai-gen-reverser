@@ -143,7 +143,9 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - **STOP:** в vector-режиме переводит CPU в `stopped` (инструкции не исполняются до приемлемого
   прерывания; `step()` возвращает строку `stopped (waiting for interrupt)`). `runM68kEmulator`
   завершает прогон `stopReason: "stop"`, только если в `options.interrupts` не осталось будущих
-  запросов; иначе шаги простоя идут до `atStep`/`atFrame` и запланированное прерывание будит CPU.
+  запросов и не включены принимаемые (по маске SR) источники VDP (VInt `reg1 & 0x20` — уровень 6,
+  HInt `reg0 & 0x10` — уровень 4); иначе шаги простоя идут до запланированного прерывания/кадрового
+  лимита и будят CPU (в т.ч. по VBlank VDP в `vector`-режиме).
   `RTE/STOP` доступны только supervisor; `RESET` — привилегированная no-op для CPU (внешние
   устройства не сбрасываются).
 - **Привилегии:** в user-режиме запрещены `MOVE to SR`, `ORI/ANDI/EORI to SR`, `RESET`, `STOP`, `RTE`,
@@ -166,15 +168,94 @@ address error из-за случайного нечётного EA, пропус
 Циклы в наборе не проверяются: такты нашего CPU по-прежнему приближённые.
 
 **Ограничения.** Только MC68000 (нет 68010/68020: `CHK.L`, масштабирование индекса и full extension,
-VBR, format-кадры, MMU/FPU); внешний bus error не моделируется; VDP/Z80/YM — этапы 9.3+;
-SSW/PC address-error кадра — собственная детерминированная модель, а не побитовая копия MAME.
+VBR, format-кадры, MMU/FPU); внешний bus error не моделируется; Z80/YM/PSG — этап 9.4 (VDP — этап 9.3 в
+`vdp.ts`); SSW/PC address-error кадра — собственная детерминированная модель, а не побитовая копия MAME.
+
+## Этап 9.3: VDP (регистры, память, DMA, H/V-счётчики, прерывания, растеризация)
+
+`services/extractor/src/core/vdp.ts` — браузерно-безопасный детерминированный Genesis VDP
+(`GenesisVdp`, `renderVdpFrame`, `packCramWord`/`unpackCramWord`, `vdpColorToRgb`). Подключён к
+`GenesisMemory` (порты `0xC00000..0xC0001F`) и `runM68kEmulator`.
+
+**Порты и память.** Регистры 0..23 (`writeControl(0x8000|reg<<8|value)`); data-порт
+(`0xC00000`) пишет/читает VRAM 64 КБ (big-endian слова, нечётный адрес меняет байты местами),
+CRAM 64×9 бит (упаковка `BBB0GGG0RRR0` ↔ `BBBGGGRRR`) и VSRAM (40 слов, читаются с маской `0x7FF`);
+автоинкремент `reg15`; control-порт (`0xC00004`) принимает 16-битные слова команды (регистр/адрес/код,
+DMA-бит `0x20` при `reg1 & 0x10`), status-порт — статус, HV-счётчик (`0xC00008`) — `(V<<8)|H`.
+Коды доступа: VRAM read/write (0x00/0x01), CRAM read/write (0x08/0x03), VSRAM read/write
+(0x04/0x05), 8-битное чтение VRAM (0x0C). Как и в железе, второй слово-контроль включается только
+в Mode 5 (`reg1 & 0x04`), регистры 24..31 зеркалируют 0..7.
+
+**DMA.** `reg23[7:6]`: `00/01` — 68k→VRAM/CRAM/VSRAM (источник `((reg23 & 0x7F) << 17) |
+((reg22:21) << 1)`, 128-КБ окно источника, длина `reg20:19` слов, 0 = 0x10000); `10` — VRAM/CRAM/VSRAM
+fill (запускается следующей записью data-порта: для VRAM байт = старший байт слова, длина — число
+итераций с шагом автоинкремента); `11` — VRAM copy (побайтово, источник `reg22:21`, шаг назначения —
+автоинкремент). DMA выполняется синхронно при записи команды/данных, обновляет `reg21:22` и обнуляет
+длину, статистика — `vdp.dma` (`transfers`, `fillOps`, `copyOps`, `wordsTransferred`).
+
+**Тайминг, счётчики, прерывания.** Время идёт через `vdp.advance(deltaCycles)` из шага CPU
+(общие границы кадров с эмулятором: NTSC 262 строки / PAL 313 строк, `cyclesPerFrame` по умолчанию
+127856). H/V-счётчики и `vCounter` вычисляются из номера строки/такта внутри строки (с заворотом
+V-счётчика NTSC/PAL и режимом V30 по `reg1 & 0x08`); H-счётчик/тайминг HBlank — приближённая линейная
+модель (не такт-в-такт кремний). VBlank на строке 224/240: флаг `vblankPending` (бит 7 статуса),
+активность VBlank (бит 3), при `reg1 & 0x20` — IRQ уровня 6; HBlank: счётчик `reg10` (каждые
+`reg10+1` строк), при `reg0 & 0x10` — IRQ уровня 4. Чтение статуса очищает SOVR/SCOL и ожидающие
+флаги; подтверждение принятого исключения (`vdp.acknowledgeInterrupt(level)`) снимает
+VInt/HInt-флаг и возвращает следующий уровень. `runM68kEmulator` в `vector`-режиме сам выставляет
+`state.setInterrupt(level)` и подтверждает прерывания VDP по доставленным исключениям.
+
+**Спрайты.** SAT по `reg5 & 0x7F << 9` (8-байтные записи, связный список по link): Y/X — 9 бит
+(-128), размеры 1..4×1..4 тайлов, column-major порядок тайлов, hflip/vflip на весь спрайт, палитра,
+приоритет; лимиты 20 спрайтов/строку в H40 и 16 в H32, 80/64 записей, 320/256 пикселей/строку
+(частичный спрайт на пределе рисуется целыми 8-пиксельными колонками); маска X=0 после спрайта с
+X≠0 скрывает последующие; overflow/коллизия считаются и при построчном `advance`, и в
+`renderFrame` (результат `spriteOverflow`/`spriteCollision`).
+
+**Растеризация.** `renderFrame(frame?)` → `VdpRenderedFrame` (`width`/`height` 320/256×224/240, RGBA8):
+display off — backdrop из `reg7`; плоскости A/B (размеры 32/64/128 из `reg16`, scroll H/V, per-line
+HScroll с режимами `reg11 & 3` = 0/1/2/3: один/8-цикл/8-строчный/построчный, 2-cell VScroll
+`reg11 & 4` по VSRAM), окно (split X/Y, полная строка/полоса, L-форма), left-column blanking
+`reg0 & 0x20`, приоритеты (спрайт/Plane A/Window/Plane B/backdrop + бит 15), палитровые линии 0..3,
+flips, shadow/highlight (`reg12 & 0x08`: затемнение/подсветка; в S/H учитывается priority-бит тайлов
+плоскостей A/B, включая прозрачные пиксели; спец-цвета спрайтов палитры 3 — 14 подсветка, 15 тень;
+цвет 14 обычных палитр не затемняется; лимит пикселей спрайтов 320/256 также выставляет overflow). Цвет — 4-битные уровни
+normal/shadow/highlight, перевод в RGB8 (`vdpColorToRgb`).
+
+**Результат эмулятора.** `runM68kEmulator`/`EmulatorStateTool`/`emulate_m68k` получили
+`vdpRegion: "ntsc" | "pal"` (по умолчанию `ntsc`), `captureVdpFrames` (номера завершённых кадров для
+растеризации; в результате `vdpFrames[]` с RGBA в base64 и флагами), `includeVdpMemory` (base64
+VRAM/CRAM/VSRAM в `vdpMemory`), а также всегда `vdp` — сводку (`VdpStateSummary`: регион, кадр/строка/
+такты, H/V, размеры, статус, регистры, DMA, прерывания, флаги). CLI `render-vdp <rom> [frames]
+[output-path] [--region ntsc|pal]` прогоняет ROM на N кадрах и сохраняет PNG кадр (только внутри
+`workspace/extracted/`) с печатью сводки VDP.
+
+**Проверка.** `tests/vdp.test.ts`: порты/регистры/VRAM/CRAM/VSRAM/автоинкремент/чтение, H/V-счётчики
+NTSC/PAL, статус и сброс флагов, VBlank (уровень 6) и HBlank (уровень 4), DMA 68k→VRAM/CRAM/RAM,
+128-КБ окно, fill/copy, disable; рендер backdrop/плоскостей A/B/палитр/flip/приоритетов, HScroll
+режимов и VSRAM (включая 2-cell), окно (X/Y/L-форма), спрайты (размеры/column-major/flip/палитра/
+цепочка/маска/overflow/collision/приоритет), shadow/highlight, левой колонки blanking, детерминизм;
+интеграция с `GenesisMemory`/`runM68kEmulator`: VBlank и HBlank прерывания в `vector`-режиме
+(обработчики в ROM), снятие кадра, повторный прогон идентичен, валидация параметров. Локально
+проверена сверка с dev-оракулом (Genesis Plus GX): на кадре 119 Dune VRAM совпал побайтно (с учётом
+word-swap внутреннего layout оракула), маска непрозрачных пикселей кадра — 100%, различие цветов —
+только шкала 4-bit→5/6-bit RGB565 оракула и другой шаг палитровой анимации из-за приближённых тактов
+CPU. Синтетический probe-ROM (палитра/тайлы/плоскость) даёт совпадение всех пикселей по компонентам.
+
+**Ограничения 9.3.** Нет Z80/YM2612/PSG (этап 9.4); такты инструкций и H/V-тайминг приближённые
+(нет построчной FIFO-задержки, точного HBlank-окна, interlace mode 2/режима 448 строк);
+DMA синхронный (нет флага busy на время передачи, нет тайминга занятости шины); per-tile HScroll
+(режим 0x03) трактуется как per-line по таблице GPGX-маски; тени/подсветка — по документированным
+правилам без промежуточных LUT-квирков; формат кадра — активная область без overscan (320/256×224/240).
+Для сверки с оракулом в 9.5–9.6 потребуется нормализовать цветовую шкалу и тайминг CPU/VDP.
 
 ## Связанные модули
 
 - `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата);
+- `services/extractor/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3);
 - `tests/m68k-cpu-full.test.ts`, `tests/m68k-standard-suite.test.ts`, `tests/helpers/m68000-suite.ts` — тесты 9.2;
+- `tests/vdp.test.ts` — тесты VDP и интеграции с эмулятором (9.3);
 - `scripts/fetch-m68000-vectors.mjs` — загрузка стандартных векторов SingleStepTests/m68000;
-- `services/extractor/src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией и
-  записью JSON в `workspace/extracted/`;
+- `services/extractor/src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией,
+  `vdpRegion`/`captureVdpFrames`/`includeVdpMemory` и записью JSON в `workspace/extracted/`;
 - `services/extractor/src/core/m68k.ts` — детерминированный перевод M68k→TS (Этап 5.1);
-- `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md` — соглашения по логике и шаблонам.
+- `knowledge/m68k-to-ts.md`, `knowledge/logic-patterns.md`, `knowledge/vdp-registers.md` — соглашения по логике, VDP и шаблонам.

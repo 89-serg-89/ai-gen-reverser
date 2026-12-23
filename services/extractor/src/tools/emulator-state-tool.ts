@@ -16,6 +16,7 @@ import {
   type M68kExceptionMode,
   type M68kStopReason,
 } from "../core/m68k-emulator.js";
+import type { VdpRegion, VdpStateSummary } from "../core/vdp.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export const DEFAULT_EMULATOR_STEPS = 1000;
@@ -135,7 +136,44 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
       sr: hex(exception.sr, 4),
       ...(exception.level !== undefined ? { level: exception.level } : {}),
     })),
+    vdp: formatVdpSummary(result.vdp),
+    vdpFrames: result.vdpFrames.map((frame) => ({
+      frame: frame.frame,
+      width: frame.width,
+      height: frame.height,
+      rgbaBase64: frame.rgbaBase64,
+      displayEnabled: frame.displayEnabled,
+      shadowHighlight: frame.shadowHighlight,
+      h40: frame.h40,
+      spriteOverflow: frame.spriteOverflow,
+      spriteCollision: frame.spriteCollision,
+    })),
+    ...(result.vdpMemory !== undefined ? { vdpMemory: result.vdpMemory } : {}),
     warnings: result.warnings,
+  };
+}
+
+function formatVdpSummary(vdp: VdpStateSummary) {
+  return {
+    region: vdp.region,
+    frame: vdp.frame,
+    line: vdp.line,
+    cycles: vdp.cycles,
+    cyclesIntoLine: vdp.cyclesIntoLine,
+    cyclesPerLine: vdp.cyclesPerLine,
+    cyclesPerFrame: vdp.cyclesPerFrame,
+    linesPerFrame: vdp.linesPerFrame,
+    hCounter: hex(vdp.hCounter, 2),
+    vCounter: hex(vdp.vCounter, 2),
+    activeWidth: vdp.activeWidth,
+    activeHeight: vdp.activeHeight,
+    h40: vdp.h40,
+    v30: vdp.v30,
+    status: hex(vdp.status, 4),
+    registers: vdp.registers.map((value, index) => `${index.toString(16)}:${hex(value, 2)}`),
+    dma: vdp.dma,
+    interrupts: vdp.interrupts,
+    flags: vdp.flags,
   };
 }
 
@@ -272,6 +310,22 @@ export class EmulatorStateTool implements Tool {
           },
           required: ["level"],
         },
+      },
+      vdpRegion: {
+        type: "string",
+        enum: ["ntsc", "pal"],
+        description: "Этап 9.3: регион VDP (ntsc по умолчанию; pal — 313 строк, флаг PAL в статусе)",
+      },
+      captureVdpFrames: {
+        type: "array",
+        description:
+          "Этап 9.3: номера завершённых кадров VDP, для которых растеризовать кадр (RGBA base64 в результате vdpFrames; до 8 кадров)",
+        items: { type: "number" },
+        maxItems: 8,
+      },
+      includeVdpMemory: {
+        type: "boolean",
+        description: "Этап 9.3: включить снимок VRAM/CRAM/VSRAM (base64) в результат vdpMemory",
       },
       outputPath: {
         type: "string",
@@ -596,6 +650,34 @@ export class EmulatorStateTool implements Tool {
       }
     }
 
+    let vdpRegion: VdpRegion = "ntsc";
+    if (args.vdpRegion !== undefined) {
+      if (args.vdpRegion !== "ntsc" && args.vdpRegion !== "pal") {
+        return fail("vdpRegion must be 'ntsc' or 'pal'");
+      }
+      vdpRegion = args.vdpRegion;
+    }
+
+    let captureVdpFrames: number[] | undefined;
+    if (args.captureVdpFrames !== undefined) {
+      if (!Array.isArray(args.captureVdpFrames)) return fail("captureVdpFrames must be an array");
+      if (args.captureVdpFrames.length > 8) return fail("captureVdpFrames supports at most 8 frames");
+      captureVdpFrames = [];
+      for (let i = 0; i < args.captureVdpFrames.length; i++) {
+        try {
+          captureVdpFrames.push(parseInteger(args.captureVdpFrames[i], `captureVdpFrames[${i}]`, 0, 100000));
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
+
+    let includeVdpMemory = false;
+    if (args.includeVdpMemory !== undefined) {
+      if (typeof args.includeVdpMemory !== "boolean") return fail("includeVdpMemory must be a boolean");
+      includeVdpMemory = args.includeVdpMemory;
+    }
+
     let absOut: string | null = null;
     if (args.outputPath !== undefined) {
       if (typeof args.outputPath !== "string" || args.outputPath.length === 0) {
@@ -628,6 +710,9 @@ export class EmulatorStateTool implements Tool {
         ...(memoryTrace !== undefined ? { memoryTrace } : {}),
         ...(exceptionMode !== "halt" ? { exceptionMode } : {}),
         ...(interrupts !== undefined ? { interrupts } : {}),
+        vdpRegion,
+        ...(captureVdpFrames !== undefined ? { captureVdpFrames } : {}),
+        ...(includeVdpMemory ? { includeVdpMemory } : {}),
       });
       const data = formatEmulatorResult(result);
 

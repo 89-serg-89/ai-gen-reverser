@@ -3,9 +3,21 @@
 // M68k-инструкции декодируются из сырых байт, обращения к VDP/Z80/контроллерам только логируются.
 // Оценка тактов приближённая и детерминированная (нужна для ограничения maxCycles).
 
+import {
+  GenesisVdp,
+  VDP_REG,
+  bytesToBase64,
+  renderVdpFrame,
+  type VdpRegion,
+  type VdpRenderedFrame,
+  type VdpStateSummary,
+} from "./vdp.js";
+
 const WORK_RAM_START = 0xff0000;
 const WORK_RAM_SIZE = 0x10000;
 const ADDRESS_MASK = 0xffffff;
+const VDP_ADDRESS_START = 0xc00000;
+const VDP_ADDRESS_END = 0xc0001f;
 
 export type M68kStopReason =
   | "returned"
@@ -150,6 +162,25 @@ export interface EmulatorMemoryTraceOptions {
   maxRecords?: number;
 }
 
+/** Этап 9.3: снятый кадр VDP (RGBA8 в base64). */
+export interface EmulatorVdpFrame {
+  frame: number;
+  width: number;
+  height: number;
+  rgbaBase64: string;
+  displayEnabled: boolean;
+  shadowHighlight: boolean;
+  h40: boolean;
+  spriteOverflow: boolean;
+  spriteCollision: boolean;
+}
+
+export interface GenesisMemoryOptions {
+  vdpRegion?: VdpRegion;
+  vdpCyclesPerFrame?: number;
+  vdp?: GenesisVdp;
+}
+
 export interface EmulatorOptions {
   /** Адрес старта (по умолчанию reset PC из вектора 0x4 ROM). */
   entryPoint?: number;
@@ -185,6 +216,12 @@ export interface EmulatorOptions {
   exceptionMode?: M68kExceptionMode;
   /** Этап 9.2: запросы прерываний (уровень 1..7) по шагам/кадрам. */
   interrupts?: EmulatorInterruptRequest[];
+  /** Этап 9.3: регион VDP (ntsc/pal; по умолчанию ntsc). */
+  vdpRegion?: VdpRegion;
+  /** Этап 9.3: номера завершённых кадров VDP, для которых растеризовать кадр. */
+  captureVdpFrames?: number[];
+  /** Этап 9.3: включить base64 VRAM/CRAM/VSRAM в результат `vdpMemory`. */
+  includeVdpMemory?: boolean;
 }
 
 export interface EmulatorRegistersSnapshot {
@@ -222,6 +259,11 @@ export interface EmulatorResult {
   memoryTraceTruncated: boolean;
   /** Этап 9.2: доставленные исключения и принятые прерывания. */
   exceptions: EmulatorExceptionRecord[];
+  /** Этап 9.3: сводка VDP и снятые кадры (по запросу captureVdpFrames). */
+  vdp: VdpStateSummary;
+  vdpFrames: EmulatorVdpFrame[];
+  /** Этап 9.3: снимок памяти VDP (только при includeVdpMemory). */
+  vdpMemory?: { vramBase64: string; cramBase64: string; vsramBase64: string };
   warnings: string[];
 }
 
@@ -321,6 +363,7 @@ export interface M68kMemoryBus {
 /**
  * Адресное пространство Genesis для эмулятора:
  * ROM (read-only, Uint8Array), work RAM 0xFF0000-0xFFFFFF (64KB),
+ * VDP (0xC00000-0xC0001F: data/control/status/HV, этап 9.3),
  * остальное — логируемые I/O-обращения (чтение = 0, кроме портов контроллеров).
  */
 export class GenesisMemory implements M68kMemoryBus {
@@ -330,10 +373,19 @@ export class GenesisMemory implements M68kMemoryBus {
   readonly ioWrites = new Map<string, IoAccess>();
   /** Состояние контроллеров (байт данных портов 0xA10003/05/07), инъекция ввода. */
   controllerState: [number, number, number] = [0, 0, 0];
+  /** Этап 9.3: VDP, доступный через порты 0xC00000..0xC0001F. */
+  readonly vdp: GenesisVdp;
   romWrites = 0;
 
-  constructor(rom: Uint8Array) {
+  constructor(rom: Uint8Array, options: GenesisMemoryOptions = {}) {
     this.rom = rom;
+    this.vdp =
+      options.vdp ??
+      new GenesisVdp({
+        ...(options.vdpRegion !== undefined ? { region: options.vdpRegion } : {}),
+        ...(options.vdpCyclesPerFrame !== undefined ? { cyclesPerFrame: options.vdpCyclesPerFrame } : {}),
+      });
+    this.vdp.readBus16 = (address: number) => this.dmaRead16(address);
   }
 
   private record(map: Map<string, IoAccess>, address: number, size: EmulatorSize): void {
@@ -348,6 +400,31 @@ export class GenesisMemory implements M68kMemoryBus {
     return a < this.rom.length || a >= WORK_RAM_START;
   }
 
+  private isVdpAddress(address: number): boolean {
+    return address >= VDP_ADDRESS_START && address <= VDP_ADDRESS_END;
+  }
+
+  private vdpPortOffset(address: number): number {
+    return address & 0x0f;
+  }
+
+  private vdpReadWord(address: number): number {
+    const offset = this.vdpPortOffset(address);
+    if (offset < 4) return this.vdp.readData();
+    if (offset < 8) return this.vdp.readStatus();
+    return this.vdp.readHvCounter();
+  }
+
+  private vdpWriteWord(address: number, value: number): void {
+    const offset = this.vdpPortOffset(address);
+    if (offset < 4) {
+      this.vdp.writeData(value & 0xffff);
+    } else if (offset < 8) {
+      this.vdp.writeControl(value & 0xffff);
+    }
+    // Записи в H/V-счётчик и зарезервированные порты игнорируются.
+  }
+
   private controllerIndex(address: number): number {
     if (address === 0xa10003) return 0;
     if (address === 0xa10005) return 1;
@@ -355,11 +432,32 @@ export class GenesisMemory implements M68kMemoryBus {
     return -1;
   }
 
+  /** Чтение слова для DMA VDP (без побочных эффектов и логирования I/O). */
+  dmaRead16(address: number): number {
+    const a = address & ADDRESS_MASK;
+    if (a < this.rom.length) {
+      const hi = this.rom[a] ?? 0;
+      const lo = a + 1 < this.rom.length ? this.rom[a + 1] ?? 0 : 0;
+      return ((hi << 8) | lo) & 0xffff;
+    }
+    if (a >= WORK_RAM_START) {
+      const offset = (a - WORK_RAM_START) & 0xffff;
+      const hi = this.ram[offset] ?? 0;
+      const lo = this.ram[(offset + 1) & 0xffff] ?? 0;
+      return ((hi << 8) | lo) & 0xffff;
+    }
+    return 0;
+  }
+
   read8(address: number): number {
     const a = address & ADDRESS_MASK;
     if (a < this.rom.length) return this.rom[a];
     if (a >= WORK_RAM_START) return this.ram[a - WORK_RAM_START];
     this.record(this.ioReads, a, 1);
+    if (this.isVdpAddress(a)) {
+      const word = this.vdpReadWord(a);
+      return (a & 1) === 0 ? (word >> 8) & 0xff : word & 0xff;
+    }
     const controller = this.controllerIndex(a);
     if (controller >= 0) return this.controllerState[controller] & 0xff;
     return 0;
@@ -377,6 +475,7 @@ export class GenesisMemory implements M68kMemoryBus {
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       // Чистое I/O-обращение (или выход за границу 24-битного адреса).
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioReads, a, 2);
+      if (this.isVdpAddress(a)) return this.vdpReadWord(a);
       const controller = this.controllerIndex(a);
       if (controller >= 0) return this.controllerState[controller] & 0xff;
       return 0;
@@ -409,6 +508,11 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
       if (a + 3 <= ADDRESS_MASK) this.record(this.ioReads, a, 4);
+      if (this.isVdpAddress(a)) {
+        const hi = this.vdpReadWord(a);
+        const lo = this.vdpReadWord((a + 2) & ADDRESS_MASK);
+        return ((hi << 16) | lo) >>> 0;
+      }
       return 0;
     }
     const b0 = this.read8(a);
@@ -430,6 +534,10 @@ export class GenesisMemory implements M68kMemoryBus {
       return;
     }
     this.record(this.ioWrites, a, 1);
+    if (this.isVdpAddress(a)) {
+      this.vdpWriteWord(a, (v << 8) | v);
+      return;
+    }
   }
 
   write16(address: number, value: number): void {
@@ -447,6 +555,9 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioWrites, a, 2);
+      if (this.isVdpAddress(a)) {
+        this.vdpWriteWord(a, v);
+      }
       return;
     }
     this.write8(a, (v >>> 8) & 0xff);
@@ -470,6 +581,10 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
       if (a + 3 <= ADDRESS_MASK) this.record(this.ioWrites, a, 4);
+      if (this.isVdpAddress(a)) {
+        this.vdpWriteWord(a, (v >>> 16) & 0xffff);
+        this.vdpWriteWord((a + 2) & ADDRESS_MASK, v & 0xffff);
+      }
       return;
     }
     this.write8(a, (v >>> 24) & 0xff);
@@ -2560,22 +2675,6 @@ function readVector32(rom: Uint8Array, offset: number): number | null {
   );
 }
 
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    out += BASE64_ALPHABET[b0 >> 2];
-    out += BASE64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
-    out += i + 1 < bytes.length ? BASE64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
-    out += i + 2 < bytes.length ? BASE64_ALPHABET[b2 & 63] : "=";
-  }
-  return out;
-}
-
 /**
  * Запускает M68k-эмулятор на ROM с указанным адресом старта и лимитами.
  * Детерминирован: одинаковые входные данные дают одинаковый результат.
@@ -2597,9 +2696,43 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
     throw new Error("cyclesPerFrame must be a positive integer");
   }
+  const vdpRegion: VdpRegion = options.vdpRegion ?? "ntsc";
+  if (vdpRegion !== "ntsc" && vdpRegion !== "pal") {
+    throw new Error("vdpRegion must be 'ntsc' or 'pal'");
+  }
+  const captureFrames = new Set<number>();
+  if (options.captureVdpFrames !== undefined) {
+    if (!Array.isArray(options.captureVdpFrames)) {
+      throw new Error("captureVdpFrames must be an array of frame numbers");
+    }
+    for (const frame of options.captureVdpFrames) {
+      if (!Number.isInteger(frame) || frame < 0) {
+        throw new Error("captureVdpFrames entries must be non-negative integers");
+      }
+      captureFrames.add(frame);
+    }
+  }
 
-  const memory = new GenesisMemory(rom);
+  const memory = new GenesisMemory(rom, { vdpRegion, vdpCyclesPerFrame: cyclesPerFrame });
   const exceptionMode = options.exceptionMode ?? "halt";
+  const vdpFrames: EmulatorVdpFrame[] = [];
+  const capturedVdpFrames = new Set<number>();
+  const captureVdpFrame = (frameNumber: number): void => {
+    if (!captureFrames.has(frameNumber) || capturedVdpFrames.has(frameNumber)) return;
+    capturedVdpFrames.add(frameNumber);
+    const rendered: VdpRenderedFrame = renderVdpFrame(memory.vdp, frameNumber);
+    vdpFrames.push({
+      frame: frameNumber,
+      width: rendered.width,
+      height: rendered.height,
+      rgbaBase64: bytesToBase64(rendered.rgba),
+      displayEnabled: rendered.displayEnabled,
+      shadowHighlight: rendered.shadowHighlight,
+      h40: rendered.h40,
+      spriteOverflow: rendered.spriteOverflow,
+      spriteCollision: rendered.spriteCollision,
+    });
+  };
   const state = new M68kState(memory, { maxRecordedWrites, traceLimit, exceptionMode });
   state.configureMemoryTrace(options.memoryTrace);
   const warnings: string[] = [];
@@ -2769,6 +2902,9 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
         ...(name !== undefined ? { name } : {}),
       });
     }
+    const vdpLineBefore = memory.vdp.line;
+    const vdpFrameBefore = memory.vdp.frame;
+    const exceptionsBefore = state.exceptions.length;
     const stepResult = state.step();
     state.steps++;
     state.cycles += stepResult.cycles;
@@ -2779,6 +2915,27 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       instruction: stepResult.instruction,
       cycles: stepResult.cycles,
     });
+    const vdpIrq = memory.vdp.advance(stepResult.cycles);
+    if (exceptionMode === "vector") {
+      if (vdpIrq > 0) state.setInterrupt(vdpIrq);
+      for (let i = exceptionsBefore; i < state.exceptions.length; i++) {
+        const exc = state.exceptions[i];
+        const level = exc.level ?? (exc.vector >= 24 ? exc.vector - 24 : 0);
+        if (exc.kind.startsWith("interrupt level") && level > 0) {
+          const nextIrq = memory.vdp.acknowledgeInterrupt(level);
+          if (nextIrq > 0) state.setInterrupt(nextIrq);
+        }
+      }
+    }
+    const vdpLineAfter = memory.vdp.line;
+    const vdpFrameAfter = memory.vdp.frame;
+    if (
+      vdpFrameAfter === vdpFrameBefore &&
+      vdpLineAfter >= memory.vdp.activeHeight &&
+      vdpLineBefore < memory.vdp.activeHeight
+    ) {
+      captureVdpFrame(vdpFrameAfter);
+    }
     if (stepResult.halt) {
       stopReason = stepResult.halt;
       stopAddress = stepResult.address;
@@ -2789,9 +2946,14 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       const level = state.pendingInterrupt;
       const acceptable = level > 0 && (level === 7 || level > state.interruptMask);
       const futureInterrupt = interruptRequests.some((request) => !request.fired);
-      // STOP завершает прогон, только если прерываний больше не будет. Если в options.interrupts
-      // остались будущие запросы, шаги простоя (stopped) идут до atStep/atFrame и будят CPU.
-      if (!acceptable && !futureInterrupt) {
+      const interruptMask = state.interruptMask;
+      const futureVdpInterrupt =
+        ((memory.vdp.regs[VDP_REG.MODE2] & 0x20) !== 0 && 6 > interruptMask) ||
+        ((memory.vdp.regs[VDP_REG.MODE1] & 0x10) !== 0 && 4 > interruptMask);
+      // STOP завершает прогон, только если прерываний больше не будет. Будущими считаются
+      // и явные options.interrupts, и включённые источники VDP (VInt/HInt), иначе ROM,
+      // синхронизирующиеся через STOP #$2300, обрывались бы на первом STOP.
+      if (!acceptable && !futureInterrupt && !futureVdpInterrupt) {
         stopReason = "stop";
         stopAddress = state.pc >>> 0;
         captureSnapshots();
@@ -2871,6 +3033,17 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     memoryTrace: state.memoryTrace,
     memoryTraceTruncated: state.memoryTraceTruncated,
     exceptions: state.exceptions,
+    vdp: memory.vdp.summary(),
+    vdpFrames,
+    ...(options.includeVdpMemory === true
+      ? {
+          vdpMemory: {
+            vramBase64: memory.vdp.getVramBase64(),
+            cramBase64: memory.vdp.getCramBase64(),
+            vsramBase64: memory.vdp.getVsramBase64(),
+          },
+        }
+      : {}),
     warnings,
   };
 }

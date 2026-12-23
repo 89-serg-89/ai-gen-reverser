@@ -1,0 +1,1321 @@
+// Этап 9.3: VDP Sega Genesis / Mega Drive — регистры, VRAM/CRAM/VSRAM,
+// плоскости A/B, окно, SAT/спрайты, DMA (68k→VDP, fill, copy), H/V-счётчики,
+// прерывания (VBlank/HBlank) и детерминированная растеризация кадра из состояния.
+//
+// Модуль браузерно-безопасен (без Node-builtins) и детерминирован: одинаковое
+// состояние VDP всегда даёт одинаковый кадр. Тайминги сканирования и H/V-счётчики
+// приближены к NTSC/PAL (циклы на кадр задаются снаружи), не являются
+// такт-в-такт копией кремния (это не требуется для шага 9.3; сверка — шаги 9.5–9.6).
+
+export const VDP_VRAM_SIZE = 0x10000;
+export const VDP_CRAM_COLORS = 64;
+export const VDP_VSRAM_WORDS = 40;
+export const VDP_REGISTER_COUNT = 0x18;
+
+export const VDP_H32_WIDTH = 256;
+export const VDP_H40_WIDTH = 320;
+export const VDP_V28_HEIGHT = 224;
+export const VDP_V30_HEIGHT = 240;
+export const VDP_NTSC_LINES = 262;
+export const VDP_PAL_LINES = 313;
+export const VDP_DEFAULT_CYCLES_PER_FRAME = 127856;
+
+const ADDRESS_MASK = 0xffffff;
+const ADDRESS_MASK_16 = 0xffff;
+
+export type VdpRegion = "ntsc" | "pal";
+
+/** Регистры VDP (номера 0..23). */
+export const VDP_REG = {
+  MODE1: 0x00,
+  MODE2: 0x01,
+  PLANE_A: 0x02,
+  WINDOW: 0x03,
+  PLANE_B: 0x04,
+  SPRITE_TABLE: 0x05,
+  BACKGROUND_COLOR: 0x07,
+  HINT_RATE: 0x0a,
+  MODE3: 0x0b,
+  MODE4: 0x0c,
+  HSCROLL_TABLE: 0x0d,
+  AUTO_INCREMENT: 0x0f,
+  TILEMAP_SIZE: 0x10,
+  WINDOW_X: 0x11,
+  WINDOW_Y: 0x12,
+  DMA_LENGTH_LOW: 0x13,
+  DMA_LENGTH_HIGH: 0x14,
+  DMA_SOURCE_LOW: 0x15,
+  DMA_SOURCE_MID: 0x16,
+  DMA_SOURCE_HIGH: 0x17,
+} as const;
+
+/** Команды доступа к видео-памяти (младшие биты code-регистра). */
+export const VDP_ACCESS = {
+  VRAM_READ: 0x00,
+  VRAM_WRITE: 0x01,
+  CRAM_WRITE: 0x03,
+  VSRAM_READ: 0x04,
+  VSRAM_WRITE: 0x05,
+  CRAM_READ: 0x08,
+  VRAM_READ_8: 0x0c,
+} as const;
+
+export interface VdpOptions {
+  region?: VdpRegion;
+  cyclesPerFrame?: number;
+}
+
+export interface VdpDmaStats {
+  transfers: number;
+  fillOps: number;
+  copyOps: number;
+  wordsTransferred: number;
+}
+
+export interface VdpInterruptStats {
+  vblankCount: number;
+  hblankCount: number;
+}
+
+export interface VdpFlags {
+  vblankActive: boolean;
+  vblankPending: boolean;
+  hblankPending: boolean;
+  dmaFillPending: boolean;
+  spriteOverflow: boolean;
+  spriteCollision: boolean;
+  displayEnabled: boolean;
+  shadowHighlight: boolean;
+}
+
+export interface VdpStateSummary {
+  region: VdpRegion;
+  frame: number;
+  line: number;
+  cycles: number;
+  cyclesIntoLine: number;
+  cyclesPerLine: number;
+  cyclesPerFrame: number;
+  linesPerFrame: number;
+  hCounter: number;
+  vCounter: number;
+  activeWidth: number;
+  activeHeight: number;
+  h40: boolean;
+  v30: boolean;
+  status: number;
+  registers: number[];
+  dma: VdpDmaStats;
+  interrupts: VdpInterruptStats;
+  flags: VdpFlags;
+}
+
+export interface VdpRenderedFrame {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+  displayEnabled: boolean;
+  shadowHighlight: boolean;
+  h40: boolean;
+  activeWidth: number;
+  activeHeight: number;
+  spriteOverflow: boolean;
+  spriteCollision: boolean;
+  /** Номер кадра VDP на момент рендера (снимок счётчика завершённых кадров). */
+  frame: number;
+}
+
+/** Упаковка 16-битного слова шины (BBB0GGG0RRR0) в 9-битный CRAM (BBBGGGRRR). */
+export function packCramWord(word: number): number {
+  const w = word & 0xffff;
+  return ((w & 0xe00) >> 3) | ((w & 0x0e0) >> 2) | ((w & 0x00e) >> 1);
+}
+
+/** Распаковка 9-битного CRAM (BBBGGGRRR) в 16-битное слово шины (BBB0GGG0RRR0). */
+export function unpackCramWord(color: number): number {
+  const c = color & 0x1ff;
+  return ((c & 0x1c0) << 3) | ((c & 0x038) << 2) | ((c & 0x007) << 1);
+}
+
+function bgrToRgb(color: number, intensity: 0 | 1 | 2): [number, number, number] {
+  const r = color & 7;
+  const g = (color >> 3) & 7;
+  const b = (color >> 6) & 7;
+  const scale = (component: number): number => {
+    let level4: number;
+    if (intensity === 0) level4 = component;
+    else if (intensity === 1) level4 = component * 2;
+    else level4 = component + 7;
+    return Math.round((level4 * 255) / 14);
+  };
+  return [scale(r), scale(g), scale(b)];
+}
+
+const COLOR_LUT: Uint8Array[] = (() => {
+  const tables = [new Uint8Array(512 * 3), new Uint8Array(512 * 3), new Uint8Array(512 * 3)];
+  for (let intensity = 0; intensity < 3; intensity++) {
+    const table = tables[intensity];
+    for (let c = 0; c < 512; c++) {
+      const [r, g, b] = bgrToRgb(c, intensity as 0 | 1 | 2);
+      table[c * 3 + 0] = r;
+      table[c * 3 + 1] = g;
+      table[c * 3 + 2] = b;
+    }
+  }
+  return tables;
+})();
+
+function readColorComponent(color: number, intensity: 0 | 1 | 2): [number, number, number] {
+  const offset = (color & 0x1ff) * 3;
+  const table = COLOR_LUT[intensity];
+  return [table[offset], table[offset + 1], table[offset + 2]];
+}
+
+/** Преобразование CRAM-цвета (9-бит или 16-бит слово шины) в RGB8. */
+export function vdpColorToRgb(color: number, mode: "normal" | "shadow" | "highlight" = "normal"): [number, number, number] {
+  const packed = color > 0x1ff ? packCramWord(color) : color & 0x1ff;
+  const intensity = mode === "shadow" ? 0 : mode === "highlight" ? 2 : 1;
+  return readColorComponent(packed, intensity);
+}
+
+interface ObjectInfo {
+  xRaw: number;
+  x: number;
+  row: number;
+  width: number;
+  height: number;
+  sizeByte: number;
+  attr: number;
+  baseTile: number;
+  palette: number;
+  priority: boolean;
+  hflip: boolean;
+  vflip: boolean;
+}
+
+interface SpriteLine {
+  sprites: ObjectInfo[];
+  overflow: boolean;
+}
+
+interface LayerPixel {
+  color: number;
+  palette: number;
+  priority: boolean;
+}
+
+interface EvaluatedLineSprites {
+  sprites: ObjectInfo[];
+  overflow: boolean;
+  collision: boolean;
+}
+
+const EMPTY_PIXEL: LayerPixel = { color: 0, palette: 0, priority: false };
+
+/**
+ * Sega Genesis VDP в чистом детерминированном виде.
+ * Не знает о CPU: CPU подключается через GenesisMemory (порты 0xC00000..0xC0001F)
+ * и вызов `advance(cycles)` из эмулятора.
+ */
+export class GenesisVdp {
+  readonly region: VdpRegion;
+  readonly cyclesPerFrame: number;
+  readonly linesPerFrame: number;
+  readonly cyclesPerLine: number;
+
+  readonly vram = new Uint8Array(VDP_VRAM_SIZE);
+  /** 64 цвета CRAM, по 9 бит (BBBGGGRRR). */
+  readonly cram = new Uint16Array(VDP_CRAM_COLORS);
+  /** VSRAM: 40 используемых слов (хранение 64 слов как в железе/Genesis Plus GX). */
+  readonly vsram = new Uint16Array(64);
+  /** Регистры VDP 0..23. */
+  readonly regs = new Uint8Array(VDP_REGISTER_COUNT);
+
+  /** Всего циклов с момента сброса. */
+  cycles = 0;
+  /** Завершённые кадры (инкремент при переходе строки на 0). */
+  frame = 0;
+  /** Текущая строка развёртки 0..linesPerFrame-1. */
+  line = 0;
+  /** Цикл внутри текущей строки (0..длина строки). */
+  cyclesIntoLine = 0;
+  /** Кол-во завершённых строк развёртки (служебное для точных границ кадров). */
+  private totalLines = 0;
+
+  dma: VdpDmaStats = { transfers: 0, fillOps: 0, copyOps: 0, wordsTransferred: 0 };
+  interrupts: VdpInterruptStats = { vblankCount: 0, hblankCount: 0 };
+
+  private addr = 0;
+  private code = 0;
+  private controlPending = false;
+  private addrLatch = 0;
+
+  private vblankActive = false;
+  private vblankPending = false;
+  private hblankPending = false;
+  private dmaFillPending = false;
+  private spriteOverflowFlag = false;
+  private spriteCollisionFlag = false;
+  private hIntCounter = 0;
+  private pendingIrqLevel = 0;
+  private oddFrame = false;
+
+  /** Чтение 16-битного слова 68k-шины для DMA (устанавливает GenesisMemory). */
+  readBus16: ((address: number) => number) | null = null;
+
+  constructor(options: VdpOptions = {}) {
+    this.region = options.region ?? "ntsc";
+    const cyclesPerFrame = options.cyclesPerFrame ?? VDP_DEFAULT_CYCLES_PER_FRAME;
+    if (this.region !== "ntsc" && this.region !== "pal") {
+      throw new Error("VDP region must be 'ntsc' or 'pal'");
+    }
+    if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
+      throw new Error("cyclesPerFrame must be a positive integer");
+    }
+    this.cyclesPerFrame = cyclesPerFrame;
+    this.linesPerFrame = this.region === "pal" ? VDP_PAL_LINES : VDP_NTSC_LINES;
+    this.cyclesPerLine = Math.max(1, Math.ceil(cyclesPerFrame / this.linesPerFrame));
+  }
+
+  private lineEndBoundary(): number {
+    return Math.floor(((this.totalLines + 1) * this.cyclesPerFrame) / this.linesPerFrame);
+  }
+
+  private lineStartBoundary(): number {
+    return Math.floor((this.totalLines * this.cyclesPerFrame) / this.linesPerFrame);
+  }
+
+  /** Сброс VDP в исходное состояние (память видео очищается). */
+  reset(): void {
+    this.vram.fill(0);
+    this.cram.fill(0);
+    this.vsram.fill(0);
+    this.regs.fill(0);
+    this.addr = 0;
+    this.code = 0;
+    this.controlPending = false;
+    this.addrLatch = 0;
+    this.cycles = 0;
+    this.frame = 0;
+    this.line = 0;
+    this.totalLines = 0;
+    this.cyclesIntoLine = 0;
+    this.dma = { transfers: 0, fillOps: 0, copyOps: 0, wordsTransferred: 0 };
+    this.interrupts = { vblankCount: 0, hblankCount: 0 };
+    this.vblankActive = false;
+    this.vblankPending = false;
+    this.hblankPending = false;
+    this.dmaFillPending = false;
+    this.spriteOverflowFlag = false;
+    this.spriteCollisionFlag = false;
+    this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
+    this.pendingIrqLevel = 0;
+    this.oddFrame = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Режим/размеры
+  // ---------------------------------------------------------------------------
+
+  get h40(): boolean {
+    return (this.regs[VDP_REG.MODE4] & 0x01) !== 0;
+  }
+
+  get v30(): boolean {
+    return (this.regs[VDP_REG.MODE2] & 0x08) !== 0;
+  }
+
+  get displayEnabled(): boolean {
+    return (this.regs[VDP_REG.MODE2] & 0x40) !== 0;
+  }
+
+  get shadowHighlight(): boolean {
+    return (this.regs[VDP_REG.MODE4] & 0x08) !== 0;
+  }
+
+  get activeWidth(): number {
+    return this.h40 ? VDP_H40_WIDTH : VDP_H32_WIDTH;
+  }
+
+  get activeHeight(): number {
+    return this.v30 ? VDP_V30_HEIGHT : VDP_V28_HEIGHT;
+  }
+
+  get planeAColumns(): number {
+    const h = this.regs[VDP_REG.TILEMAP_SIZE] & 3;
+    return h === 0 ? 32 : h === 1 ? 64 : h === 3 ? 128 : 32;
+  }
+
+  get planeARows(): number {
+    const v = (this.regs[VDP_REG.TILEMAP_SIZE] >> 4) & 3;
+    return v === 0 ? 32 : v === 1 ? 64 : v === 2 ? 96 : 128;
+  }
+
+  get planeBColumns(): number {
+    return this.planeAColumns;
+  }
+
+  get planeBRows(): number {
+    return this.planeARows;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Порты CPU
+  // ---------------------------------------------------------------------------
+
+  /** Чтение data-порта (0xC00000): VRAM/CRAM/VSRAM согласно code. */
+  readData(): number {
+    this.controlPending = false;
+    let data = 0;
+    const access = this.code & 0x1f;
+    switch (access) {
+      case VDP_ACCESS.VRAM_READ: {
+        data = this.readVramWord(this.addr);
+        break;
+      }
+      case VDP_ACCESS.VSRAM_READ: {
+        let index = (this.addr >> 1) & 0x3f;
+        if (index >= VDP_VSRAM_WORDS) index = 0;
+        data = this.vsram[index] & 0x7ff;
+        break;
+      }
+      case VDP_ACCESS.CRAM_READ: {
+        const index = (this.addr >> 1) & 0x3f;
+        data = unpackCramWord(this.cram[index]);
+        break;
+      }
+      case VDP_ACCESS.VRAM_READ_8: {
+        data = this.vram[this.addr & ADDRESS_MASK_16] & 0xff;
+        break;
+      }
+      default:
+        data = 0;
+        break;
+    }
+    this.addr = (this.addr + this.regs[VDP_REG.AUTO_INCREMENT]) & ADDRESS_MASK_16;
+    return data & 0xffff;
+  }
+
+  /** Запись data-порта (0xC00000). */
+  writeData(word: number): void {
+    this.controlPending = false;
+    const value = word & 0xffff;
+    this.busWrite(value);
+    if (this.dmaFillPending) {
+      this.performDmaFill(value);
+      this.dmaFillPending = false;
+    }
+  }
+
+  /** Чтение status-порта (0xC00004). Очищает флаги SOVR/SCOL и ожидающие прерывания. */
+  readStatus(): number {
+    const value = this.currentStatusWord();
+    this.vblankPending = false;
+    this.hblankPending = false;
+    this.spriteOverflowFlag = false;
+    this.spriteCollisionFlag = false;
+    this.pendingIrqLevel = 0;
+    return value;
+  }
+
+  /**
+   * Подтверждение принятого CPU прерывания (уровень 4 — HInt, 6 — VInt).
+   * Возвращает следующий уровень прерывания, который нужно выставить CPU (0 если нет).
+   */
+  acknowledgeInterrupt(level: number): number {
+    if (level === 6) {
+      this.vblankPending = false;
+    } else if (level === 4) {
+      this.hblankPending = false;
+    }
+    if (this.vblankPending && (this.regs[VDP_REG.MODE2] & 0x20) !== 0) {
+      this.pendingIrqLevel = 6;
+    } else if (this.hblankPending && (this.regs[VDP_REG.MODE1] & 0x10) !== 0) {
+      this.pendingIrqLevel = 4;
+    } else {
+      this.pendingIrqLevel = 0;
+    }
+    return this.pendingIrqLevel;
+  }
+
+  /** Запись control-порта (0xC00004): первое/второе слово команды или регистр. */
+  writeControl(word: number): void {
+    const data = word & 0xffff;
+    if (!this.controlPending) {
+      this.addr = this.addrLatch | (data & 0x3fff);
+      this.code = (this.code & 0x3c) | ((data >> 14) & 0x03);
+      if ((data & 0xc000) === 0x8000) {
+        this.writeRegister((data >> 8) & 0x1f, data & 0xff);
+      } else {
+        this.controlPending = (this.regs[VDP_REG.MODE2] & 0x04) !== 0;
+      }
+      return;
+    }
+    this.controlPending = false;
+    this.addrLatch = (data & 0x03) << 14;
+    this.addr = this.addrLatch | (this.addr & 0x3fff);
+    this.code = (this.code & 0x03) | ((data >> 2) & 0x3c);
+    if ((this.code & 0x20) !== 0 && (this.regs[VDP_REG.MODE2] & 0x10) !== 0) {
+      this.startDma();
+    }
+  }
+
+  /** Чтение H/V-счётчика (0xC00008): младший байт H, старший байт V. */
+  readHvCounter(): number {
+    const h = this.currentHCounter() & 0xff;
+    const v = this.currentVCounter() & 0xff;
+    return ((v << 8) | h) & 0xffff;
+  }
+
+  /** Текущее слово статуса (без побочных эффектов). */
+  currentStatusWord(): number {
+    let status = this.region === "pal" ? 0x0001 : 0x0000;
+    if (this.dmaFillPending) status |= 0x0002;
+    if (this.inHBlank()) status |= 0x0004;
+    if (this.vblankActive || !this.displayEnabled) status |= 0x0008;
+    if (this.oddFrame) status |= 0x0010;
+    if (this.spriteCollisionFlag) status |= 0x0020;
+    if (this.spriteOverflowFlag) status |= 0x0040;
+    if (this.vblankPending) status |= 0x0080;
+    // FIFO пуст — запись не моделируется поштучно.
+    status |= 0x0200;
+    return status & 0xffff;
+  }
+
+  /** Текущее состояние H/V-счётчиков без побочных эффектов. */
+  get hCounter(): number {
+    return this.currentHCounter();
+  }
+
+  get vCounter(): number {
+    return this.currentVCounter();
+  }
+
+  /** Сигнал прерывания уровня 6 (VDP) для CPU; 0 если событий нет. */
+  consumeInterrupt(): number {
+    const level = this.pendingIrqLevel;
+    this.pendingIrqLevel = 0;
+    return level;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Продвижение времени
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Продвигает VDP на `delta` циклов CPU. Возвращает уровень прерывания (6 или 0),
+   * если за этот интервал сгенерировано событие VBlank/HBlank.
+   */
+  advance(delta: number): number {
+    if (!Number.isInteger(delta) || delta < 0) {
+      throw new Error("VDP advance delta must be a non-negative integer");
+    }
+    if (delta === 0) return 0;
+    this.cycles += delta;
+    while (this.cycles >= this.lineEndBoundary()) {
+      this.totalLines++;
+      this.cyclesIntoLine = this.cycles - this.lineStartBoundary();
+      this.advanceLine();
+    }
+    this.cyclesIntoLine = this.cycles - this.lineStartBoundary();
+    return this.consumeInterrupt();
+  }
+
+  private advanceLine(): void {
+    const previousLine = this.line;
+    this.line = this.totalLines % this.linesPerFrame;
+    if (this.line === 0) {
+      this.frame++;
+      this.oddFrame = !this.oddFrame;
+    }
+
+    const activeHeight = this.activeHeight;
+    if (this.line === 0) {
+      this.vblankActive = false;
+      this.hblankPending = false;
+    }
+    if (this.line === activeHeight) {
+      this.vblankActive = true;
+      this.vblankPending = true;
+      if ((this.regs[VDP_REG.MODE2] & 0x20) !== 0) {
+        this.interrupts.vblankCount++;
+        this.raiseIrq(6);
+      }
+    }
+
+    // HInt: счётчик строк перезагружается из reg10 (reg10+1 строк между прерываниями).
+    // На Genesis HBlank прерывание — уровень 4 (VBlank — уровень 6).
+    if (this.hIntCounter <= 0) {
+      this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
+      if ((this.regs[VDP_REG.MODE1] & 0x10) !== 0) {
+        this.hblankPending = true;
+        this.interrupts.hblankCount++;
+        this.raiseIrq(4);
+      }
+    } else {
+      this.hIntCounter--;
+    }
+
+    // Флаги спрайтов для активных строк (для чтения статуса игрой до рендера).
+    if (this.displayEnabled && this.line < activeHeight) {
+      const evaluated = this.evaluateSpriteLine(this.line);
+      if (evaluated.overflow) this.spriteOverflowFlag = true;
+      if (evaluated.collision) this.spriteCollisionFlag = true;
+    }
+
+    // HInt/VBlank не зависят от previousLine, но сохраняем его для отладки/будущих растровых эффектов.
+    void previousLine;
+  }
+
+  private raiseIrq(level: number): void {
+    if (level > this.pendingIrqLevel) this.pendingIrqLevel = level;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Внутренняя память / DMA
+  // ---------------------------------------------------------------------------
+
+  private writeRegister(reg: number, value: number): void {
+    const r = reg & 0x1f;
+    const v = value & 0xff;
+    // Регистры 0..23; 24..31 зеркалируют 0..7.
+    const index = r % VDP_REGISTER_COUNT;
+    const old = this.regs[index];
+    this.regs[index] = v;
+    switch (index) {
+      case VDP_REG.HINT_RATE:
+        this.hIntCounter = v;
+        break;
+      case VDP_REG.MODE2:
+        if ((old & 0x04) === 0 && (v & 0x04) !== 0) {
+          // Вход в Mode 5: сбрасываем ожидание второго слова команды.
+          this.controlPending = false;
+        }
+        break;
+      case VDP_REG.WINDOW_X:
+        // Горизонтальный сдвиг окна не требует кэша в нашей модели.
+        break;
+      default:
+        break;
+    }
+  }
+
+  private busWrite(word: number): void {
+    const access = this.code & 0x0f;
+    switch (access) {
+      case VDP_ACCESS.VRAM_WRITE: {
+        this.writeVramWord(this.addr, word);
+        break;
+      }
+      case VDP_ACCESS.CRAM_WRITE: {
+        const index = (this.addr >> 1) & 0x3f;
+        this.cram[index] = packCramWord(word) & 0x1ff;
+        break;
+      }
+      case VDP_ACCESS.VSRAM_WRITE: {
+        const rawIndex = (this.addr >> 1) & 0x3f;
+        this.vsram[rawIndex % VDP_VSRAM_WORDS] = word & 0xffff;
+        break;
+      }
+      default:
+        break;
+    }
+    this.addr = (this.addr + this.regs[VDP_REG.AUTO_INCREMENT]) & ADDRESS_MASK_16;
+  }
+
+  private startDma(): void {
+    const mode = (this.regs[VDP_REG.DMA_SOURCE_HIGH] >> 6) & 3;
+    const lengthRaw = ((this.regs[VDP_REG.DMA_LENGTH_HIGH] << 8) | this.regs[VDP_REG.DMA_LENGTH_LOW]) & 0xffff;
+    const length = lengthRaw === 0 ? 0x10000 : lengthRaw;
+    switch (mode) {
+      case 2: {
+        // DMA Fill: данные будут взяты из следующей записи data-порта.
+        this.dmaFillPending = true;
+        break;
+      }
+      case 3: {
+        this.performDmaCopy(length);
+        break;
+      }
+      default: {
+        this.performDma68k(length);
+        break;
+      }
+    }
+  }
+
+  private performDma68k(length: number): void {
+    if (!this.readBus16) return;
+    const high = this.regs[VDP_REG.DMA_SOURCE_HIGH] & 0x7f;
+    let source = (((high << 17) | (((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) << 1)) >>> 0) & ADDRESS_MASK;
+    let words = 0;
+    for (let i = 0; i < length; i++) {
+      const data = this.readBus16(source & ADDRESS_MASK) & 0xffff;
+      this.dmaBusWrite(data);
+      source = (((high << 17) | ((source + 2) & 0x1ffff)) >>> 0) & ADDRESS_MASK;
+      words++;
+    }
+    this.dma.transfers++;
+    this.dma.wordsTransferred += words;
+    const updatedSource = (source >> 1) & 0xffff;
+    this.regs[VDP_REG.DMA_SOURCE_LOW] = updatedSource & 0xff;
+    this.regs[VDP_REG.DMA_SOURCE_MID] = (updatedSource >> 8) & 0xff;
+    this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
+    this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
+  }
+
+  private dmaBusWrite(word: number): void {
+    this.busWrite(word & 0xffff);
+  }
+
+  private performDmaFill(lastWriteWord: number): void {
+    const lengthRaw = ((this.regs[VDP_REG.DMA_LENGTH_HIGH] << 8) | this.regs[VDP_REG.DMA_LENGTH_LOW]) & 0xffff;
+    const length = lengthRaw === 0 ? 0x10000 : lengthRaw;
+    const autoInc = this.regs[VDP_REG.AUTO_INCREMENT];
+    const access = this.code & 0x0f;
+    if (access === VDP_ACCESS.VRAM_WRITE) {
+      const fillByte = (lastWriteWord >> 8) & 0xff;
+      for (let i = 0; i < length; i++) {
+        this.vram[this.addr & ADDRESS_MASK_16] = fillByte;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    } else if (access === VDP_ACCESS.CRAM_WRITE) {
+      const packed = packCramWord(lastWriteWord) & 0x1ff;
+      for (let i = 0; i < length; i++) {
+        this.cram[(this.addr >> 1) & 0x3f] = packed;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    } else if (access === VDP_ACCESS.VSRAM_WRITE) {
+      const value = lastWriteWord & 0xffff;
+      for (let i = 0; i < length; i++) {
+        this.vsram[((this.addr >> 1) & 0x3f) % VDP_VSRAM_WORDS] = value;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    }
+    this.dma.fillOps++;
+    this.dma.wordsTransferred += length;
+    const sourceWords = (((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) + length) & 0xffff;
+    this.regs[VDP_REG.DMA_SOURCE_LOW] = sourceWords & 0xff;
+    this.regs[VDP_REG.DMA_SOURCE_MID] = (sourceWords >> 8) & 0xff;
+    this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
+    this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
+  }
+
+  private performDmaCopy(length: number): void {
+    let source = ((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) & 0xffff;
+    const autoInc = this.regs[VDP_REG.AUTO_INCREMENT];
+    for (let i = 0; i < length; i++) {
+      const byte = this.vram[source & ADDRESS_MASK_16];
+      this.vram[this.addr & ADDRESS_MASK_16] = byte;
+      source = (source + 1) & ADDRESS_MASK_16;
+      this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+    }
+    this.dma.copyOps++;
+    this.dma.wordsTransferred += length;
+    this.regs[VDP_REG.DMA_SOURCE_LOW] = source & 0xff;
+    this.regs[VDP_REG.DMA_SOURCE_MID] = (source >> 8) & 0xff;
+    this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
+    this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Низкоуровневый доступ к VRAM (16-битные слова big-endian)
+  // ---------------------------------------------------------------------------
+
+  readVramWord(address: number): number {
+    const even = address & 0xfffe;
+    const word = ((this.vram[even] ?? 0) << 8) | (this.vram[(even + 1) & ADDRESS_MASK_16] ?? 0);
+    if ((address & 1) !== 0) return ((word & 0xff) << 8) | ((word >> 8) & 0xff);
+    return word & 0xffff;
+  }
+
+  writeVramWord(address: number, word: number): void {
+    const even = address & 0xfffe;
+    const w = word & 0xffff;
+    if ((address & 1) !== 0) {
+      this.vram[even] = w & 0xff;
+      this.vram[(even + 1) & ADDRESS_MASK_16] = (w >> 8) & 0xff;
+    } else {
+      this.vram[even] = (w >> 8) & 0xff;
+      this.vram[(even + 1) & ADDRESS_MASK_16] = w & 0xff;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // H/V-счётчики и статус
+  // ---------------------------------------------------------------------------
+
+  private currentHCounter(): number {
+    return Math.min(0xff, Math.floor((this.cyclesIntoLine * 0x100) / this.cyclesPerLine)) & 0xff;
+  }
+
+  private currentVCounter(): number {
+    let v = this.line;
+    const vcMax = this.vcMaxValue();
+    if (v > vcMax) v -= this.linesPerFrame;
+    return v & 0xff;
+  }
+
+  private vcMaxValue(): number {
+    const pal = this.region === "pal";
+    if (this.v30) return pal ? 0x10a : 0x106;
+    return pal ? 0x102 : 0xea;
+  }
+
+  private inHBlank(): boolean {
+    const hblankStart = Math.max(0, this.cyclesPerLine - Math.max(1, Math.floor(this.cyclesPerLine / 4)));
+    return this.cyclesIntoLine >= hblankStart;
+  }
+
+  // ---------------------------------------------------------------------------
+  // SAT / спрайты
+  // ---------------------------------------------------------------------------
+
+  private satBase(): number {
+    return (this.regs[VDP_REG.SPRITE_TABLE] & 0x7f) << 9;
+  }
+
+  private maxSpritesPerLine(): number {
+    return this.h40 ? 20 : 16;
+  }
+
+  private maxSpriteEntries(): number {
+    return this.h40 ? 80 : 64;
+  }
+
+  /** Разбор SAT-цепочки для строки (0-based) с учётом лимитов. */
+  readSpriteLine(line: number): SpriteLine {
+    const sprites: ObjectInfo[] = [];
+    const base = this.satBase();
+    const maxPerLine = this.maxSpritesPerLine();
+    const maxEntries = this.maxSpriteEntries();
+    let index = 0;
+    let overflow = false;
+    for (let parsed = 0; parsed < maxEntries; parsed++) {
+      const entryAddr = (base + index * 8) & ADDRESS_MASK_16;
+      const yWord = this.readVramWord(entryAddr);
+      const sizeByte = this.vram[(entryAddr + 2) & ADDRESS_MASK_16] ?? 0;
+      const linkByte = (this.vram[(entryAddr + 3) & ADDRESS_MASK_16] ?? 0) & 0x7f;
+      const attr = this.readVramWord((entryAddr + 4) & ADDRESS_MASK_16);
+      const xWord = this.readVramWord((entryAddr + 6) & ADDRESS_MASK_16);
+      const rawY = yWord & 0x1ff;
+      const heightTiles = (sizeByte & 3) + 1;
+      const widthTiles = ((sizeByte >> 2) & 3) + 1;
+      const height = heightTiles * 8;
+      const width = widthTiles * 8;
+      const row = line + 128 - rawY;
+      if (row >= 0 && row < height) {
+        if (sprites.length === maxPerLine) {
+          overflow = true;
+          break;
+        }
+        sprites.push({
+          xRaw: xWord & 0x1ff,
+          x: (xWord & 0x1ff) - 128,
+          row,
+          width,
+          height,
+          sizeByte,
+          attr,
+          baseTile: attr & 0x7ff,
+          palette: (attr >> 13) & 3,
+          priority: (attr & 0x8000) !== 0,
+          hflip: (attr & 0x0800) !== 0,
+          vflip: (attr & 0x1000) !== 0,
+        });
+      }
+      if (linkByte === 0 || linkByte >= maxEntries) break;
+      index = linkByte;
+    }
+    return { sprites, overflow };
+  }
+
+  private evaluateSpriteLine(line: number): EvaluatedLineSprites {
+    const spriteLine = this.readSpriteLine(line);
+    const sprites = spriteLine.sprites;
+    let overflow = spriteLine.overflow;
+    if (sprites.length < 2) {
+      return { sprites, overflow, collision: false };
+    }
+    const width = this.activeWidth;
+    // Проверка коллизии: два разных спрайта с непрозрачными пикселями в одной точке.
+    const coverage = new Uint8Array(width);
+    let collision = false;
+    let masked = false;
+    let anyPositiveX = false;
+    let pixelCount = 0;
+    const maxPixels = width;
+    for (const sprite of sprites) {
+      if (sprite.xRaw !== 0) anyPositiveX = true;
+      else if (anyPositiveX) masked = true;
+      let drawWidth = sprite.width;
+      pixelCount += sprite.width;
+      if (pixelCount > maxPixels) {
+        overflow = true;
+        drawWidth -= pixelCount - maxPixels;
+      }
+      const drawPixels = Math.max(0, Math.floor(drawWidth / 8)) * 8;
+      if (drawPixels > 0 && !masked) {
+        for (let sx = 0; sx < drawPixels; sx++) {
+          const screenX = sprite.x + sx;
+          if (screenX < 0 || screenX >= width) continue;
+          let px = sx;
+          let py = sprite.row;
+          if (sprite.hflip) px = sprite.width - 1 - px;
+          if (sprite.vflip) py = sprite.height - 1 - py;
+          const tileCol = px >> 3;
+          const tileRow = py >> 3;
+          const heightTiles = sprite.height >> 3;
+          const tileIndex = (sprite.baseTile + tileCol * heightTiles + tileRow) & 0x7ff;
+          const color = this.tilePixel(tileIndex, px & 7, py & 7);
+          if (color !== 0) {
+            if (coverage[screenX]) {
+              collision = true;
+            } else {
+              coverage[screenX] = 1;
+            }
+          }
+        }
+      }
+      if (pixelCount >= maxPixels) break;
+    }
+    return { sprites, overflow, collision };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Суммарное состояние
+  // ---------------------------------------------------------------------------
+
+  getVramBase64(): string {
+    return bytesToBase64(this.vram);
+  }
+
+  getCramBase64(): string {
+    const bytes = new Uint8Array(VDP_CRAM_COLORS * 2);
+    for (let i = 0; i < VDP_CRAM_COLORS; i++) {
+      const c = this.cram[i];
+      bytes[i * 2] = (c >> 8) & 0xff;
+      bytes[i * 2 + 1] = c & 0xff;
+    }
+    return bytesToBase64(bytes);
+  }
+
+  getVsramBase64(): string {
+    const bytes = new Uint8Array(VDP_VSRAM_WORDS * 2);
+    for (let i = 0; i < VDP_VSRAM_WORDS; i++) {
+      const value = this.vsram[i] & 0xffff;
+      bytes[i * 2] = (value >> 8) & 0xff;
+      bytes[i * 2 + 1] = value & 0xff;
+    }
+    return bytesToBase64(bytes);
+  }
+
+  summary(): VdpStateSummary {
+    return {
+      region: this.region,
+      frame: this.frame,
+      line: this.line,
+      cycles: this.cycles,
+      cyclesIntoLine: this.cyclesIntoLine,
+      cyclesPerLine: this.cyclesPerLine,
+      cyclesPerFrame: this.cyclesPerFrame,
+      linesPerFrame: this.linesPerFrame,
+      hCounter: this.currentHCounter(),
+      vCounter: this.currentVCounter(),
+      activeWidth: this.activeWidth,
+      activeHeight: this.activeHeight,
+      h40: this.h40,
+      v30: this.v30,
+      status: this.currentStatusWord(),
+      registers: Array.from(this.regs),
+      dma: { ...this.dma },
+      interrupts: { ...this.interrupts },
+      flags: {
+        vblankActive: this.vblankActive,
+        vblankPending: this.vblankPending,
+        hblankPending: this.hblankPending,
+        dmaFillPending: this.dmaFillPending,
+        spriteOverflow: this.spriteOverflowFlag,
+        spriteCollision: this.spriteCollisionFlag,
+        displayEnabled: this.displayEnabled,
+        shadowHighlight: this.shadowHighlight,
+      },
+    };
+  }
+
+  /** Доступ к пикселю тайла 4bpp (8x8, big-endian rows, color 0 = прозрачный). */
+  tilePixel(tileIndex: number, px: number, py: number): number {
+    const tileAddress = ((tileIndex & 0x7ff) * 32 + (py & 7) * 4) & 0xffff;
+    const byte = this.vram[tileAddress + ((px >> 1) & 3)] ?? 0;
+    return (px & 1) === 0 ? (byte >> 4) & 0x0f : byte & 0x0f;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Растеризация
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Детерминированная растеризация кадра из текущего состояния VDP.
+   * Размер = активная область (320/256 × 224/240), RGBA8.
+   */
+  renderFrame(frameNumber = this.frame): VdpRenderedFrame {
+    const width = this.activeWidth;
+    const height = this.activeHeight;
+    const rgba = new Uint8Array(width * height * 4);
+    const displayEnabled = this.displayEnabled;
+    const shadowHighlight = this.shadowHighlight;
+    const backdrop = this.regs[VDP_REG.BACKGROUND_COLOR] & 0x3f;
+    if (!displayEnabled) {
+      const [r, g, b] = readColorComponent(this.cram[backdrop] & 0x1ff, 1);
+      for (let i = 0; i < width * height; i++) {
+        rgba[i * 4] = r;
+        rgba[i * 4 + 1] = g;
+        rgba[i * 4 + 2] = b;
+        rgba[i * 4 + 3] = 255;
+      }
+      return {
+        width,
+        height,
+        rgba,
+        displayEnabled: false,
+        shadowHighlight,
+        h40: this.h40,
+        activeWidth: width,
+        activeHeight: height,
+        spriteOverflow: false,
+        spriteCollision: false,
+        frame: frameNumber,
+      };
+    }
+
+    let frameOverflow = false;
+    let frameCollision = false;
+
+    // Слой A (window/plane A) и B на текущей строке.
+    const layerA: LayerPixel[] = new Array(width);
+    const layerB: LayerPixel[] = new Array(width);
+    const spriteColor = new Uint8Array(width);
+    const spritePalette = new Uint8Array(width);
+    const spritePriority = new Uint8Array(width);
+    const covered = new Uint8Array(width);
+
+    const planeABase = (this.regs[VDP_REG.PLANE_A] & 0x38) << 10;
+    const planeBBase = (this.regs[VDP_REG.PLANE_B] & 0x07) << 13;
+    const windowBase = (this.regs[VDP_REG.WINDOW] & 0x3e) << 10;
+    const hscrollBase = (this.regs[VDP_REG.HSCROLL_TABLE] & 0x3f) << 10;
+    const hscrollMask = [0x00, 0x07, 0xf8, 0xff][this.regs[VDP_REG.MODE3] & 0x03];
+    const verticalScrollPerColumn = (this.regs[VDP_REG.MODE3] & 0x04) !== 0;
+    const planeACols = this.planeAColumns;
+    const planeARows = this.planeARows;
+    const planeBCols = this.planeBColumns;
+    const planeBRows = this.planeBRows;
+    const planeAWidthMask = planeACols * 8 - 1;
+    const planeAHeightMask = planeARows * 8 - 1;
+    const planeBWidthMask = planeBCols * 8 - 1;
+    const planeBHeightMask = planeBRows * 8 - 1;
+    const windowRowStride = this.h40 ? 128 : 64;
+
+    for (let line = 0; line < height; line++) {
+      // --- Plane A / window geometry ---
+      const splitY = (this.regs[VDP_REG.WINDOW_Y] & 0x1f) * 8;
+      const down = (this.regs[VDP_REG.WINDOW_Y] >> 7) & 1;
+      const windowFullLine = down === (line >= splitY ? 1 : 0);
+      let planeAStart = 0;
+      let planeAEnd = width;
+      let windowStart = 0;
+      let windowEnd = 0;
+      if (windowFullLine) {
+        windowStart = 0;
+        windowEnd = width;
+        planeAStart = 0;
+        planeAEnd = 0;
+      } else {
+        const hp = this.regs[VDP_REG.WINDOW_X] & 0x1f;
+        const hf = (this.regs[VDP_REG.WINDOW_X] >> 7) & 1;
+        const swTiles16 = width >> 4;
+        if (hp === 0) {
+          planeAStart = 0;
+          planeAEnd = width;
+          windowStart = 0;
+          windowEnd = 0;
+        } else if (hp > swTiles16) {
+          windowStart = 0;
+          windowEnd = width;
+          planeAStart = 0;
+          planeAEnd = 0;
+        } else if (hf === 0) {
+          windowStart = 0;
+          windowEnd = hp * 16;
+          planeAStart = hp * 16;
+          planeAEnd = width;
+        } else {
+          windowStart = hp * 16;
+          windowEnd = width;
+          planeAStart = 0;
+          planeAEnd = hp * 16;
+        }
+      }
+      if (planeAEnd > width) planeAEnd = width;
+      if (windowEnd > width) windowEnd = width;
+
+      // --- HScroll текущей строки ---
+      const hsLine = line & hscrollMask;
+      const hsA = this.readVramWord((hscrollBase + hsLine * 4) & 0xffff);
+      const hsB = this.readVramWord((hscrollBase + hsLine * 4 + 2) & 0xffff);
+      const scrollA = hsA & planeAWidthMask;
+      const scrollB = hsB & planeBWidthMask;
+
+      // --- Plane B (фон) ---
+      for (let x = 0; x < width; x++) {
+        const worldX = (x + scrollB) & planeBWidthMask;
+        const vscroll = verticalScrollPerColumn
+          ? this.vsram[(((x >> 4) << 1) + 1) % VDP_VSRAM_WORDS]
+          : this.vsram[1];
+        const worldY = (line + vscroll) & planeBHeightMask;
+        const pixel = this.fetchPlanePixel(planeBBase, planeBCols, worldX, worldY, 0);
+        layerB[x] = pixel;
+      }
+
+      // --- Plane A + окно ---
+      for (let x = 0; x < width; x++) {
+        let pixel: LayerPixel = EMPTY_PIXEL;
+        if (x >= windowStart && x < windowEnd) {
+          pixel = this.fetchWindowPixel(windowBase, windowRowStride, x, line);
+        } else if (x >= planeAStart && x < planeAEnd) {
+          const worldX = (x + scrollA) & planeAWidthMask;
+          const vscroll = verticalScrollPerColumn
+            ? this.vsram[((x >> 4) << 1) % VDP_VSRAM_WORDS]
+            : this.vsram[0];
+          const worldY = (line + vscroll) & planeAHeightMask;
+          pixel = this.fetchPlanePixel(planeABase, planeACols, worldX, worldY, 1);
+        }
+        layerA[x] = pixel;
+      }
+
+      // --- Спрайты ---
+      spriteColor.fill(0);
+      spritePalette.fill(0);
+      spritePriority.fill(0);
+      covered.fill(0);
+      let lineOverflow = false;
+      const spriteLine = this.drawSpriteLine(line, width, spriteColor, spritePalette, spritePriority, covered);
+      if (spriteLine.overflow) lineOverflow = true;
+      if (spriteLine.collision) frameCollision = true;
+      if (lineOverflow) frameOverflow = true;
+
+      // --- Компоновка линии ---
+      const rowOffset = line * width * 4;
+      const blankLeft = (this.regs[VDP_REG.MODE1] & 0x20) !== 0;
+      for (let x = 0; x < width; x++) {
+        const dst = rowOffset + x * 4;
+        if (blankLeft && x < 8) {
+          const [r, g, b] = readColorComponent(this.cram[backdrop] & 0x1ff, 1);
+          rgba[dst] = r;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = b;
+          rgba[dst + 3] = 255;
+          continue;
+        }
+        const a = layerA[x] ?? EMPTY_PIXEL;
+        const b = layerB[x] ?? EMPTY_PIXEL;
+        // Документированное поведение hardware (plutiedev, GPGX make_lut_bg_ste):
+        // в S/H учитывается priority-бит слоёв A/B даже у прозрачных пикселей.
+        const rawPriorityAny = a.priority || b.priority;
+
+        // Выбор фона (Plane A/Window + Plane B) по приоритетам.
+        let bgPixel: LayerPixel;
+        const aOpaque = a.color !== 0;
+        const bOpaque = b.color !== 0;
+        if (a.priority) {
+          bgPixel = aOpaque ? a : bOpaque ? b : EMPTY_PIXEL;
+        } else if (b.priority) {
+          bgPixel = bOpaque ? b : aOpaque ? a : EMPTY_PIXEL;
+        } else {
+          bgPixel = aOpaque ? a : bOpaque ? b : EMPTY_PIXEL;
+        }
+        const bgOpaque = bgPixel.color !== 0;
+
+        const sColor = spriteColor[x] ?? 0;
+        const sPalette = spritePalette[x] ?? 0;
+        const sPriority = (spritePriority[x] ?? 0) !== 0;
+
+        let colorIndex = backdrop;
+        let intensity: 0 | 1 | 2 = 1;
+
+        if (!shadowHighlight) {
+          const bgSelected = bgOpaque ? bgPixel : null;
+          if (sColor !== 0) {
+            if (sPriority) {
+              colorIndex = sPalette * 16 + sColor;
+            } else if (bgSelected && bgSelected.priority) {
+              colorIndex = bgSelected.palette * 16 + bgSelected.color;
+            } else {
+              colorIndex = sPalette * 16 + sColor;
+            }
+          } else if (bgSelected) {
+            colorIndex = bgSelected.palette * 16 + bgSelected.color;
+          } else {
+            colorIndex = backdrop;
+          }
+          intensity = 1;
+        } else {
+          // Shadow/Highlight (см. knowledge/vdp-registers.md и документацию hardware).
+          if (sColor !== 0) {
+            const spriteIndex = sPalette * 16 + sColor;
+            if (sPalette === 3 && sColor === 15) {
+              // Спец-цвет 15 палитры 3: затемнение, спрайт прозрачен.
+              colorIndex = bgOpaque ? bgPixel.palette * 16 + bgPixel.color : backdrop;
+              intensity = 0;
+            } else if (sPalette === 3 && sColor === 14) {
+              // Спец-цвет 14 палитры 3: подсветка (отменяет затемнение фона).
+              colorIndex = bgOpaque ? bgPixel.palette * 16 + bgPixel.color : backdrop;
+              intensity = rawPriorityAny ? 2 : 1;
+            } else if (sColor === 14) {
+              // Цвет 14 обычных палитр: без затемнения.
+              colorIndex = spriteIndex;
+              intensity = 1;
+            } else {
+              colorIndex = spriteIndex;
+              intensity = sPriority || rawPriorityAny ? 1 : 0;
+            }
+          } else {
+            colorIndex = bgOpaque ? bgPixel.palette * 16 + bgPixel.color : backdrop;
+            intensity = rawPriorityAny ? 1 : 0;
+          }
+        }
+
+        const [r, g, bl] = readColorComponent(this.cram[colorIndex & 0x3f] & 0x1ff, intensity);
+        rgba[dst] = r;
+        rgba[dst + 1] = g;
+        rgba[dst + 2] = bl;
+        rgba[dst + 3] = 255;
+      }
+    }
+
+    return {
+      width,
+      height,
+      rgba,
+      displayEnabled: true,
+      shadowHighlight,
+      h40: this.h40,
+      activeWidth: width,
+      activeHeight: height,
+      spriteOverflow: frameOverflow,
+      spriteCollision: frameCollision,
+      frame: frameNumber,
+    };
+  }
+
+  private fetchPlanePixel(
+    tableBase: number,
+    columns: number,
+    worldX: number,
+    worldY: number,
+    _plane: 0 | 1,
+  ): LayerPixel {
+    const tileCol = worldX >> 3;
+    const tileRow = worldY >> 3;
+    const address = (tableBase + ((tileRow * columns + tileCol) * 2)) & 0xffff;
+    return this.decodeTilemapWord(this.readVramWord(address), worldX & 7, worldY & 7);
+  }
+
+  private fetchWindowPixel(windowBase: number, rowStride: number, x: number, y: number): LayerPixel {
+    const tileCol = x >> 3;
+    const tileRow = y >> 3;
+    const address = (windowBase + tileRow * rowStride + tileCol * 2) & 0xffff;
+    return this.decodeTilemapWord(this.readVramWord(address), x & 7, y & 7);
+  }
+
+  private decodeTilemapWord(word: number, px: number, py: number): LayerPixel {
+    const tileIndex = word & 0x7ff;
+    const hflip = (word & 0x0800) !== 0;
+    const vflip = (word & 0x1000) !== 0;
+    const palette = (word >> 13) & 3;
+    const priority = (word & 0x8000) !== 0;
+    const sx = hflip ? 7 - (px & 7) : px & 7;
+    const sy = vflip ? 7 - (py & 7) : py & 7;
+    const color = this.tilePixel(tileIndex, sx, sy);
+    return { color, palette, priority };
+  }
+
+  private drawSpriteLine(
+    line: number,
+    width: number,
+    outColor: Uint8Array,
+    outPalette: Uint8Array,
+    outPriority: Uint8Array,
+    covered: Uint8Array,
+  ): { overflow: boolean; collision: boolean } {
+    const { sprites, overflow: overflowCount } = this.readSpriteLine(line);
+    let overflow = overflowCount;
+    let collision = false;
+    let masked = false;
+    let anyPositiveX = false;
+    let pixelCount = 0;
+    const maxPixels = width;
+    for (const sprite of sprites) {
+      let drawWidth = sprite.width;
+      pixelCount += sprite.width;
+      if (sprite.xRaw !== 0) anyPositiveX = true;
+      else if (anyPositiveX) masked = true;
+      if (pixelCount > maxPixels) {
+        overflow = true;
+        drawWidth -= pixelCount - maxPixels;
+      }
+      const drawPixels = Math.max(0, Math.floor(drawWidth / 8)) * 8;
+      if (drawPixels > 0 && !masked) {
+        for (let sx = 0; sx < drawPixels; sx++) {
+          const screenX = sprite.x + sx;
+          if (screenX < 0 || screenX >= width) continue;
+          let px = sx;
+          let py = sprite.row;
+          if (sprite.hflip) px = sprite.width - 1 - px;
+          if (sprite.vflip) py = sprite.height - 1 - py;
+          const tileCol = px >> 3;
+          const tileRow = py >> 3;
+          const heightTiles = sprite.height >> 3;
+          const tileIndex = (sprite.baseTile + tileCol * heightTiles + tileRow) & 0x7ff;
+          const color = this.tilePixel(tileIndex, px & 7, py & 7);
+          if (color === 0) continue;
+          if (covered[screenX]) {
+            collision = true;
+            // Ранний спрайт в цепочке остаётся сверху.
+            continue;
+          }
+          covered[screenX] = 1;
+          outColor[screenX] = color;
+          outPalette[screenX] = sprite.palette;
+          outPriority[screenX] = sprite.priority ? 1 : 0;
+        }
+      }
+      if (pixelCount >= maxPixels) break;
+    }
+    return { overflow, collision };
+  }
+}
+
+/** Растеризация кадра из переданного VDP. */
+export function renderVdpFrame(vdp: GenesisVdp, frameNumber?: number): VdpRenderedFrame {
+  return vdp.renderFrame(frameNumber);
+}
+
+// -----------------------------------------------------------------------------
+// Base64 (без Node-зависимостей, детерминированно)
+// -----------------------------------------------------------------------------
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += BASE64_ALPHABET[b0 >> 2];
+    out += BASE64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[b2 & 63] : "=";
+  }
+  return out;
+}
