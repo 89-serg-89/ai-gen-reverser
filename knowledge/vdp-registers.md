@@ -250,5 +250,6 @@ VBlank (IRQ уровня 6) и HBlank (IRQ уровня 4), растеризац
 полная строка/полоса), SAT со спрайтами (лимиты 20/16 на строку, 320/256 пикселей,
 маска X=0, overflow/collision), приоритеты слоёв, shadow/highlight и left-column
 blanking. Модель подключена к `GenesisMemory`/`runM68kEmulator`/`EmulatorStateTool`
-и CLI `render-vdp`; подробности и ограничения (приближённые такты/HV-тайминг,
-нет Z80/YM/PSG до 9.4) — `knowledge/emulator.md`.
+и CLI `render-vdp`; подробности и ограничения (приближённые такты/HV-тайминг;
+Z80/YM2612/SN76489/DAC и handshake 68k↔Z80 реализованы на этапе 9.4 —
+`render-audio`/`captureAudio`) — `knowledge/emulator.md`.

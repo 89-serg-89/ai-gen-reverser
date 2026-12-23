@@ -491,7 +491,7 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200 extracted/dune/logic/emulator_state.json
 ```
 
-Формат вызова: `emulate <rom-path> [address] [maxSteps] [output-path]`. Без `address` старт берётся из reset PC (вектор `0x4`), `maxSteps` по умолчанию 1000 (до 100000). Эмулятор выполняет подмножество инструкций Motorola 68000 из сырых байт ROM, отдаёт финальные регистры/флаги, `stopReason` (`returned`, `step-limit`, `cycle-limit`, `unsupported-opcode` и др.), последние инструкции (`trace`), записи в RAM и агрегированные I/O-обращения к VDP/контроллерам (`ioReads`/`ioWrites`). Исторически (6.3) I/O-чтения возвращали 0, а VDP/Z80/прерывания не моделировались; с 9.2 доступен режим полного MC68000 с прерываниями, а с 9.3 VDP-порты `0xC00000..0xC0001F` обслуживаются `GenesisVdp` (Z80/YM2612/PSG — до 9.4); такты приближённые. Инструмент `emulate_m68k` доступен LLM-ветке `LogicAnalyzerAgent` (без `outputPath`). Детали и ограничения — в `knowledge/emulator.md`.
+Формат вызова: `emulate <rom-path> [address] [maxSteps] [output-path]`. Без `address` старт берётся из reset PC (вектор `0x4`), `maxSteps` по умолчанию 1000 (до 100000). Эмулятор выполняет подмножество инструкций Motorola 68000 из сырых байт ROM, отдаёт финальные регистры/флаги, `stopReason` (`returned`, `step-limit`, `cycle-limit`, `unsupported-opcode` и др.), последние инструкции (`trace`), записи в RAM и агрегированные I/O-обращения к VDP/контроллерам (`ioReads`/`ioWrites`). Исторически (6.3) I/O-чтения возвращали 0, а VDP/Z80/прерывания не моделировались; с 9.2 доступен режим полного MC68000 с прерываниями, с 9.3 VDP-порты `0xC00000..0xC0001F` обслуживаются `GenesisVdp`, а с 9.4 работают Z80/YM2612/SN76489/DAC и handshake 68k↔Z80 (захват PCM — `captureAudio`/`render-audio`); такты приближённые. Инструмент `emulate_m68k` доступен LLM-ветке `LogicAnalyzerAgent` (без `outputPath`). Детали и ограничения — в `knowledge/emulator.md`.
 
 #### Реализовано (Этап 9.3): VDP, `render-vdp`
 
@@ -503,7 +503,19 @@ node dist/index.js render-vdp "./workspace/roms/dune/Dune - The Battle for Arrak
 node dist/index.js render-vdp "./workspace/roms/sonic/Sonic The Hedgehog (USA, Europe).gen" 30 --region pal
 ```
 
-`render-vdp <rom> [frames] [output-path] [--region ntsc|pal]` прогоняет ROM через M68k-эмулятор с VDP (`runM68kEmulator({ vdpRegion, maxFrames: frames, captureVdpFrames: [frames-1] })`) и печатает сводку: регион/разрешение/display/статус, кадр/строка/такты/H/V, DMA (transfers/fills/copies/words), счётчики VBlank/HBlank; `output-path` (только внутри `workspace/extracted/`, `.png`) сохраняет растеризованный кадр. VDP-ядро (`services/extractor/src/core/vdp.ts`) покрыто `tests/vdp.test.ts`; ограничения 9.3 (приближённые такты/HV-тайминг, нет Z80/YM/PSG до 9.4) — в `knowledge/emulator.md`.
+`render-vdp <rom> [frames] [output-path] [--region ntsc|pal]` прогоняет ROM через M68k-эмулятор с VDP (`runM68kEmulator({ vdpRegion, maxFrames: frames, captureVdpFrames: [frames-1] })`) и печатает сводку: регион/разрешение/display/статус, кадр/строка/такты/H/V, DMA (transfers/fills/copies/words), счётчики VBlank/HBlank; `output-path` (только внутри `workspace/extracted/`, `.png`) сохраняет растеризованный кадр. VDP-ядро (`services/extractor/src/core/vdp.ts`) покрыто `tests/vdp.test.ts`; ограничения 9.3 (приближённые такты/HV-тайминг) — в `knowledge/emulator.md`.
+
+#### Реализовано (Этап 9.4): звук Z80/YM2612/SN76489/DAC, `render-audio`
+
+```bash
+# Прогнать ROM на 120 кадрах и сохранить захваченный PCM WAV в workspace/extracted/
+node dist/index.js render-audio "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 120 extracted/dune/audio/first_120.wav
+
+# Только сводка, другая частота захвата и PAL-тайминг
+node dist/index.js render-audio "./workspace/roms/sonic/Sonic The Hedgehog (USA, Europe).gen" 60 --sample-rate 22050 --region pal
+```
+
+Этап 9.4 добавляет детерминированный Z80 (`services/extractor/src/core/z80.ts`), регистровую sample-based модель YM2612 с DAC (`ym2612.ts`), SN76489 PSG (`sn76489.ts`) и звуковую подсистему Genesis (`genesis-sound.ts`): 8 КБ Z80 RAM, банковое ROM-окно, handshake 68k↔Z80 (`A11100` bus request, `A11200` reset, окно `A00000`/bank/YM доступны 68k только при `busGranted`), порты YM2612 `A04000..3` и PSG `C00011`, memory-mapped/I/O доступ Z80, VDP IRQ → Z80 INT, stereo PCM 44.1 кГц с AC high-pass (~14 Гц). `runM68kEmulator`/`emulate_m68k` получили `captureAudio`, `audioSampleRate`, `includeSoundMemory` и поля результата `sound`/`audio`/`soundMemory`. `render-audio <rom> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]` сохраняет WAV только внутри `workspace/extracted/`. Тесты `tests/sound-hardware.test.ts` (16 тестов) включают локальную `skipIf`-сверку PCM с headless-эталоном (PSG, Z80 handshake + memory-mapped PSG, DAC YM2612); ограничения (sample-based, без SSG-EG/CH3 special mode, приближённые такты; PCM-синтез только при `captureAudio=true`) — в `knowledge/emulator.md`.
 
 #### Реализовано (Этап 6): `web` — веб-просмотрщик ассетов
 

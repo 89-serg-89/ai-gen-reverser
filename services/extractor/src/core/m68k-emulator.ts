@@ -12,6 +12,7 @@ import {
   type VdpRenderedFrame,
   type VdpStateSummary,
 } from "./vdp.js";
+import { GenesisSound, type SoundStateSummary } from "./genesis-sound.js";
 
 const WORK_RAM_START = 0xff0000;
 const WORK_RAM_SIZE = 0x10000;
@@ -179,6 +180,21 @@ export interface GenesisMemoryOptions {
   vdpRegion?: VdpRegion;
   vdpCyclesPerFrame?: number;
   vdp?: GenesisVdp;
+  /** Этап 9.4: частота захвата PCM (по умолчанию 44100). */
+  audioSampleRate?: number;
+  /** Этап 9.4: сохранять PCM во время эмуляции. */
+  captureAudio?: boolean;
+  /** Этап 9.4: готовая звуковая подсистема (например, для прямого управления в тестах). */
+  sound?: GenesisSound;
+}
+
+/** Этап 9.4: захваченный PCM эмулятора (interleaved stereo Int16 LE в base64). */
+export interface EmulatorAudioCapture {
+  sampleRate: number;
+  channels: 2;
+  frames: number;
+  bytes: number;
+  pcmBase64: string;
 }
 
 export interface EmulatorOptions {
@@ -222,6 +238,12 @@ export interface EmulatorOptions {
   captureVdpFrames?: number[];
   /** Этап 9.3: включить base64 VRAM/CRAM/VSRAM в результат `vdpMemory`. */
   includeVdpMemory?: boolean;
+  /** Этап 9.4: частота захватываемого PCM (по умолчанию 44100 Гц). */
+  audioSampleRate?: number;
+  /** Этап 9.4: захватывать стерео PCM в результат `audio`. */
+  captureAudio?: boolean;
+  /** Этап 9.4: включить base64 Z80 RAM (8 КБ) в результат `soundMemory`. */
+  includeSoundMemory?: boolean;
 }
 
 export interface EmulatorRegistersSnapshot {
@@ -264,6 +286,12 @@ export interface EmulatorResult {
   vdpFrames: EmulatorVdpFrame[];
   /** Этап 9.3: снимок памяти VDP (только при includeVdpMemory). */
   vdpMemory?: { vramBase64: string; cramBase64: string; vsramBase64: string };
+  /** Этап 9.4: сводка звуковой подсистемы (Z80/YM2612/PSG/аудио). */
+  sound: SoundStateSummary;
+  /** Этап 9.4: захваченный PCM (только при captureAudio). */
+  audio?: EmulatorAudioCapture;
+  /** Этап 9.4: снимок Z80 RAM (только при includeSoundMemory). */
+  soundMemory?: { z80RamBase64: string };
   warnings: string[];
 }
 
@@ -375,6 +403,8 @@ export class GenesisMemory implements M68kMemoryBus {
   controllerState: [number, number, number] = [0, 0, 0];
   /** Этап 9.3: VDP, доступный через порты 0xC00000..0xC0001F. */
   readonly vdp: GenesisVdp;
+  /** Этап 9.4: Z80 + YM2612 + SN76489 + DAC (порты 0xA0xxxx, 0xC00011). */
+  readonly sound: GenesisSound;
   romWrites = 0;
 
   constructor(rom: Uint8Array, options: GenesisMemoryOptions = {}) {
@@ -386,6 +416,12 @@ export class GenesisMemory implements M68kMemoryBus {
         ...(options.vdpCyclesPerFrame !== undefined ? { cyclesPerFrame: options.vdpCyclesPerFrame } : {}),
       });
     this.vdp.readBus16 = (address: number) => this.dmaRead16(address);
+    this.sound =
+      options.sound ??
+      new GenesisSound(rom, {
+        ...(options.audioSampleRate !== undefined ? { sampleRate: options.audioSampleRate } : {}),
+        captureAudio: options.captureAudio === true,
+      });
   }
 
   private record(map: Map<string, IoAccess>, address: number, size: EmulatorSize): void {
@@ -454,6 +490,8 @@ export class GenesisMemory implements M68kMemoryBus {
     if (a < this.rom.length) return this.rom[a];
     if (a >= WORK_RAM_START) return this.ram[a - WORK_RAM_START];
     this.record(this.ioReads, a, 1);
+    if (GenesisSound.isPsgAddress(a)) return 0xff;
+    if (this.sound.is68kSoundAddress(a)) return this.sound.read68k8(a);
     if (this.isVdpAddress(a)) {
       const word = this.vdpReadWord(a);
       return (a & 1) === 0 ? (word >> 8) & 0xff : word & 0xff;
@@ -475,6 +513,21 @@ export class GenesisMemory implements M68kMemoryBus {
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       // Чистое I/O-обращение (или выход за границу 24-битного адреса).
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioReads, a, 2);
+      {
+        const psgHigh = GenesisSound.isPsgAddress(a);
+        const psgLow = GenesisSound.isPsgAddress((a + 1) & ADDRESS_MASK);
+        if (psgHigh || psgLow) {
+          // Word на стыке PSG/VDP: PSG-байт (нечётный 0xC00011..17) даёт 0xFF, второй байт — VDP.
+          const readVdpByte = (addr: number): number => {
+            const word = this.vdpReadWord(addr);
+            return (addr & 1) === 0 ? (word >> 8) & 0xff : word & 0xff;
+          };
+          const hi = psgHigh ? 0xff : this.isVdpAddress(a) ? readVdpByte(a) : 0;
+          const lo = psgLow ? 0xff : this.isVdpAddress((a + 1) & ADDRESS_MASK) ? readVdpByte((a + 1) & ADDRESS_MASK) : 0;
+          return ((hi << 8) | lo) & 0xffff;
+        }
+      }
+      if (this.sound.is68kSoundAddress(a)) return this.sound.read68k16(a);
       if (this.isVdpAddress(a)) return this.vdpReadWord(a);
       const controller = this.controllerIndex(a);
       if (controller >= 0) return this.controllerState[controller] & 0xff;
@@ -508,6 +561,11 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
       if (a + 3 <= ADDRESS_MASK) this.record(this.ioReads, a, 4);
+      if (this.sound.is68kSoundAddress(a)) {
+        const hi = this.sound.read68k16(a);
+        const lo = this.sound.read68k16((a + 2) & ADDRESS_MASK);
+        return ((hi << 16) | lo) >>> 0;
+      }
       if (this.isVdpAddress(a)) {
         const hi = this.vdpReadWord(a);
         const lo = this.vdpReadWord((a + 2) & ADDRESS_MASK);
@@ -534,6 +592,14 @@ export class GenesisMemory implements M68kMemoryBus {
       return;
     }
     this.record(this.ioWrites, a, 1);
+    if (GenesisSound.isPsgAddress(a)) {
+      this.sound.write68k8(a, v);
+      return;
+    }
+    if (this.sound.is68kSoundAddress(a)) {
+      this.sound.write68k8(a, v);
+      return;
+    }
     if (this.isVdpAddress(a)) {
       this.vdpWriteWord(a, (v << 8) | v);
       return;
@@ -555,6 +621,26 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioWrites, a, 2);
+      {
+        const psgHigh = GenesisSound.isPsgAddress(a);
+        const psgLow = GenesisSound.isPsgAddress((a + 1) & ADDRESS_MASK);
+        if (psgHigh || psgLow) {
+          // Word на стыке PSG/VDP: PSG-байт уходит в чип, второй байт — в VDP (как байтовая запись).
+          const high = (v >>> 8) & 0xff;
+          const low = v & 0xff;
+          if (psgHigh) this.sound.write68k8(a, high);
+          else if (this.isVdpAddress(a)) this.vdpWriteWord(a, (high << 8) | high);
+          if (psgLow) this.sound.write68k8((a + 1) & ADDRESS_MASK, low);
+          else if (this.isVdpAddress((a + 1) & ADDRESS_MASK)) {
+            this.vdpWriteWord((a + 1) & ADDRESS_MASK, (low << 8) | low);
+          }
+          return;
+        }
+      }
+      if (this.sound.is68kSoundAddress(a)) {
+        this.sound.write68k16(a, v);
+        return;
+      }
       if (this.isVdpAddress(a)) {
         this.vdpWriteWord(a, v);
       }
@@ -581,6 +667,11 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
       if (a + 3 <= ADDRESS_MASK) this.record(this.ioWrites, a, 4);
+      if (this.sound.is68kSoundAddress(a)) {
+        this.sound.write68k16(a, (v >>> 16) & 0xffff);
+        this.sound.write68k16((a + 2) & ADDRESS_MASK, v & 0xffff);
+        return;
+      }
       if (this.isVdpAddress(a)) {
         this.vdpWriteWord(a, (v >>> 16) & 0xffff);
         this.vdpWriteWord((a + 2) & ADDRESS_MASK, v & 0xffff);
@@ -2712,8 +2803,20 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       captureFrames.add(frame);
     }
   }
+  let audioSampleRate = 44100;
+  if (options.audioSampleRate !== undefined) {
+    if (!Number.isInteger(options.audioSampleRate) || options.audioSampleRate < 1000 || options.audioSampleRate > 192000) {
+      throw new Error("audioSampleRate must be an integer in 1000..192000");
+    }
+    audioSampleRate = options.audioSampleRate;
+  }
 
-  const memory = new GenesisMemory(rom, { vdpRegion, vdpCyclesPerFrame: cyclesPerFrame });
+  const memory = new GenesisMemory(rom, {
+    vdpRegion,
+    vdpCyclesPerFrame: cyclesPerFrame,
+    audioSampleRate,
+    captureAudio: options.captureAudio === true,
+  });
   const exceptionMode = options.exceptionMode ?? "halt";
   const vdpFrames: EmulatorVdpFrame[] = [];
   const capturedVdpFrames = new Set<number>();
@@ -2916,6 +3019,8 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       cycles: stepResult.cycles,
     });
     const vdpIrq = memory.vdp.advance(stepResult.cycles);
+    if (vdpIrq > 0) memory.sound.notifyVdpIrq(vdpIrq);
+    memory.sound.advance(stepResult.cycles);
     if (exceptionMode === "vector") {
       if (vdpIrq > 0) state.setInterrupt(vdpIrq);
       for (let i = exceptionsBefore; i < state.exceptions.length; i++) {
@@ -2995,8 +3100,14 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   if (state.memoryTraceTruncated) {
     warnings.push(`memoryTrace truncated to ${options.memoryTrace?.maxRecords ?? 200} record(s)`);
   }
+  warnings.push(...memory.sound.getWarnings());
+  if (options.captureAudio === true) {
+    warnings.push("Audio capture uses the deterministic sample-based YM2612/SN76489 model (approximate, not hardware-exact)");
+  }
   warnings.push("Cycle counts are approximate (deterministic estimate, not hardware-accurate)");
 
+  const audioCapture = memory.sound.getAudioCapture();
+  const soundSummary = memory.sound.summary();
   return {
     entryPoint,
     steps: state.steps,
@@ -3043,6 +3154,21 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
             vsramBase64: memory.vdp.getVsramBase64(),
           },
         }
+      : {}),
+    sound: soundSummary,
+    ...(audioCapture
+      ? {
+          audio: {
+            sampleRate: audioCapture.sampleRate,
+            channels: 2 as const,
+            frames: audioCapture.frames,
+            bytes: audioCapture.bytes,
+            pcmBase64: audioCapture.pcmBase64,
+          },
+        }
+      : {}),
+    ...(options.includeSoundMemory === true
+      ? { soundMemory: { z80RamBase64: memory.sound.getZ80RamBase64() } }
       : {}),
     warnings,
   };

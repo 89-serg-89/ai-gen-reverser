@@ -248,12 +248,76 @@ DMA синхронный (нет флага busy на время передач�
 правилам без промежуточных LUT-квирков; формат кадра — активная область без overscan (320/256×224/240).
 Для сверки с оракулом в 9.5–9.6 потребуется нормализовать цветовую шкалу и тайминг CPU/VDP.
 
+## Этап 9.4: Z80 + YM2612 + SN76489 + DAC, handshake 68k↔Z80, захват PCM
+
+`services/extractor/src/core/z80.ts` — детерминированный Z80 (`Z80Cpu`, `Z80Bus`): документированный
+набор инструкций, префиксы CB/ED/DD/FD/DDCB/FDCB, 8/16-битная арифметика и флаги, DAA, строковые
+LDIR/CPDR/INIR/OTIR, I/O (`IN/OUT (C)`, `IN/OUT (n)`; ED 70/71 обрабатываются как `IN (C)`/`OUT (C),0`),
+прерывания IM0/1/2: INT сбрасывает IFF1 и IFF2, NMI копирует старый IFF1 в IFF2 и сбрасывает IFF1;
+NMI, HALT, EI-задержка (один следующий опкод исполняется до приёма INT), RETI/RETN восстанавливает
+IFF1 из IFF2. `DD/FD 66/6E/74/75` работают с обычными H/L, DDCB/FDCB с r≠6 дополнительно копируют
+результат в регистр. Неизвестные опкоды трактуются как NOP и учитываются в
+`unsupportedOpcodes`/`unsupportedSeen` (часть недокументированных инструкций поддержана: SLL,
+ED 70/71, IXH/IXL, DDCB/FDCB).
+
+`services/extractor/src/core/ym2612.ts` — `Ym2612`: 6 FM-каналов × 4 оператора, порты 0/1
+(`writeAddress`/`writeData`/`write`), маппинг групп регистров S1/S3/S2/S4 → OP1..OP4, 8 алгоритмов,
+feedback, TL, ADSR-огибающие (EG-клок = native/3, таблица затухания 96 дБ, KS/AR/D1R/D2R/D1L/RR),
+LFO FMS/AMS, панорама, DAC на канале 6 (регистры 0x2A/0x2B, 8-bit unsigned, 0x80 — середина;
+`dacEnabled` заменяет FM-выход канала 6), частичный key-on/off по маске битов регистра 0x28, таймеры
+A (clock/72) и B (clock/1152) от `clockHz` (native = clock/144) и статус. Масштаб DAC (1.28/128 × 0.2)
+и AC-фильтр выхода согласованы с эталоном GPGX. SSG-EG и CH3 special mode/CSM не разворачиваются.
+
+`services/extractor/src/core/sn76489.ts` — `Sn76489`: 3 тональных канала + шум, 10-битные периоды,
+4-битный аттенюатор (2 дБ/шаг; 15 = полная тишина), 15-битный LFSR white/periodic; делители шума
+clock/512, /1024, /2048, mode 3 — тон канала 2; latch/follow-up запись; сброс обнуляет периоды и
+ставит громкость 15.
+
+`services/extractor/src/core/genesis-sound.ts` — `GenesisSound`: 8 КБ Z80 RAM, банковое окно
+`0x8000-0xFFFF` с зеркалированием ROM по степени двойки; handshake 68k↔Z80: `0xA11100` bus request
+(писать 0x0100/0x0000; чтение bit0 — 0 при запросе/1 иначе), `0xA11200` reset (0x0100 — снять reset,
+0 — удерживать; Z80 стартует в reset), `0xA00000-0xA01FFF` Z80 RAM, `0xA06000` bank и
+`0xA04000-0xA04003` YM2612 доступны 68k только при `busGranted = busRequested && !z80Reset`;
+PSG `0xC00011` доступен всегда (word на стыке PSG/VDP обрабатывает оба байта). Z80 обращается к
+YM (`0x4000-0x4003`) и PSG (`0x7F11`) memory-mapped и через I/O (поддерживаются оба варианта).
+Тактирование: Z80 ≈ 0.4667 цикла M68k, VDP VBlank/HInt (`notifyVdpIrq`) → Z80 INT (драйверы
+GEMS/SMPS используют его как тик). Захват PCM: stereo Interleaved Int16 44.1 кГц (настраиваемая
+`sampleRate`), сумма YM+PSG после AC high-pass фильтра (~14 Гц, `exp(-2π*14/sr)`, как у эталона) с
+ограничением ±1; синтез выполняется только при `captureAudio=true`, иначе ведётся счётчик сэмплов.
+`getCapturedPcm`/`getAudioCapture`/`summary`.
+
+`GenesisMemory` маршрутизирует 68k-адреса звука (включая PSG внутри диапазона VDP; word-записи
+контроллеров обрабатываются целиком), `runM68kEmulator`/`EmulatorStateTool` принимают
+`audioSampleRate` (1000..192000), `captureAudio`, `includeSoundMemory`; результат дополнен `sound`
+(`SoundStateSummary`: z80Reset/busRequested/busGranted/bank/z80/ym/psg/audio), `audio` (PCM base64),
+`soundMemory` (Z80 RAM base64). CLI `render-audio <rom> [frames] [output-path] [--region ntsc|pal]
+[--sample-rate hz]` сохраняет WAV только в `workspace/extracted/`.
+
+**Проверка.** `tests/sound-hardware.test.ts` (16 тестов): Z80 арифметика/флаги/DAA/CB/ED/строковые/
+IX/IY/прерывания/IFF/HALT; YM2612 тон ~440 Гц и clockHz, панорама, TL, key-off, частичный key-on,
+DAC, таймеры A/B; SN76489 тон, аттенюатор/тишина, шум и делители; handshake/банк/порты/PSG-VDP
+word-стык/детерминизм; `runM68kEmulator` с синтетическим ROM; `EmulatorStateTool` и CLI `render-audio`.
+При установленном оракуле (`skipIf`) идёт сверка PCM с Genesis Plus GX: PSG (прямая запись 68k → тон
+440 Гц, корреляция > 0.8 и совпадение числа полупериодов), Z80 handshake + memory-mapped PSG, DAC
+YM2612 (ступени 0x00/0x40/0x80/0xFF: знак, амплитуда в пределах 15%, форма экспоненциального
+AC-спада после выравнивания по пику, корреляция > 0.95). У эталона есть фиксированная задержка
+аудиовыхода (~655 сэмплов), которая учитывается выравниванием.
+
+**Ограничения 9.4.** YM2612/PSG — sample-based детерминированная модель, а не такт-в-такт кремний
+(SSG-EG, CH3 special mode/CSM, точные LFO/огибающие упрощены); Z80/M68k-такты приближённые;
+побитовое совпадение PCM с оракулом не гарантируется (сравнение по форме/амплитуде/частоте после
+выравнивания); полный дифференциальный звуковой стенд — этап 9.6. Обмен с реальной игрой Dune в
+420 кадрах достигает Z80-драйвера, но автоматическая сверка музыкального вывода Dune с оракулом
+отложена до 9.6.
+
 ## Связанные модули
 
 - `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата);
+- `services/extractor/src/core/z80.ts`, `ym2612.ts`, `sn76489.ts`, `genesis-sound.ts` — Z80 CPU, YM2612, SN76489 и звуковая подсистема Genesis с handshake 68k↔Z80 и захватом PCM (9.4);
 - `services/extractor/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3);
 - `tests/m68k-cpu-full.test.ts`, `tests/m68k-standard-suite.test.ts`, `tests/helpers/m68000-suite.ts` — тесты 9.2;
 - `tests/vdp.test.ts` — тесты VDP и интеграции с эмулятором (9.3);
+- `tests/sound-hardware.test.ts` — тесты Z80/YM2612/SN76489/DAC, handshake и сверки PCM с эталоном (9.4);
 - `scripts/fetch-m68000-vectors.mjs` — загрузка стандартных векторов SingleStepTests/m68000;
 - `services/extractor/src/tools/emulator-state-tool.ts` — инструмент `EmulatorStateTool` (`emulate_m68k`) с валидацией,
   `vdpRegion`/`captureVdpFrames`/`includeVdpMemory` и записью JSON в `workspace/extracted/`;

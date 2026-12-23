@@ -17,6 +17,7 @@ import {
   type M68kStopReason,
 } from "../core/m68k-emulator.js";
 import type { VdpRegion, VdpStateSummary } from "../core/vdp.js";
+import type { SoundStateSummary } from "../core/genesis-sound.js";
 import { resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export const DEFAULT_EMULATOR_STEPS = 1000;
@@ -149,7 +150,41 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
       spriteCollision: frame.spriteCollision,
     })),
     ...(result.vdpMemory !== undefined ? { vdpMemory: result.vdpMemory } : {}),
+    sound: formatSoundSummary(result.sound),
+    ...(result.audio !== undefined
+      ? {
+          audio: {
+            sampleRate: result.audio.sampleRate,
+            channels: result.audio.channels,
+            frames: result.audio.frames,
+            bytes: result.audio.bytes,
+            pcmBase64: result.audio.pcmBase64,
+          },
+        }
+      : {}),
+    ...(result.soundMemory !== undefined ? { soundMemory: result.soundMemory } : {}),
     warnings: result.warnings,
+  };
+}
+
+function formatSoundSummary(sound: SoundStateSummary) {
+  return {
+    z80Reset: sound.z80Reset,
+    busRequested: sound.busRequested,
+    busGranted: sound.busGranted,
+    bank: sound.bank,
+    z80RamBytes: sound.z80RamBytes,
+    z80: {
+      ...sound.z80,
+      pc: hex(sound.z80.pc, 4),
+      sp: hex(sound.z80.sp, 4),
+      ix: hex(sound.z80.ix, 4),
+      iy: hex(sound.z80.iy, 4),
+      unsupportedSeen: sound.z80.unsupportedSeen.map((op) => hex(op, 2)),
+    },
+    ym: sound.ym,
+    psg: sound.psg,
+    audio: sound.audio,
   };
 }
 
@@ -184,7 +219,7 @@ function formatVdpSummary(vdp: VdpStateSummary) {
 export class EmulatorStateTool implements Tool {
   name = "emulate_m68k";
   description =
-    "Запускает встроенный детерминированный эмулятор подмножества Motorola 68000 на ROM Sega Genesis: выполняет до maxSteps инструкций (или до maxCycles приблизительных тактов) с указанного адреса (по умолчанию reset PC из вектора 0x4), возвращает финальные регистры/флаги, trace, записи в RAM и логированные обращения к VDP/Z80/контроллерам. Подходит для проверки гипотез о поведении функции; не является полным эмулятором Genesis (нет VDP/Z80/YM2612, I/O-чтения возвращают 0).";
+    "Запускает встроенный детерминированный эмулятор Motorola 68000 на ROM Sega Genesis: выполняет до maxSteps инструкций (или до maxCycles приблизительных тактов) с указанного адреса (по умолчанию reset PC из вектора 0x4), возвращает финальные регистры/флаги, trace, записи в RAM, VDP (9.3), звуковую подсистему Z80/YM2612/SN76489/DAC и захваченный PCM (9.4). Такты и звук приближённые/детерминированные, не являются полным такт-в-такт эмулятором железа.";
 
   parameters = {
     type: "object",
@@ -326,6 +361,18 @@ export class EmulatorStateTool implements Tool {
       includeVdpMemory: {
         type: "boolean",
         description: "Этап 9.3: включить снимок VRAM/CRAM/VSRAM (base64) в результат vdpMemory",
+      },
+      audioSampleRate: {
+        type: "number",
+        description: "Этап 9.4: частота захватываемого PCM в Гц (1000..192000, по умолчанию 44100)",
+      },
+      captureAudio: {
+        type: "boolean",
+        description: "Этап 9.4: захватить стерео PCM (interleaved Int16 LE в base64) в результат audio",
+      },
+      includeSoundMemory: {
+        type: "boolean",
+        description: "Этап 9.4: включить снимок 8 КБ Z80 RAM (base64) в результат soundMemory",
       },
       outputPath: {
         type: "string",
@@ -678,6 +725,25 @@ export class EmulatorStateTool implements Tool {
       includeVdpMemory = args.includeVdpMemory;
     }
 
+    let audioSampleRate = 44100;
+    if (args.audioSampleRate !== undefined) {
+      try {
+        audioSampleRate = parseInteger(args.audioSampleRate, "audioSampleRate", 1000, 192000);
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
+    let captureAudio = false;
+    if (args.captureAudio !== undefined) {
+      if (typeof args.captureAudio !== "boolean") return fail("captureAudio must be a boolean");
+      captureAudio = args.captureAudio;
+    }
+    let includeSoundMemory = false;
+    if (args.includeSoundMemory !== undefined) {
+      if (typeof args.includeSoundMemory !== "boolean") return fail("includeSoundMemory must be a boolean");
+      includeSoundMemory = args.includeSoundMemory;
+    }
+
     let absOut: string | null = null;
     if (args.outputPath !== undefined) {
       if (typeof args.outputPath !== "string" || args.outputPath.length === 0) {
@@ -713,6 +779,9 @@ export class EmulatorStateTool implements Tool {
         vdpRegion,
         ...(captureVdpFrames !== undefined ? { captureVdpFrames } : {}),
         ...(includeVdpMemory ? { includeVdpMemory } : {}),
+        ...(args.audioSampleRate !== undefined ? { audioSampleRate } : {}),
+        ...(captureAudio ? { captureAudio } : {}),
+        ...(includeSoundMemory ? { includeSoundMemory } : {}),
       });
       const data = formatEmulatorResult(result);
 

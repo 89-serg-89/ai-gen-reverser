@@ -199,9 +199,9 @@ export const LOGIC_ANALYZER_SYSTEM_PROMPT = `Ты — LogicAnalyzerAgent в си
 - Бой/урон: mulu/muls/divu/divs, вычитание защиты из атаки, clamp, запись hp. Имена: calculateCombat, calculateDamage.
 - Диспетчеризация: jmp (a0) / jmp d16(a0, d0.w*4) по jump-таблице. Имя: dispatchState.
 
-Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes), искать справку в базе знаний (search_knowledge), проверять кандидата через translate_m68k_function (БЕЗ outputPath!) и запускать встроенный M68k-эмулятор (emulate_m68k, БЕЗ outputPath!) для проверки гипотез о поведении функции (регистры, флаги, обращения к VDP/контроллерам).
+Ты можешь дизассемблировать ROM (disassemble), читать сырые байты (extract_bytes), искать справку в базе знаний (search_knowledge), проверять кандидата через translate_m68k_function (БЕЗ outputPath!) и запускать встроенный эмулятор (emulate_m68k, БЕЗ outputPath!) для проверки гипотез о поведении функции (регистры, флаги, обращения к VDP/контроллерам, звуковой подсистеме).
 Обязательно проверь каждую возвращаемую функцию через translate_m68k_function без outputPath: адрес должен дизассемблироваться и переводиться без ошибок.
-При сомнениях в семантике (какие регистры/память меняет функция, какие порты читает) запусти emulate_m68k с небольшим maxSteps и проверь регистры/ioReads/ioWrites/trace; эмулятор поддерживает подмножество M68k и не моделирует VDP/Z80 (I/O-чтения возвращают 0).
+При сомнениях в семантике (какие регистры/память меняет функция, какие порты читает) запусти emulate_m68k с небольшим maxSteps и проверь регистры/ioReads/ioWrites/vdp/trace/sound; эмулятор поддерживает M68k, VDP (0xC00000..0xC0001F, DMA, прерывания), Z80/YM2612/SN76489/DAC и handshake 68k↔Z80 (A00000/A04000/A11100/A11200), звук и VDP-кадры доступны через captureVdpFrames/captureAudio/audioSampleRate/includeVdpMemory/includeSoundMemory, но такты приближённые и звук sample-based.
 
 В финальном ответе верни ТОЛЬКО JSON-объект:
 {

@@ -24,7 +24,7 @@ import { getWorkspaceRoot, resolveExistingInsideWorkspace, resolveExtractedOutpu
 import { toSnakeCase } from "@ai-gen-reverser/extractor/core/text.js";
 import { parseAddress } from "@ai-gen-reverser/extractor/core/gfx.js";
 import { buildSoundBankFromConfig, renderSoundBankSongToWav } from "@ai-gen-reverser/extractor/core/audio-extract.js";
-import { DEFAULT_SYNTH_SAMPLE_RATE } from "@ai-gen-reverser/runtime/core/audio-synth.js";
+import { DEFAULT_SYNTH_SAMPLE_RATE, encodeWavPcm16 } from "@ai-gen-reverser/runtime/core/audio-synth.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "@ai-gen-reverser/extractor/core/m68k.js";
 import { startWebServer } from "@ai-gen-reverser/studio/server.js";
 import { callGraphSummary } from "@ai-gen-reverser/extractor/core/call-graph.js";
@@ -67,6 +67,7 @@ const KNOWN_COMMANDS = new Set([
   "oracle",
   "emulate",
   "render-vdp",
+  "render-audio",
   "web",
   "remake",
   "export-remake-pack",
@@ -116,6 +117,8 @@ Usage:
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
+  node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
+    (Этап 9.4: прогон ROM через Z80/YM2612/SN76489/DAC и сохранение PCM WAV в extracted/)
   node dist/index.js web [port] [host]
     (менеджер распакованных игр: workspace/extracted — игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
   node dist/index.js remake [game]
@@ -1318,6 +1321,118 @@ async function main(): Promise<void> {
         }
       } catch (error) {
         console.error(`VDP render failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      break;
+    }
+    case "render-audio": {
+      messageBus.log("Main", "info", "Running audio render...");
+      try {
+        if (!romPath) {
+          console.error(
+            "Usage: render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]",
+          );
+          process.exit(1);
+        }
+        const rawArgs = process.argv.slice(4);
+        const positionals: string[] = [];
+        let region: VdpRegion = "ntsc";
+        let sampleRate = 44100;
+        for (let i = 0; i < rawArgs.length; i++) {
+          const arg = rawArgs[i];
+          if (arg === "--region") {
+            const value = rawArgs[i + 1];
+            if (value !== "ntsc" && value !== "pal") {
+              console.error("--region must be 'ntsc' or 'pal'");
+              process.exit(1);
+            }
+            region = value;
+            i++;
+          } else if (arg === "--sample-rate") {
+            const value = rawArgs[i + 1];
+            if (!value || !/^\d+$/.test(value) || Number(value) < 1000 || Number(value) > 192000) {
+              console.error("--sample-rate must be an integer in 1000..192000");
+              process.exit(1);
+            }
+            sampleRate = Number(value);
+            i++;
+          } else if (arg.startsWith("--")) {
+            console.error(`Unknown option: ${arg}`);
+            process.exit(1);
+          } else {
+            positionals.push(arg);
+          }
+        }
+        if (positionals.length > 2) {
+          console.error(`Unexpected argument: ${positionals[2]}`);
+          process.exit(1);
+        }
+        let frames = 60;
+        if (positionals[0] !== undefined) {
+          if (!/^\d+$/.test(positionals[0]) || Number(positionals[0]) < 1 || Number(positionals[0]) > 600) {
+            console.error("frames must be an integer in 1..600");
+            process.exit(1);
+          }
+          frames = Number(positionals[0]);
+        }
+        let absOutput: string | null = null;
+        if (positionals[1] !== undefined) {
+          absOutput = await resolveExtractedOutputPath(positionals[1]);
+          if (!/\.wav$/i.test(absOutput)) {
+            console.error("output-path must end with .wav");
+            process.exit(1);
+          }
+        }
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        const result = runM68kEmulator(rom, {
+          exceptionMode: "vector",
+          sentinelReturn: false,
+          maxSteps: Math.min(100_000_000, frames * 60000 + 1000),
+          maxFrames: frames,
+          traceLimit: 0,
+          vdpRegion: region,
+          captureAudio: true,
+          audioSampleRate: sampleRate,
+        });
+        const sound = result.sound;
+        console.log(
+          `Sound: Z80 ${sound.z80Reset ? "reset" : sound.busRequested ? "stopped" : "running"}, bank ${sound.bank}, Z80 steps ${sound.z80.steps}, YM2612 writes ${sound.ym.writes}, PSG writes ${sound.psg.writes}`,
+        );
+        console.log(
+          `Emulator: ${result.stopReason} after ${result.frames} frame(s), ${result.steps} step(s), ${result.cycles} cycle(s)`,
+        );
+        const audio = result.audio;
+        if (!audio || audio.frames === 0) {
+          console.error(`No audio captured (stop: ${result.stopReason}, steps: ${result.steps})`);
+          process.exit(1);
+        }
+        const bytes = Buffer.from(audio.pcmBase64, "base64");
+        const pcm = new Int16Array(Math.floor(bytes.length / 2));
+        for (let i = 0; i < pcm.length; i++) pcm[i] = bytes.readInt16LE(i * 2);
+        let nonzero = 0;
+        let peak = 0;
+        let sumSquares = 0;
+        for (let i = 0; i < pcm.length; i += 2) {
+          const left = pcm[i] ?? 0;
+          const right = pcm[i + 1] ?? 0;
+          if (left !== 0 || right !== 0) nonzero++;
+          const abs = Math.max(Math.abs(left), Math.abs(right));
+          if (abs > peak) peak = abs;
+          sumSquares += left * left + right * right;
+        }
+        const rms = pcm.length > 0 ? Math.sqrt(sumSquares / pcm.length) : 0;
+        const wav = encodeWavPcm16(pcm, audio.sampleRate, 2);
+        console.log(
+          `Audio: ${audio.sampleRate} Hz stereo, ${audio.frames} sample frame(s), nonzero ${nonzero}, peak ${peak}, rms ${rms.toFixed(1)}`,
+        );
+        if (absOutput) {
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, Buffer.from(wav));
+          console.log(`Audio WAV saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+      } catch (error) {
+        console.error(`Audio render failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
       break;
