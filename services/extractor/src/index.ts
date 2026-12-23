@@ -3,6 +3,7 @@ export * from "./core/agent.js";
 export * from "./core/audio-extract.js";
 export * from "./core/call-graph.js";
 export * from "./core/code-map.js";
+export * from "./core/data-map.js";
 export * from "./core/vdp-assets.js";
 export * from "./core/gfx.js";
 export * from "./core/knowledge.js";

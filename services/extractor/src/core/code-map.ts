@@ -392,6 +392,10 @@ interface DecodedInstruction {
   writesAn?: number;
   mathOp: boolean;
   truncated: boolean;
+  /** Этап 10.3: размер операнда (1/2/4; 0 — не определён). */
+  operandSize: 0 | 1 | 2 | 4;
+  /** Этап 10.3: непосредственные значения инструкции (для кандидатов-правил). */
+  immediates: Array<{ value: number; size: 1 | 2 | 4 }>;
 }
 
 class CodeCursor {
@@ -635,6 +639,14 @@ export function decodeM68kInstruction(
   let destAn: number | undefined;
   let writesAn: number | undefined;
   let mathOp = false;
+  let operandSize: 0 | 1 | 2 | 4 = 0;
+  const immediates: Array<{ value: number; size: 1 | 2 | 4 }> = [];
+  const pushImmediate = (rawValue: number, size: 1 | 2 | 4): void => {
+    const mask = size === 1 ? 0xff : size === 2 ? 0xffff : 0xffffffff;
+    immediates.push({ value: (rawValue & mask) >>> 0, size });
+  };
+  const sizeFromBits = (bits: number): 0 | 1 | 2 | 4 =>
+    bits === 0 ? 1 : bits === 1 ? 2 : bits === 2 ? 4 : 0;
   const top = (word >> 12) & 0xf;
 
   const singleEa = (immSize: 0 | 1 | 2 | 4 = 0, record = true): DecodedEa =>
@@ -652,6 +664,8 @@ export function decodeM68kInstruction(
         displacements: ctx.displacements,
         indexedEas: ctx.indexedEas,
         mathOp,
+        operandSize,
+        immediates: [...immediates],
         truncated: true,
         ...(branchTarget !== undefined ? { branchTarget } : {}),
         ...(transferTarget !== undefined ? { transferTarget } : {}),
@@ -671,6 +685,8 @@ export function decodeM68kInstruction(
       displacements: ctx.displacements,
       indexedEas: ctx.indexedEas,
       mathOp,
+      operandSize,
+      immediates: [...immediates],
       truncated: false,
       ...(branchTarget !== undefined ? { branchTarget } : {}),
       ...(transferTarget !== undefined ? { transferTarget } : {}),
@@ -788,6 +804,7 @@ export function decodeM68kInstruction(
   }
   if ((word & 0xffc0) === 0x4840) {
     // PEA <ea>
+    operandSize = 4;
     singleEa(0, true);
     mnemonic = "pea";
     return finish();
@@ -795,6 +812,7 @@ export function decodeM68kInstruction(
   if ((word & 0xfb80) === 0x4880) {
     // MOVEM: слово-маска, затем EA (для -(An) расширения EA нет).
     cursor.readWord();
+    operandSize = (word & 0x0040) !== 0 ? 4 : 2;
     singleEa(0, true);
     mnemonic = "movem";
     return finish();
@@ -804,6 +822,7 @@ export function decodeM68kInstruction(
     const ea = singleEa(0, true);
     mnemonic = "lea";
     destAn = (word >> 9) & 7;
+    operandSize = 4;
     if (ea.kind === "abs" || ea.kind === "pcrel") {
       if (ea.absoluteAddress !== undefined) {
         leaConstant = { reg: destAn, value: ea.absoluteAddress };
@@ -813,21 +832,25 @@ export function decodeM68kInstruction(
   }
   if ((word & 0xf1c0) === 0x4180) {
     // CHK.W <ea>,Dn
+    operandSize = 2;
     singleEa(0, true);
     mnemonic = "chk";
     return finish();
   }
   if ((word & 0xffc0) === 0x40c0 || (word & 0xffc0) === 0x42c0) {
+    operandSize = 2;
     singleEa(0, true);
     mnemonic = "move_from_sr";
     return finish();
   }
   if ((word & 0xffc0) === 0x44c0 || (word & 0xffc0) === 0x46c0) {
+    operandSize = 2;
     singleEa(0, true);
     mnemonic = "move_to_sr";
     return finish();
   }
   if ((word & 0xffc0) === 0x4ac0) {
+    operandSize = 1;
     singleEa(0, true);
     mnemonic = "tas";
     return finish();
@@ -843,6 +866,7 @@ export function decodeM68kInstruction(
     ) {
       const sizeBits = (word >> 6) & 3;
       if (sizeBits !== 3) {
+        operandSize = sizeFromBits(sizeBits);
         singleEa(0, true);
         mnemonic =
           highByte === 0x4000
@@ -872,7 +896,9 @@ export function decodeM68kInstruction(
       word === 0x0a3c ||
       word === 0x0a7c
     ) {
-      cursor.readWord();
+      // ANDI/ORI/EORI to CCR (0x..3c) — байтовая маска, to SR (0x..7c) — 16-битная.
+      const isSrForm = word === 0x007c || word === 0x027c || word === 0x0a7c;
+      pushImmediate(cursor.readWord(), isSrForm ? 2 : 1);
       mnemonic = (word & 0xff00) === 0x0200 ? "andi" : (word & 0xff00) === 0x0a00 ? "eori" : "ori";
       return finish();
     }
@@ -912,8 +938,9 @@ export function decodeM68kInstruction(
         return finish();
       }
       const immSize: 2 | 4 = sizeBits === 2 ? 4 : 2;
-      if (immSize === 4) cursor.readLong();
-      else cursor.readWord();
+      const immediate = immSize === 4 ? cursor.readLong() : cursor.readWord();
+      operandSize = sizeFromBits(sizeBits);
+      if (operandSize !== 0) pushImmediate(immediate, operandSize);
       singleEa(0, true);
       return finish();
     }
@@ -925,11 +952,15 @@ export function decodeM68kInstruction(
   // MOVE/MOVEA (группы 1..3).
   if (top >= 1 && top <= 3) {
     const sizeBytes = top === 1 ? 1 : top === 3 ? 2 : 4;
+    operandSize = sizeBytes;
     const srcMode = (word >> 3) & 7;
     const srcReg = word & 7;
     const dstMode = (word >> 6) & 7;
     const dstReg = (word >> 9) & 7;
     const srcEa = parseEa(ctx, srcMode, srcReg, sizeBytes as 1 | 2 | 4, true);
+    if (srcEa.kind === "immediate" && srcEa.immediateValue !== undefined) {
+      pushImmediate(srcEa.immediateValue, sizeBytes as 1 | 2 | 4);
+    }
     if (dstMode !== 1) parseEa(ctx, dstMode, dstReg, 0, true);
     const isMovea = dstMode === 1;
     mnemonic = isMovea ? "movea" : "move";
@@ -961,7 +992,11 @@ export function decodeM68kInstruction(
       mnemonic = `s${conditionName((word >> 8) & 0xf)}`;
       return finish();
     }
+    const sizeBits = (word >> 6) & 3;
+    operandSize = sizeFromBits(sizeBits);
     singleEa(0, true);
+    const quick = (word >> 9) & 7;
+    if (operandSize !== 0) pushImmediate(quick === 0 ? 8 : quick, operandSize);
     mnemonic = (word & 0x0100) !== 0 ? "subq" : "addq";
     return finish();
   }
@@ -991,6 +1026,8 @@ export function decodeM68kInstruction(
   // Группа 7: MOVEQ.
   if (top === 7) {
     mnemonic = "moveq";
+    operandSize = 4;
+    pushImmediate(word & 0xff, 1);
     return finish();
   }
 
@@ -1006,6 +1043,7 @@ export function decodeM68kInstruction(
     const mode = (word >> 3) & 7;
     const reg = word & 7;
     const opmode = (word >> 6) & 7;
+    operandSize = sizeFromBits((word >> 6) & 3);
     if (mode === 7 && reg === 4) {
       // Immediate для этих классов недопустим — не читаем расширение как EA.
       kind = "unknown";
@@ -1051,6 +1089,7 @@ export function decodeM68kInstruction(
 
   // Группа E: сдвиги/вращения (память или регистр).
   if (top === 0xe) {
+    operandSize = sizeFromBits((word >> 6) & 3);
     if ((word & 0x00c0) === 0x00c0) singleEa(0, true);
     mnemonic = "shift";
     return finish();

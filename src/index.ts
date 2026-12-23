@@ -53,6 +53,7 @@ import {
   type CorpusEntry,
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
+import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser/extractor/core/vdp-assets.js";
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
@@ -89,6 +90,7 @@ const KNOWN_COMMANDS = new Set([
   "diff-bench",
   "corpus",
   "code-map",
+  "data-map",
   "extract-vdp-assets",
   "render-vdp",
   "render-audio",
@@ -147,6 +149,8 @@ Usage:
     (Этап 9.7: корпусный прогон ROM — старт/меню/геймплей, отчёт rom-corpus, опционально оракул, трассы и эталонные кадры в workspace/extracted/)
   node dist/index.js code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]
     (Этап 10.1: карта кода/данных без конфига — обход от векторов, JSR/JMP, jump-таблиц, fuzz-покрытие, границы функций, вызовы и кандидаты имён)
+  node dist/index.js data-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-tables n] [--max-texts n] [--max-rules n] [--min-text-length n] [--region ntsc|pal]
+    (Этап 10.3: таблицы данных/тексты/правила из закономерностей чтения памяти с evidence по каждому кандидату)
   node dist/index.js extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace file] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]
     (Этап 10.2: графика/спрайты/анимации/уровни/сцены из VDP-трассы — отчёт vdp-assets и PNG в extracted/<game>/vdp/)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
@@ -763,6 +767,137 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Code map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "data-map") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let noFuzz = false;
+      let iterations: number | undefined;
+      let frames: number | undefined;
+      let seed: number | undefined;
+      let maxSteps: number | undefined;
+      let maxTables: number | undefined;
+      let maxTexts: number | undefined;
+      let maxRules: number | undefined;
+      let minTextLength: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      const intOptions = new Set([
+        "--iterations",
+        "--frames",
+        "--seed",
+        "--max-steps",
+        "--max-tables",
+        "--max-texts",
+        "--max-rules",
+        "--min-text-length",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-fuzz") {
+          noFuzz = true;
+        } else if (arg === "--region" || intOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") {
+              throw new Error("--region must be 'ntsc' or 'pal'");
+            }
+            region = trimmed;
+          } else {
+            if (!/^\d+$/.test(trimmed)) {
+              throw new Error(`${arg} must be a non-negative integer`);
+            }
+            const parsed = Number(trimmed);
+            if (arg === "--iterations") iterations = parsed;
+            else if (arg === "--frames") frames = parsed;
+            else if (arg === "--seed") seed = parsed;
+            else if (arg === "--max-steps") maxSteps = parsed;
+            else if (arg === "--max-tables") maxTables = parsed;
+            else if (arg === "--max-texts") maxTexts = parsed;
+            else if (arg === "--max-rules") maxRules = parsed;
+            else if (arg === "--min-text-length") minTextLength = parsed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "analysis", "data_map.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      const rom = fs.readFileSync(absRom);
+      const hasFuzzOnlyOption =
+        iterations !== undefined ||
+        frames !== undefined ||
+        seed !== undefined ||
+        maxSteps !== undefined;
+      if (noFuzz && (hasFuzzOnlyOption || region !== "ntsc")) {
+        throw new Error("--no-fuzz cannot be combined with fuzz options (--iterations/--frames/--seed/--max-steps/--region)");
+      }
+      const report = analyzeRomDataMap(rom, {
+        ...(maxTables !== undefined ? { maxTables } : {}),
+        ...(maxTexts !== undefined ? { maxTexts } : {}),
+        ...(maxRules !== undefined ? { maxRules } : {}),
+        ...(minTextLength !== undefined ? { minTextLength } : {}),
+        fuzz: noFuzz
+          ? false
+          : {
+              ...(iterations !== undefined ? { iterations } : {}),
+              ...(frames !== undefined ? { frames } : {}),
+              ...(seed !== undefined ? { seed } : {}),
+              ...(maxSteps !== undefined ? { maxStepsPerRun: maxSteps } : {}),
+              region,
+            },
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      console.log(`Data map saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Tables: ${report.summary.tableCount} (data ${report.summary.dataTableCount}, record ${report.summary.recordTableCount}, pointer ${report.summary.pointerTableCount}, lookup ${report.summary.lookupTableCount}), texts: ${report.summary.textCount}, rules: ${report.summary.ruleCount} (read-context ${report.summary.ruleReadContextCount})`,
+      );
+      console.log(
+        `Reads: ${report.summary.runtimeRomReads} runtime ROM read(s), ${report.summary.runtimeRomReadAddresses} address(es), ${report.summary.runtimeRomReadSites} site(s)`,
+      );
+      console.log(
+        report.fuzz.enabled
+          ? `Fuzz: ${report.fuzz.runs.length} run(s), frames ${report.fuzz.frames}, seed ${report.fuzz.seed}, max records ${report.fuzz.maxMemoryRecords}`
+          : "Fuzz: disabled",
+      );
+      for (const table of report.tables) {
+        console.log(
+          `  ${table.id}: ${table.hexAddress}..${table.hexEndAddress}, ${table.elementCount} x ${table.elementSize} (stride ${table.recordStride}), ${table.role}, reads ${table.readPattern.runtimeReads}, refs ${table.references.length}, confidence ${table.confidence}`,
+        );
+      }
+      for (const text of report.texts) {
+        console.log(
+          `  ${text.id}: ${text.hexAddress}, ${JSON.stringify(text.text)}, confidence ${text.confidence}`,
+        );
+      }
+      for (const rule of report.rules) {
+        console.log(
+          `  ${rule.id}: ${rule.hexValue} (${rule.signedValue}), ${rule.role}, occurrences ${rule.occurrenceCount}, read-context ${rule.readContextCount}, confidence ${rule.confidence}`,
+        );
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Data map failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

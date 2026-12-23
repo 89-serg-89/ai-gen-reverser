@@ -160,13 +160,19 @@ export interface EmulatorMemoryTraceEntry {
   address: number;
   size: EmulatorSize;
   value: number;
+  /** Этап 10.3: адрес начала инструкции CPU (только при includeInstructionAddress=true). */
+  instructionAddress?: number;
 }
 
 export interface EmulatorMemoryTraceOptions {
   addresses?: number[];
+  /** Этап 10.3: диапазоны `[start, end)` адресов памяти для трассировки. */
+  addressRanges?: Array<{ start: number; end: number }>;
   includeReads?: boolean;
   includeWrites?: boolean;
   maxRecords?: number;
+  /** Этап 10.3: добавить адрес инструкции CPU в каждую запись трассы. */
+  includeInstructionAddress?: boolean;
 }
 
 /** Этап 9.3: снятый кадр VDP (RGBA8 в base64). */
@@ -821,8 +827,10 @@ export class M68kState {
   readonly trace: EmulatorTraceEntry[] = [];
   readonly memoryTrace: EmulatorMemoryTraceEntry[] = [];
   private memoryTraceAddresses: Set<number> | null = null;
+  private memoryTraceRanges: Array<{ start: number; end: number }> | null = null;
   private memoryTraceReads = false;
   private memoryTraceWrites = false;
+  private memoryTraceIncludeInstructionAddress = false;
   private memoryTraceMaxRecords = 0;
   memoryTraceTruncated = false;
 
@@ -908,14 +916,27 @@ export class M68kState {
   configureMemoryTrace(options: EmulatorMemoryTraceOptions | undefined): void {
     if (!options) {
       this.memoryTraceAddresses = null;
+      this.memoryTraceRanges = null;
       this.memoryTraceReads = false;
       this.memoryTraceWrites = false;
+      this.memoryTraceIncludeInstructionAddress = false;
       this.memoryTraceMaxRecords = 0;
       return;
     }
     this.memoryTraceAddresses = options.addresses ? new Set(options.addresses) : null;
+    this.memoryTraceRanges = options.addressRanges
+      ? options.addressRanges
+          .map((range) => {
+            const start = Math.trunc(range.start) & ADDRESS_MASK;
+            const rawEnd = Math.trunc(range.end);
+            const end = rawEnd > 0x1000000 ? 0x1000000 : rawEnd;
+            return { start, end };
+          })
+          .filter((range) => range.start < range.end)
+      : null;
     this.memoryTraceReads = options.includeReads !== false;
     this.memoryTraceWrites = options.includeWrites !== false;
+    this.memoryTraceIncludeInstructionAddress = options.includeInstructionAddress === true;
     this.memoryTraceMaxRecords = options.maxRecords ?? 200;
   }
 
@@ -928,6 +949,12 @@ export class M68kState {
     if (kind === "read" && !this.memoryTraceReads) return;
     if (kind === "write" && !this.memoryTraceWrites) return;
     if (this.memoryTraceAddresses && !this.memoryTraceAddresses.has(address)) return;
+    if (
+      this.memoryTraceRanges &&
+      !this.memoryTraceRanges.some((range) => address >= range.start && address < range.end)
+    ) {
+      return;
+    }
     if (this.memoryTraceMaxRecords <= 0) return;
     if (this.memoryTrace.length >= this.memoryTraceMaxRecords) {
       this.memoryTraceTruncated = true;
@@ -940,6 +967,7 @@ export class M68kState {
       address: address & ADDRESS_MASK,
       size,
       value: value >>> 0,
+      ...(this.memoryTraceIncludeInstructionAddress ? { instructionAddress: this.instructionAddress >>> 0 } : {}),
     });
   }
 

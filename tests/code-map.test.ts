@@ -8,6 +8,7 @@ import {
   CodeMapValidationError,
   analyzeRomCodeMap,
   computeCodeMapHash,
+  decodeM68kInstruction,
   parseCodeMapJson,
   validateCodeMap,
   vectorName,
@@ -378,5 +379,23 @@ describe("emulator instruction coverage (10.1)", () => {
     expect(result.codeCoverage?.truncated).toBe(false);
     const without = runM68kEmulator(rom);
     expect(without.codeCoverage).toBeUndefined();
+  });
+
+  it("keeps 16-bit immediate size for ORI/ANDI/EORI to SR and 8-bit for CCR", () => {
+    const rom = new Uint8Array(0x300);
+    const put = (offset: number, ...words: number[]): void => {
+      words.forEach((word, index) => {
+        rom[offset + index * 2] = (word >>> 8) & 0xff;
+        rom[offset + index * 2 + 1] = word & 0xff;
+      });
+    };
+    put(0x200, 0x007c, 0x0700); // ori #$0700,sr
+    put(0x204, 0x027c, 0xf8ff); // andi #$f8ff,sr
+    put(0x208, 0x0a7c, 0x2700); // eori #$2700,sr
+    put(0x20c, 0x003c, 0x001f); // ori #$1f,ccr
+    expect(decodeM68kInstruction(rom, 0x200)?.immediates).toEqual([{ value: 0x0700, size: 2 }]);
+    expect(decodeM68kInstruction(rom, 0x204)?.immediates).toEqual([{ value: 0xf8ff, size: 2 }]);
+    expect(decodeM68kInstruction(rom, 0x208)?.immediates).toEqual([{ value: 0x2700, size: 2 }]);
+    expect(decodeM68kInstruction(rom, 0x20c)?.immediates).toEqual([{ value: 0x1f, size: 1 }]);
   });
 });
