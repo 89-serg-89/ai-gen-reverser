@@ -310,6 +310,7 @@ describe("Этап 8.1: границы монорепозитория", () => {
       "oracle/oracle-input.ts",
       "oracle/headless-oracle.ts",
       "oracle/differential-bench.ts",
+      "oracle/corpus.ts",
     ]) {
       expect(fs.existsSync(path.join(extractorSrc, rel)), `Extractor должен содержать ${rel}`).toBe(true);
     }

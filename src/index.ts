@@ -36,13 +36,22 @@ import { validateLogicDataConfig } from "@ai-gen-reverser/contracts/gameplay.js"
 import {
   ORACLE_DEFAULT_FRAMES,
   getOracleInstallationStatus,
+  isOracleAvailable,
   runOracle,
 } from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
 import {
   DEFAULT_DIFFERENTIAL_FRAMES,
+  resolveOracleCacheDir,
   runDifferentialBench,
   type DifferentialBenchReport,
 } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
+import {
+  buildSyntheticCorpusEntries,
+  corpusEntryFromManifest,
+  parseCorpusManifest,
+  runCorpus,
+  type CorpusEntry,
+} from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 import { stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
@@ -74,6 +83,7 @@ const KNOWN_COMMANDS = new Set([
   "emulate",
   "hardware-trace",
   "diff-bench",
+  "corpus",
   "render-vdp",
   "render-audio",
   "web",
@@ -127,6 +137,8 @@ Usage:
     (Этап 9.5: версионируемый HardwareTrace — дельты VDP/звука, ввод, снимки RAM, покрытие кода)
   node dist/index.js diff-bench <rom-path> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir path] [--max-steps n] [--output path]
     (Этап 9.6: дифференциальный стенд «наш эмулятор vs эталон» — первый расходящийся кадр, RAM-diff, звуковой diff; кэш эталонных трасс в workspace/traces/)
+  node dist/index.js corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom path] [--manifest file] [--oracle] [--no-cache] [--cache-dir path] [--output path] [--artifacts dir] [--trace] [--oracle-frames]
+    (Этап 9.7: корпусный прогон ROM — старт/меню/геймплей, отчёт rom-corpus, опционально оракул, трассы и эталонные кадры в workspace/extracted/)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
@@ -388,6 +400,261 @@ async function main(): Promise<void> {
     console.log("");
     console.log(formatKnowledgeMatches(result.matches, 6000).text);
     process.exit(0);
+  }
+
+  if (command === "corpus") {
+    try {
+      const args = process.argv.slice(3);
+      let frames: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let includeSynthetic = true;
+      let includeLocal = false;
+      let manifestPath: string | undefined;
+      let compareOracle = false;
+      let useCache = true;
+      let cacheDir: string | undefined;
+      let outputPath: string | undefined;
+      let artifactsPath: string | undefined;
+      let trace = false;
+      let oracleFrames = false;
+      const romArgs: string[] = [];
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-synthetic") {
+          includeSynthetic = false;
+        } else if (arg === "--include-local") {
+          includeLocal = true;
+        } else if (arg === "--oracle") {
+          compareOracle = true;
+        } else if (arg === "--no-cache") {
+          useCache = false;
+        } else if (arg === "--trace") {
+          trace = true;
+        } else if (arg === "--oracle-frames") {
+          oracleFrames = true;
+        } else if (
+          arg === "--frames" ||
+          arg === "--region" ||
+          arg === "--rom" ||
+          arg === "--manifest" ||
+          arg === "--cache-dir" ||
+          arg === "--output" ||
+          arg === "--artifacts"
+        ) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--frames") {
+            if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > 600) {
+              throw new Error("--frames must be an integer in 1..600");
+            }
+            frames = Number(trimmed);
+          } else if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+          } else if (arg === "--rom") {
+            romArgs.push(trimmed);
+          } else if (arg === "--manifest") {
+            manifestPath = trimmed;
+          } else if (arg === "--cache-dir") {
+            cacheDir = trimmed;
+          } else if (arg === "--output") {
+            outputPath = trimmed;
+          } else if (arg === "--artifacts") {
+            artifactsPath = trimmed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (trace && artifactsPath === undefined) throw new Error("--trace requires --artifacts <dir>");
+      if (oracleFrames && !compareOracle) throw new Error("--oracle-frames requires --oracle");
+      if (oracleFrames && artifactsPath === undefined) throw new Error("--oracle-frames requires --artifacts <dir>");
+      if (cacheDir !== undefined) {
+        await resolveOracleCacheDir(cacheDir, getWorkspaceRoot());
+      }
+      if (compareOracle && !isOracleAvailable()) {
+        throw new Error("oracle is not installed (run npm run oracle:install) — required for --oracle");
+      }
+      let absOutput: string | null = null;
+      if (outputPath !== undefined) {
+        absOutput = await resolveExtractedOutputPath(outputPath);
+        if (!/\.json$/i.test(absOutput)) throw new Error("--output must end with .json");
+      }
+      let absArtifacts: string | null = null;
+      if (artifactsPath !== undefined) {
+        absArtifacts = await resolveExtractedOutputPath(artifactsPath);
+      }
+      const entries: CorpusEntry[] = [];
+      const ids = new Set<string>();
+      const resolveWorkspaceInputPath = async (value: string, label: string): Promise<string> => {
+        if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
+        try {
+          return await resolveExistingInsideWorkspace(value, label);
+        } catch (cwdError) {
+          const workspaceCandidate = path.resolve(getWorkspaceRoot(), value);
+          try {
+            return await resolveExistingInsideWorkspace(workspaceCandidate, label);
+          } catch {
+            throw cwdError;
+          }
+        }
+      };
+      const makeUniqueId = (baseValue: string): string => {
+        const cleaned = baseValue.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9]+$/, "");
+        const base = cleaned.length > 0 ? cleaned : "rom";
+        let candidate = base;
+        let suffix = 2;
+        while (ids.has(candidate)) candidate = `${base}-${suffix++}`;
+        ids.add(candidate);
+        return candidate;
+      };
+      if (manifestPath !== undefined) {
+        const absManifest = await resolveWorkspaceInputPath(manifestPath, "--manifest");
+        let parsedManifest: unknown;
+        try {
+          parsedManifest = JSON.parse(fs.readFileSync(absManifest, "utf8"));
+        } catch (error) {
+          throw new Error(`failed to parse --manifest JSON: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const manifest = parseCorpusManifest(parsedManifest);
+        for (const manifestEntry of manifest.entries) {
+          if (ids.has(manifestEntry.id)) throw new Error(`duplicate corpus entry id: ${manifestEntry.id}`);
+          ids.add(manifestEntry.id);
+          const baseEntry = corpusEntryFromManifest(manifestEntry);
+          if (baseEntry.kind === "synthetic") {
+            entries.push(baseEntry);
+            continue;
+          }
+          let rom: Uint8Array | undefined;
+          let loadError: string | undefined;
+          try {
+            const absRom = await resolveExistingInsideWorkspace(
+              path.resolve(getWorkspaceRoot(), baseEntry.romPath ?? ""),
+              "ROM path",
+            );
+            rom = fs.readFileSync(absRom);
+          } catch (error) {
+            loadError = error instanceof Error ? error.message : String(error);
+          }
+          entries.push({ ...baseEntry, ...(rom !== undefined ? { rom } : {}), ...(loadError !== undefined ? { loadError } : {}) });
+        }
+      }
+      if (includeLocal) {
+        const romExt = /\.(gen|bin|md|smd)$/i;
+        const walk = (dir: string): string[] => {
+          if (!fs.existsSync(dir)) return [];
+          const found: string[] = [];
+          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          for (const child of children) {
+            if (child.name.startsWith(".")) continue;
+            const full = path.join(dir, child.name);
+            if (child.isDirectory()) found.push(...walk(full));
+            else if (child.isFile() && romExt.test(child.name)) found.push(full);
+          }
+          return found;
+        };
+        for (const full of walk(path.join(getWorkspaceRoot(), "roms"))) {
+          const rel = formatWorkspacePath(full);
+          const id = makeUniqueId(`local-${rel.replace(/\.[^.]+$/, "")}`);
+          let rom: Uint8Array | undefined;
+          let loadError: string | undefined;
+          try {
+            const absRom = await resolveExistingInsideWorkspace(full, "ROM path");
+            rom = fs.readFileSync(absRom);
+          } catch (error) {
+            loadError = error instanceof Error ? error.message : String(error);
+          }
+          entries.push({
+            id,
+            kind: "local",
+            romPath: rel,
+            ...(rom !== undefined ? { rom } : {}),
+            ...(loadError !== undefined ? { loadError } : {}),
+          });
+        }
+      }
+      for (const romArg of romArgs) {
+        const absRom = await resolveWorkspaceInputPath(romArg, "ROM path");
+        const rel = formatWorkspacePath(absRom);
+        const id = makeUniqueId(`rom-${path.basename(rel).replace(/\.[^.]+$/, "")}`);
+        let rom: Uint8Array | undefined;
+        let loadError: string | undefined;
+        try {
+          rom = fs.readFileSync(absRom);
+        } catch (error) {
+          loadError = error instanceof Error ? error.message : String(error);
+        }
+        entries.push({
+          id,
+          kind: "local",
+          romPath: rel,
+          ...(rom !== undefined ? { rom } : {}),
+          ...(loadError !== undefined ? { loadError } : {}),
+        });
+      }
+      if (includeSynthetic) {
+        for (const synthetic of buildSyntheticCorpusEntries(frames !== undefined ? { frames } : {})) {
+          if (ids.has(synthetic.id)) throw new Error(`duplicate corpus entry id: ${synthetic.id}`);
+          ids.add(synthetic.id);
+          entries.push(synthetic);
+        }
+      }
+      if (entries.length === 0) throw new Error("no corpus entries selected");
+      const report = await runCorpus({
+        entries,
+        ...(frames !== undefined ? { frames } : {}),
+        region,
+        compareOracle,
+        useCache,
+        ...(cacheDir !== undefined ? { cacheDir } : {}),
+        ...(absArtifacts !== null
+          ? {
+              artifacts: {
+                dir: absArtifacts,
+                label: formatWorkspacePath(absArtifacts),
+                trace,
+                oracle: oracleFrames,
+              },
+            }
+          : {}),
+      });
+      console.log(
+        `Corpus: ${report.summary.total} ROM(s) — ${report.summary.byKind.synthetic} synthetic, ${report.summary.byKind.homebrew} homebrew, ${report.summary.byKind.local} local`,
+      );
+      console.log(
+        `Milestones: starts ${report.summary.started}/${report.summary.total}, menu ${report.summary.menu}/${report.summary.total}, gameplay ${report.summary.gameplay}/${report.summary.total}, failed ${report.summary.failed}`,
+      );
+      if (report.summary.oracleCompared > 0) {
+        console.log(
+          `Oracle: compared ${report.summary.oracleCompared} ROM(s), frames matched ${report.summary.oracleFramesMatched}, audio equal ${report.summary.oracleAudioEqual}`,
+        );
+      }
+      for (const entry of report.entries) {
+        const failure = entry.failure ? ` (${entry.failure.category}: ${entry.failure.detail})` : "";
+        const oracle = entry.oracle
+          ? `; oracle frames ${entry.oracle.framesMatched}/${entry.oracle.framesCompared}, first divergence ${entry.oracle.firstDivergenceFrame ?? "none"}`
+          : "";
+        console.log(`  [${entry.kind}] ${entry.id}: ${entry.milestones.highest}${failure}${oracle}`);
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+      if (absOutput) {
+        fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+        fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+        console.log(`Corpus report saved: workspace/${formatWorkspacePath(absOutput)}`);
+      }
+      if (absArtifacts) {
+        console.log(`Corpus artifacts: workspace/${formatWorkspacePath(absArtifacts)}`);
+      }
+    } catch (error) {
+      console.error(`Corpus run failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
   }
 
   if (command === "oracle") {

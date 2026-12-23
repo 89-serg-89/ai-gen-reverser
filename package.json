@@ -26,6 +26,7 @@
     "emulate": "node dist/index.js emulate",
     "hardware-trace": "node dist/index.js hardware-trace",
     "diff-bench": "node dist/index.js diff-bench",
+    "corpus": "node dist/index.js corpus",
     "web": "node dist/index.js web",
     "remake": "node dist/index.js remake",
     "export-remake-pack": "node dist/index.js export-remake-pack",
