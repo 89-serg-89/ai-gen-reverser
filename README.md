@@ -138,7 +138,7 @@
 - **Движок и пин:** Genesis Plus GX (libretro core в WASM) через внешний dev-пакет `romdev-core-gpgx@0.15.3`, устанавливаемый в gitignored `workspace/oracle/` командой `npm run oracle:install` (не входит в `package.json`/`package-lock.json`/Docker-образ/CI-установку/продукт); зафиксированы версия пакета + integrity, SHA-256 `wasm`/JS-glue, upstream commit и отчёт ядра (`Genesis Plus GX v1.7.4 162c343`, libretro API 1) — любое расхождение даёт `OraclePinError` до запуска ROM (`oracle-spec.ts`).
 - **Лицензия:** Genesis Plus GX license — некоммерческая; поэтому оракул внешний dev-инструмент: код-обёртка только в `services/extractor/src/oracle/`, импорт динамический, а `tests/boundaries.test.ts` запрещает пакет в зависимостях/локе и его импорт в Contracts/Runtime/SDK/Studio/Builder. Для коммерческого продукта оракул нужно исключить/заменить, не меняя границы сервисов.
 - **Запуск:** `runOracle({ rom, frames, input?, capturePngFrames?, snapshotFrames?, includeMemoryData?, includeAudioWav? })` создаёт свежий WASM-модуль, прогоняет кадры фиксированным шагом и возвращает детерминированные SHA-256 кадров (RGBA8), PNG (base64), снимки RAM/VRAM (`RETRO_MEMORY_*`) и `retro_serialize`-state (hashes/размеры, байты — по запросу), SHA-256 PCM-аудио и WAV. Ввод — скрипт кнопок RetroPad по кадрам (`{ schemaVersion: 1, events: [{ frame, buttons }] }`).
-- **CLI:** `node dist/index.js oracle --status` (пин/лицензия/установленный пакет, `Pin: ok` или код 1), `node dist/index.js oracle <rom> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--output extracted/...json] [--input script.json]`; ROM/вход только из `workspace/`, вывод только в `workspace/extracted/`.
+- **CLI:** `node dist/index.js oracle --status` (пин/лицензия/установленный пакет, `Pin: ok` или код 1), `node dist/index.js oracle <rom> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--trace] [--output extracted/...json] [--input script.json]`; ROM/вход только из `workspace/`, вывод только в `workspace/extracted/`. `--trace` (Этап 9.5) добавляет `hardwareTrace` — VRAM-дельты, PCM-чанки кадров, ввод RetroPad и снимки RAM в едином формате `HardwareTrace`.
 - **Тесты:** `tests/oracle.test.ts` — пин/расхождения, валидация ввода, конвертация RGB565/XRGB8888/0RGB1555, детерминизм двух запусков, PNG/WAV/снимки памяти с base64 и без, влияние ввода на RAM, `OracleUnavailableError` при недоступном/неверном `ORACLE_PACKAGE_PATH`, CLI smoke, локальный `skipIf`-прогон Dune (64 кадра, 320×224, звук). Документация — `knowledge/oracle.md`; без установленного оракула интеграционные тесты скипаются.
 
 ### 🔍 Анализ ROM (реализовано)
@@ -516,6 +516,19 @@ node dist/index.js render-audio "./workspace/roms/sonic/Sonic The Hedgehog (USA,
 ```
 
 Этап 9.4 добавляет детерминированный Z80 (`services/extractor/src/core/z80.ts`), регистровую sample-based модель YM2612 с DAC (`ym2612.ts`), SN76489 PSG (`sn76489.ts`) и звуковую подсистему Genesis (`genesis-sound.ts`): 8 КБ Z80 RAM, банковое ROM-окно, handshake 68k↔Z80 (`A11100` bus request, `A11200` reset, окно `A00000`/bank/YM доступны 68k только при `busGranted`), порты YM2612 `A04000..3` и PSG `C00011`, memory-mapped/I/O доступ Z80, VDP IRQ → Z80 INT, stereo PCM 44.1 кГц с AC high-pass (~14 Гц). `runM68kEmulator`/`emulate_m68k` получили `captureAudio`, `audioSampleRate`, `includeSoundMemory` и поля результата `sound`/`audio`/`soundMemory`. `render-audio <rom> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]` сохраняет WAV только внутри `workspace/extracted/`. Тесты `tests/sound-hardware.test.ts` (16 тестов) включают локальную `skipIf`-сверку PCM с headless-эталоном (PSG, Z80 handshake + memory-mapped PSG, DAC YM2612); ограничения (sample-based, без SSG-EG/CH3 special mode, приближённые такты; PCM-синтез только при `captureAudio=true`) — в `knowledge/emulator.md`.
+
+#### Реализовано (Этап 9.5): формат `HardwareTrace`, `hardware-trace`
+
+```bash
+# Собрать HardwareTrace встроенным эмулятором и сохранить в workspace/extracted/
+node dist/index.js hardware-trace "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 extracted/dune/hardware-trace.json \
+  --region ntsc --snapshot 0,59 --vdp-data
+
+# Трасса оракула в том же формате
+node dist/index.js oracle "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --trace --output extracted/dune/oracle-trace.json
+```
+
+`services/extractor/src/core/hardware-trace.ts` — версионируемый формат трассы железа (`schemaVersion: 1`, `format: "hardware-trace"`, zod): `source`, `rom`, `config`, `input` (изменения состояния портов/RetroPad), `vdpDeltas` (регистры/видеорежим, приращения DMA/прерываний, VRAM-дифф диапазонами `offset/length/dataBase64?`, CRAM/VSRAM), `soundDeltas` (изменённые поля Z80/YM2612/PSG + PCM-чанк кадра с SHA-256), `ramSnapshots` (SHA-256 + опциональный base64 64 КБ RAM), `codeCoverage` (`entries[{address,hits}]`, `totalInstructions`, `truncated`), `warnings`. Валидация — `validateHardwareTrace`/`parseHardwareTrace`/`parseHardwareTraceJson`/`stringifyHardwareTrace`; `diffByteArrays` считает детерминированный diff VRAM. Коллектор `HardwareTraceCollector` интегрирован в `runM68kEmulator` (`hardwareTrace: true | { ramSnapshots?, includeRamData?, includeVdpDeltaData?, maxCoverageAddresses?, maxVdpDeltaRanges? }`), `EmulatorStateTool`/`emulate_m68k` (`hardwareTrace: true`) и `runOracle` (`captureHardwareTrace`); у оракула доступны VRAM-дельты, PCM-чанки, ввод и RAM-снимки (регистры VDP/Z80/YM/PSG и покрытие кода libretro не отдаёт). Формат и ограничения — в `knowledge/hardware-trace.md`; тесты — `tests/hardware-trace.test.ts`.
 
 #### Реализовано (Этап 6): `web` — веб-просмотрщик ассетов
 

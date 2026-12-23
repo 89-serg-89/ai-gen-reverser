@@ -453,6 +453,14 @@ export class GenesisSound implements Z80Bus {
     return this.captured.slice(0, this.capturedFrames * 2);
   }
 
+  /** Этап 9.5: срез захваченного PCM по диапазону кадров [fromFrame, toFrame) для дельт HardwareTrace. */
+  getCapturedPcmSlice(fromFrame: number, toFrame: number): Int16Array {
+    const start = Math.max(0, Math.min(this.capturedFrames, Math.floor(fromFrame)));
+    const end = Math.max(start, Math.min(this.capturedFrames, Math.floor(toFrame)));
+    if (!this.captured || end <= start) return new Int16Array(0);
+    return this.captured.slice(start * 2, end * 2);
+  }
+
   /** Захваченный PCM + base64 (для результата эмулятора). */
   getAudioCapture(): AudioPcmCapture | null {
     if (!this.captureAudio) return null;

@@ -24,6 +24,7 @@
     "full-reverse": "node dist/index.js full-reverse",
     "extract-all": "node dist/index.js extract-all",
     "emulate": "node dist/index.js emulate",
+    "hardware-trace": "node dist/index.js hardware-trace",
     "web": "node dist/index.js web",
     "remake": "node dist/index.js remake",
     "export-remake-pack": "node dist/index.js export-remake-pack",

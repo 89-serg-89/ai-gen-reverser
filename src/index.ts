@@ -40,6 +40,7 @@ import {
 } from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
+import { stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
 import type { VdpRegion } from "@ai-gen-reverser/extractor/core/vdp.js";
 
 config();
@@ -66,6 +67,7 @@ const KNOWN_COMMANDS = new Set([
   "search-knowledge",
   "oracle",
   "emulate",
+  "hardware-trace",
   "render-vdp",
   "render-audio",
   "web",
@@ -111,10 +113,12 @@ Usage:
     (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + уровни levels + gameplay + экспорт Remake Pack)
   node dist/index.js search-knowledge <query...>
     (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
-  node dist/index.js oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--output path] [--input file]
-    (Этап 9.1: dev-only headless-эталон Genesis Plus GX (WASM, не входит в продукт): кадры/звук/RAM/VRAM для сверки)
+  node dist/index.js oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--trace] [--output path] [--input file]
+    (Этап 9.1/9.5: dev-only headless-эталон Genesis Plus GX (WASM, не входит в продукт): кадры/звук/RAM/VRAM + HardwareTrace)
   node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
     (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
+  node dist/index.js hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]
+    (Этап 9.5: версионируемый HardwareTrace — дельты VDP/звука, ввод, снимки RAM, покрытие кода)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
@@ -387,6 +391,7 @@ async function main(): Promise<void> {
     let snapshotFrames: number[] | undefined;
     let includeMemoryData = false;
     let includeAudioWav = false;
+    let captureTrace = false;
     let outputPath: string | undefined;
     let inputPath: string | undefined;
 
@@ -410,6 +415,8 @@ async function main(): Promise<void> {
           includeMemoryData = true;
         } else if (arg === "--wav") {
           includeAudioWav = true;
+        } else if (arg === "--trace") {
+          captureTrace = true;
         } else if (arg === "--capture" || arg === "--snapshot" || arg === "--output" || arg === "--input") {
           const value = args[++index];
           if (value === undefined || value.trim().length === 0) {
@@ -487,6 +494,7 @@ async function main(): Promise<void> {
         ...(snapshotFrames !== undefined ? { snapshotFrames } : {}),
         includeMemoryData,
         includeAudioWav,
+        ...(captureTrace ? { captureHardwareTrace: true } : {}),
       });
       console.log(
         `Oracle run: ${result.oracle.engine} ${result.oracle.observed.libraryVersion} (libretro API ${result.oracle.observed.apiVersion}, package ${result.oracle.package.name}@${result.oracle.observed.packageVersion})`,
@@ -520,6 +528,11 @@ async function main(): Promise<void> {
       );
       if (result.input.events.length > 0) {
         console.log(`Input events: ${result.input.events.length}`);
+      }
+      if (result.hardwareTrace) {
+        console.log(
+          `Hardware trace: ${result.hardwareTrace.vdpDeltas.length} VDP delta(s), ${result.hardwareTrace.soundDeltas.length} sound delta(s), ${result.hardwareTrace.ramSnapshots.length} RAM snapshot(s), coverage ${result.hardwareTrace.codeCoverage.available ? `${result.hardwareTrace.codeCoverage.uniqueAddresses} address(es)` : "unavailable"}`,
+        );
       }
       if (outputPath) {
         const absOutput = await resolveExtractedOutputPath(outputPath);
@@ -1223,6 +1236,137 @@ async function main(): Promise<void> {
         console.log(`Table '${table.id}': ${table.count} row(s), ${table.fields.length} field(s) at ${table.address}`);
       }
       if (data.savedPath) console.log(`Data tables saved: workspace/${formatWorkspacePath(data.savedPath)}`);
+      break;
+    }
+    case "hardware-trace": {
+      messageBus.log("Main", "info", "Running hardware trace...");
+      try {
+        if (!romPath) {
+          console.error(
+            "Usage: hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]",
+          );
+          process.exit(1);
+        }
+        const positionals: string[] = [];
+        let region: VdpRegion = "ntsc";
+        let maxSteps = 5_000_000;
+        let includeVdpDeltaData = false;
+        let includeRamData = true;
+        const snapshotFrames: number[] = [];
+        const rawArgs = process.argv.slice(4);
+        for (let i = 0; i < rawArgs.length; i++) {
+          const arg = rawArgs[i];
+          if (arg === "--region") {
+            const value = rawArgs[i + 1];
+            if (value !== "ntsc" && value !== "pal") {
+              console.error("--region must be 'ntsc' or 'pal'");
+              process.exit(1);
+            }
+            region = value;
+            i++;
+          } else if (arg === "--steps") {
+            const value = rawArgs[i + 1];
+            if (value === undefined || !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 50_000_000) {
+              console.error("--steps must be an integer in 1..50000000");
+              process.exit(1);
+            }
+            maxSteps = Number(value);
+            i++;
+          } else if (arg === "--snapshot") {
+            const value = rawArgs[i + 1];
+            if (value === undefined || value.trim().length === 0) {
+              console.error("--snapshot requires a comma-separated list of frames");
+              process.exit(1);
+            }
+            for (const part of value.split(",")) {
+              const trimmed = part.trim();
+              if (!/^\d+$/.test(trimmed)) {
+                console.error(`--snapshot expects non-negative integer frames (got '${part}')`);
+                process.exit(1);
+              }
+              snapshotFrames.push(Number(trimmed));
+            }
+            i++;
+          } else if (arg === "--vdp-data") {
+            includeVdpDeltaData = true;
+          } else if (arg === "--no-ram-data") {
+            includeRamData = false;
+          } else if (arg.startsWith("--")) {
+            console.error(`Unknown option: ${arg}`);
+            process.exit(1);
+          } else {
+            positionals.push(arg);
+          }
+        }
+        let frames = 60;
+        if (positionals[0] !== undefined) {
+          if (!/^\d+$/.test(positionals[0]) || Number(positionals[0]) < 1 || Number(positionals[0]) > 600) {
+            console.error("frames must be an integer in 1..600");
+            process.exit(1);
+          }
+          frames = Number(positionals[0]);
+        }
+        if (positionals.length > 2) {
+          console.error(`Unexpected argument: ${positionals[2]}`);
+          process.exit(1);
+        }
+        let absOutput: string | null = null;
+        if (positionals[1] !== undefined) {
+          absOutput = await resolveExtractedOutputPath(positionals[1]);
+          if (!/\.json$/i.test(absOutput)) {
+            console.error("output-path must end with .json");
+            process.exit(1);
+          }
+        }
+        for (const frame of snapshotFrames) {
+          if (frame >= frames) {
+            console.error(`--snapshot frame ${frame} is outside 0..${frames - 1}`);
+            process.exit(1);
+          }
+        }
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        const result = runM68kEmulator(rom, {
+          exceptionMode: "vector",
+          sentinelReturn: false,
+          maxSteps,
+          maxFrames: frames,
+          traceLimit: 0,
+          vdpRegion: region,
+          hardwareTrace: {
+            ...(snapshotFrames.length > 0
+              ? { ramSnapshots: snapshotFrames.map((frame) => ({ atFrame: frame })) }
+              : {}),
+            includeRamData,
+            includeVdpDeltaData,
+          },
+        });
+        const trace = result.hardwareTrace;
+        if (!trace) {
+          console.error("Hardware trace was not produced");
+          process.exit(1);
+        }
+        console.log(`Hardware trace: ${trace.source.engine} ${trace.source.version} (${trace.source.role})`);
+        console.log(`ROM: ${trace.rom.size} bytes, sha256 ${trace.rom.sha256}`);
+        console.log(
+          `Run: ${trace.config.frames} frame(s), ${trace.config.steps ?? 0} step(s), ${trace.config.cycles ?? 0} cycle(s), stop ${trace.config.stopReason ?? "n/a"}`,
+        );
+        console.log(
+          `Trace: ${trace.vdpDeltas.length} VDP delta(s), ${trace.soundDeltas.length} sound delta(s), ${trace.ramSnapshots.length} RAM snapshot(s), ${trace.input.changes.length} input change(s)`,
+        );
+        console.log(
+          `Coverage: ${trace.codeCoverage.available ? `${trace.codeCoverage.uniqueAddresses} unique address(es), ${trace.codeCoverage.totalInstructions} instruction(s)${trace.codeCoverage.truncated ? " (truncated)" : ""}` : "unavailable"}`,
+        );
+        for (const warning of trace.warnings) console.log(`Warning: ${warning}`);
+        if (absOutput) {
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, stringifyHardwareTrace(trace), "utf8");
+          console.log(`Hardware trace saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+      } catch (error) {
+        console.error(`Hardware trace failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       break;
     }
     case "render-vdp": {

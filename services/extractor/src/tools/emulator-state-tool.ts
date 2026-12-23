@@ -163,6 +163,7 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
         }
       : {}),
     ...(result.soundMemory !== undefined ? { soundMemory: result.soundMemory } : {}),
+    ...(result.hardwareTrace !== undefined ? { hardwareTrace: result.hardwareTrace } : {}),
     warnings: result.warnings,
   };
 }
@@ -373,6 +374,11 @@ export class EmulatorStateTool implements Tool {
       includeSoundMemory: {
         type: "boolean",
         description: "Этап 9.4: включить снимок 8 КБ Z80 RAM (base64) в результат soundMemory",
+      },
+      hardwareTrace: {
+        type: "boolean",
+        description:
+          "Этап 9.5: собрать версионируемый HardwareTrace (дельты VDP/звука, ввод, снимки RAM, покрытие кода) в результат hardwareTrace",
       },
       outputPath: {
         type: "string",
@@ -743,6 +749,11 @@ export class EmulatorStateTool implements Tool {
       if (typeof args.includeSoundMemory !== "boolean") return fail("includeSoundMemory must be a boolean");
       includeSoundMemory = args.includeSoundMemory;
     }
+    let hardwareTrace = false;
+    if (args.hardwareTrace !== undefined) {
+      if (typeof args.hardwareTrace !== "boolean") return fail("hardwareTrace must be a boolean");
+      hardwareTrace = args.hardwareTrace;
+    }
 
     let absOut: string | null = null;
     if (args.outputPath !== undefined) {
@@ -782,6 +793,7 @@ export class EmulatorStateTool implements Tool {
         ...(args.audioSampleRate !== undefined ? { audioSampleRate } : {}),
         ...(captureAudio ? { captureAudio } : {}),
         ...(includeSoundMemory ? { includeSoundMemory } : {}),
+        ...(hardwareTrace ? { hardwareTrace: true } : {}),
       });
       const data = formatEmulatorResult(result);
 

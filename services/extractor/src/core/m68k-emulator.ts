@@ -13,6 +13,12 @@ import {
   type VdpStateSummary,
 } from "./vdp.js";
 import { GenesisSound, type SoundStateSummary } from "./genesis-sound.js";
+import {
+  HardwareTraceCollector,
+  type HardwareTrace,
+  type HardwareTraceOptions,
+  type HardwareTraceSnapshotSpec,
+} from "./hardware-trace.js";
 
 const WORK_RAM_START = 0xff0000;
 const WORK_RAM_SIZE = 0x10000;
@@ -244,6 +250,8 @@ export interface EmulatorOptions {
   captureAudio?: boolean;
   /** Этап 9.4: включить base64 Z80 RAM (8 КБ) в результат `soundMemory`. */
   includeSoundMemory?: boolean;
+  /** Этап 9.5: собрать версионируемый HardwareTrace (дельты VDP/звука, ввод, RAM, покрытие кода). */
+  hardwareTrace?: boolean | HardwareTraceOptions;
 }
 
 export interface EmulatorRegistersSnapshot {
@@ -292,6 +300,8 @@ export interface EmulatorResult {
   audio?: EmulatorAudioCapture;
   /** Этап 9.4: снимок Z80 RAM (только при includeSoundMemory). */
   soundMemory?: { z80RamBase64: string };
+  /** Этап 9.5: HardwareTrace (только при hardwareTrace=true/options). */
+  hardwareTrace?: HardwareTrace;
   warnings: string[];
 }
 
@@ -2811,11 +2821,23 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     audioSampleRate = options.audioSampleRate;
   }
 
+  const rawHardwareTrace = options.hardwareTrace;
+  if (
+    rawHardwareTrace !== undefined &&
+    typeof rawHardwareTrace !== "boolean" &&
+    (typeof rawHardwareTrace !== "object" || rawHardwareTrace === null || Array.isArray(rawHardwareTrace))
+  ) {
+    throw new Error("hardwareTrace must be a boolean or an options object");
+  }
+  const hardwareTraceEnabled = rawHardwareTrace !== undefined && rawHardwareTrace !== false;
+  const hardwareTraceOptions: HardwareTraceOptions =
+    rawHardwareTrace !== undefined && typeof rawHardwareTrace === "object" ? rawHardwareTrace : {};
+
   const memory = new GenesisMemory(rom, {
     vdpRegion,
     vdpCyclesPerFrame: cyclesPerFrame,
     audioSampleRate,
-    captureAudio: options.captureAudio === true,
+    captureAudio: options.captureAudio === true || hardwareTraceEnabled,
   });
   const exceptionMode = options.exceptionMode ?? "halt";
   const vdpFrames: EmulatorVdpFrame[] = [];
@@ -2908,6 +2930,44 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   let currentFrame = 0;
   state.frame = 0;
 
+  let traceCollector: HardwareTraceCollector | null = null;
+  let traceSnapshotSpecs: HardwareTraceSnapshotSpec[] = [];
+  const traceSnapshotDone: boolean[] = [];
+  let autoTraceRamSnapshots = false;
+  if (hardwareTraceEnabled) {
+    traceCollector = new HardwareTraceCollector({
+      source: {
+        engine: "ai-gen-reverser",
+        role: "emulator",
+        version: "0.1.0",
+      },
+      rom,
+      inputEncoding: "genesis-controller-bytes",
+      controllers: 3,
+      audioSampleRate,
+      region: vdpRegion,
+      cyclesPerFrame,
+      options: hardwareTraceOptions,
+    });
+    traceSnapshotSpecs = hardwareTraceOptions.ramSnapshots ?? [];
+    autoTraceRamSnapshots = traceSnapshotSpecs.length === 0;
+    for (const _spec of traceSnapshotSpecs) traceSnapshotDone.push(false);
+  }
+  const captureTraceSnapshots = (): void => {
+    if (!traceCollector) return;
+    for (let i = 0; i < traceSnapshotSpecs.length; i++) {
+      if (traceSnapshotDone[i]) continue;
+      const spec = traceSnapshotSpecs[i];
+      const hasStep = spec.atStep !== undefined;
+      const hasFrame = spec.atFrame !== undefined;
+      if (!hasStep && !hasFrame) continue;
+      if (hasStep && spec.atStep !== state.steps) continue;
+      if (hasFrame && spec.atFrame !== currentFrame) continue;
+      traceSnapshotDone[i] = true;
+      traceCollector.addRamSnapshot(currentFrame, state.steps, state.pc, memory.ram, spec.label);
+    }
+  };
+
   const captureSnapshots = (onlyInitial = false): void => {
     for (let i = 0; i < snapshotSpecs.length; i++) {
       if (snapshotDone[i]) continue;
@@ -2927,6 +2987,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
         ramBase64: bytesToBase64(memory.ram),
       });
     }
+    captureTraceSnapshots();
   };
   captureSnapshots(false);
 
@@ -2944,8 +3005,17 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       if (input.controller3 !== undefined) memory.controllerState[2] = input.controller3 & 0xff;
     }
     writeFrameCounter();
+    traceCollector?.recordInput(frame, Array.from(memory.controllerState));
   };
   applyFrameInput(0);
+  if (traceCollector) {
+    if (autoTraceRamSnapshots) {
+      traceCollector.addRamSnapshot(currentFrame, state.steps, state.pc, memory.ram, "initial");
+    } else {
+      captureTraceSnapshots();
+    }
+    traceCollector.captureVdpAndSound(0, 0, memory.vdp, memory.sound);
+  }
 
   const interruptRequests = (options.interrupts ?? []).map((request, index) => {
     const label = `interrupts[${index}]`;
@@ -3010,6 +3080,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     const exceptionsBefore = state.exceptions.length;
     const stepResult = state.step();
     state.steps++;
+    traceCollector?.recordStep(stepResult.address);
     state.cycles += stepResult.cycles;
     state.recordTrace({
       step: state.steps,
@@ -3070,6 +3141,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       currentFrame++;
       state.frame = currentFrame;
       applyFrameInput(currentFrame);
+      traceCollector?.captureVdpAndSound(currentFrame, state.steps, memory.vdp, memory.sound);
       captureSnapshots();
       if (options.maxFrames !== undefined && currentFrame >= options.maxFrames) {
         stopReason = "frame-limit";
@@ -3105,6 +3177,26 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     warnings.push("Audio capture uses the deterministic sample-based YM2612/SN76489 model (approximate, not hardware-exact)");
   }
   warnings.push("Cycle counts are approximate (deterministic estimate, not hardware-accurate)");
+
+  let hardwareTrace: HardwareTrace | undefined;
+  if (traceCollector) {
+    if (traceCollector.lastStep !== state.steps) {
+      traceCollector.captureVdpAndSound(currentFrame, state.steps, memory.vdp, memory.sound);
+    }
+    if (autoTraceRamSnapshots) {
+      traceCollector.addRamSnapshot(currentFrame, state.steps, state.pc, memory.ram, "final");
+    } else {
+      captureTraceSnapshots();
+    }
+    hardwareTrace = traceCollector.finish({
+      frames: currentFrame,
+      steps: state.steps,
+      cycles: state.cycles,
+      stopReason: stopReason,
+      halted: stopReason !== "step-limit" && stopReason !== "cycle-limit" && stopReason !== "frame-limit",
+      warnings,
+    });
+  }
 
   const audioCapture = memory.sound.getAudioCapture();
   const soundSummary = memory.sound.summary();
@@ -3170,6 +3262,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     ...(options.includeSoundMemory === true
       ? { soundMemory: { z80RamBase64: memory.sound.getZ80RamBase64() } }
       : {}),
+    ...(hardwareTrace !== undefined ? { hardwareTrace } : {}),
     warnings,
   };
 }

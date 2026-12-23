@@ -172,11 +172,23 @@ node dist/index.js oracle "./workspace/roms/dune/Dune - The Battle for Arrakis (
 учитываются выравниванием и AC-фильтром `GenesisSound`; такт-в-такт совпадение Z80/M68k-циклов не
 требуется. Без установленного оракула эти тесты скипаются (`skipIf`).
 
+## HardwareTrace из оракула (Этап 9.5)
+
+`runOracle({ ..., captureHardwareTrace: true | { ramSnapshotFrames?, includeRamData?, includeVdpDeltaData?, maxVdpDeltaRanges? } })`
+прикладывает `hardwareTrace` в формате `knowledge/hardware-trace.md` (`schemaVersion: 1`,
+`format: "hardware-trace"`): `source.oracle` с пином пакета/core, VRAM-дельты по кадрам
+(`vdpDeltas`, без `registers`/`cram`/`vsram`), покадровые PCM-чанки со SHA-256 (`soundDeltas`),
+таймлайн ввода RetroPad (`input.changes`, `encoding: "retropad-buttons"`), снимки RAM
+(по умолчанию кадры `0` и `frames-1`, `ramBase64` по `includeRamData`, по умолчанию `true`),
+`codeCoverage.available = false` (libretro не отдаёт исполненные PC). CLI: `oracle ... --trace`.
+Трасса детерминирована и валидируется той же zod-схемой, что и трасса встроенного эмулятора.
+
 ## Ограничения
 
-- Это **эталон**, а не наш эмулятор: `HardwareTrace` (9.5), дифференциальный стенд (9.6) и
-  корпусный прогон (9.7) появятся позже; в 9.1 фиксируются только контракт запуска/пин/вывод,
-  а в 9.4 — точечная сверка PCM на синтетических probe-ROM (PSG, Z80 handshake, DAC YM2612).
+- Это **эталон**, а не наш эмулятор: формат `HardwareTrace` реализован в 9.5 (и для оракула, и
+  для встроенного эмулятора), дифференциальный стенд (9.6) и корпусный прогон (9.7) появятся
+  позже; в 9.1 фиксируются контракт запуска/пин/вывод, в 9.4 — точечная сверка PCM на
+  синтетических probe-ROM (PSG, Z80 handshake, DAC YM2612).
 - Моделируется стандартный Genesis/Mega Drive (ядро поддерживает также SMS/GG, но интерфейс
   9.1 рассчитан на Genesis; для других систем нужны отдельные проверки).
 - Поддерживаются пиксельные форматы libretro `0RGB1555`, `XRGB8888`, `RGB565` (Genesis Plus GX

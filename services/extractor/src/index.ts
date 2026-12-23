@@ -15,6 +15,7 @@ export * from "./core/z80.js";
 export * from "./core/ym2612.js";
 export * from "./core/sn76489.js";
 export * from "./core/genesis-sound.js";
+export * from "./core/hardware-trace.js";
 export * from "./core/remake-logic.js";
 export * from "./core/logic-bridge.js";
 export * from "./core/message-bus.js";

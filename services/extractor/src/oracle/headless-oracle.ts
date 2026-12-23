@@ -19,6 +19,15 @@ import {
   parseOracleInputScript,
   type OracleInputScript,
 } from "./oracle-input.js";
+import {
+  buildHardwareTrace,
+  diffByteArrays,
+  unavailableCodeCoverage,
+  type HardwareTrace,
+  type HardwareTraceRamSnapshot,
+  type HardwareTraceSoundDelta,
+  type HardwareTraceVdpDelta,
+} from "../core/hardware-trace.js";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -56,6 +65,19 @@ export interface OracleRunOptions {
   includeAudioWav?: boolean;
   /** Возвращать хеши всех кадров (по умолчанию true). */
   includeFrameDigests?: boolean;
+  /** Этап 9.5: приложить HardwareTrace (VRAM/RAM-дельты, звук по кадрам, ввод; без регистров VDP/Z80 и покрытия кода). */
+  captureHardwareTrace?: boolean | OracleHardwareTraceOptions;
+}
+
+export interface OracleHardwareTraceOptions {
+  /** Кадры для снимков RAM в трассе (по умолчанию [0, frames-1]). */
+  ramSnapshotFrames?: number[];
+  /** Включать base64 RAM в снимки трассы (по умолчанию true). */
+  includeRamData?: boolean;
+  /** Включать base64 изменённых участков VRAM (по умолчанию false). */
+  includeVdpDeltaData?: boolean;
+  /** Максимум диапазонов VRAM в дельте (по умолчанию 256). */
+  maxVdpDeltaRanges?: number;
 }
 
 export interface OracleObservedCoreInfo {
@@ -167,6 +189,7 @@ export interface OracleRunResult {
   captures: OracleFrameCapture[];
   snapshots: OracleMemorySnapshot[];
   audio: OracleAudioResult;
+  hardwareTrace?: HardwareTrace;
 }
 
 export interface OracleInstallationStatus {
@@ -527,6 +550,13 @@ function readAvInfo(mod: EmscriptenCoreModule): OracleAvInfo {
   }
 }
 
+function readOracleMemoryBytes(mod: EmscriptenCoreModule, id: number): Buffer | null {
+  const size = mod._retro_get_memory_size(id);
+  const pointer = mod._retro_get_memory_data(id);
+  if (!size || !pointer) return null;
+  return Buffer.from(mod.HEAPU8.subarray(pointer, pointer + size));
+}
+
 function snapshotMemory(
   mod: EmscriptenCoreModule,
   frame: number,
@@ -595,6 +625,32 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
   const includeAudioWav = options.includeAudioWav === true;
   const includeFrameDigests = options.includeFrameDigests !== false;
 
+  const rawTrace = options.captureHardwareTrace;
+  if (
+    rawTrace !== undefined &&
+    typeof rawTrace !== "boolean" &&
+    (typeof rawTrace !== "object" || rawTrace === null || Array.isArray(rawTrace))
+  ) {
+    throw new Error("Oracle captureHardwareTrace must be a boolean or an options object");
+  }
+  const traceEnabled = rawTrace !== undefined && rawTrace !== false;
+  const traceOptions: OracleHardwareTraceOptions =
+    rawTrace !== undefined && typeof rawTrace === "object" ? rawTrace : {};
+  const traceRamFrames =
+    traceOptions.ramSnapshotFrames === undefined
+      ? [...new Set([0, frames - 1])].sort((a, b) => a - b)
+      : validateFrameList(traceOptions.ramSnapshotFrames, frames, "captureHardwareTrace.ramSnapshotFrames");
+  const traceRamFrameSet = new Set(traceRamFrames);
+  const traceIncludeRamData = traceOptions.includeRamData !== false;
+  const traceIncludeVdpData = traceOptions.includeVdpDeltaData === true;
+  let traceMaxVdpRanges = 256;
+  if (traceOptions.maxVdpDeltaRanges !== undefined) {
+    if (!Number.isInteger(traceOptions.maxVdpDeltaRanges) || traceOptions.maxVdpDeltaRanges < 1) {
+      throw new Error("captureHardwareTrace.maxVdpDeltaRanges must be a positive integer");
+    }
+    traceMaxVdpRanges = traceOptions.maxVdpDeltaRanges;
+  }
+
   const installed = await resolveInstalledOracle();
   const packageMismatches = collectOraclePackagePinMismatches(
     installed.packageVersion,
@@ -656,6 +712,8 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
   let pendingFrame: RenderedFrame | null = null;
   let lastFrame: RenderedFrame | null = null;
   let callbackError: string | null = null;
+  let frameAudioHash = crypto.createHash("sha256");
+  let frameAudioFrames = 0;
 
   try {
     mod.FS.mkdirTree("/oracle");
@@ -723,6 +781,10 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
       sample.writeInt16LE((left << 16) >> 16, 0);
       sample.writeInt16LE((right << 16) >> 16, 2);
       audioHash.update(sample);
+      if (traceEnabled) {
+        frameAudioHash.update(sample);
+        frameAudioFrames++;
+      }
       if (includeAudioWav) audioChunks.push(sample);
       audioFrames++;
       return 0;
@@ -732,6 +794,10 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
       if (count <= 0 || !dataPointer) return 0;
       const bytes = mod.HEAPU8.subarray(dataPointer, dataPointer + count * 4);
       audioHash.update(bytes);
+      if (traceEnabled) {
+        frameAudioHash.update(bytes);
+        frameAudioFrames += count;
+      }
       if (includeAudioWav) audioChunks.push(Buffer.from(bytes));
       audioFrames += count;
       return count;
@@ -784,9 +850,23 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
     const digests: OracleFrameDigest[] = [];
     const captures: OracleFrameCapture[] = [];
     const snapshots: OracleMemorySnapshot[] = [];
+    const traceVdpDeltas: HardwareTraceVdpDelta[] = [];
+    const traceSoundDeltas: HardwareTraceSoundDelta[] = [];
+    const traceRamSnapshots: HardwareTraceRamSnapshot[] = [];
+    const traceInputChanges: HardwareTrace["input"]["changes"] = [];
+    let previousTraceVram = new Uint8Array(0);
+    let previousTraceInputMask = -1;
 
     for (let frame = 0; frame < frames; frame++) {
       currentInputMask = inputMasks[frame];
+      if (traceEnabled && currentInputMask !== previousTraceInputMask) {
+        traceInputChanges.push({ frame, values: [currentInputMask] });
+        previousTraceInputMask = currentInputMask;
+      }
+      if (traceEnabled) {
+        frameAudioHash = crypto.createHash("sha256");
+        frameAudioFrames = 0;
+      }
       pendingFrame = null;
       mod._retro_run();
       if (callbackError) throw new OracleError(`Oracle frame ${frame}: ${callbackError}`);
@@ -804,6 +884,49 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
       }
       if (snapshotFrameSet.has(frame)) {
         snapshots.push(snapshotMemory(mod, frame, includeMemoryData));
+      }
+      if (traceEnabled) {
+        const vram = readOracleMemoryBytes(mod, RETRO_MEMORY_VIDEO_RAM);
+        const vramBytes = vram ?? new Uint8Array(0);
+        if (previousTraceVram.length !== vramBytes.length) {
+          previousTraceVram = new Uint8Array(vramBytes.length);
+        }
+        const vramDiff = diffByteArrays(previousTraceVram, vramBytes, {
+          maxRanges: traceMaxVdpRanges,
+          includeData: traceIncludeVdpData,
+        });
+        previousTraceVram = new Uint8Array(vramBytes);
+        traceVdpDeltas.push({
+          frame,
+          vram: {
+            size: Math.max(1, vramBytes.length),
+            sha256: vramDiff.sha256,
+            changedBytes: vramDiff.changedBytes,
+            ranges: vramDiff.ranges,
+            rangesTruncated: vramDiff.rangesTruncated,
+          },
+        });
+        traceSoundDeltas.push({
+          frame,
+          audio: {
+            generatedDelta: frameAudioFrames,
+            capturedDelta: frameAudioFrames,
+            pcmFrames: frameAudioFrames,
+            pcmBytes: frameAudioFrames * 4,
+            ...(frameAudioFrames > 0 ? { pcmSha256: frameAudioHash.digest("hex") } : {}),
+          },
+        });
+        if (traceRamFrameSet.has(frame)) {
+          const ram = readOracleMemoryBytes(mod, RETRO_MEMORY_SYSTEM_RAM);
+          if (ram) {
+            traceRamSnapshots.push({
+              frame,
+              size: ram.length,
+              sha256: sha256(ram),
+              ...(traceIncludeRamData ? { ramBase64: ram.toString("base64") } : {}),
+            });
+          }
+        }
       }
     }
 
@@ -830,9 +953,47 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
       blockExtract: systemInfo.blockExtract,
     };
 
+    const identity = buildIdentity(observed);
+    let hardwareTrace: HardwareTrace | undefined;
+    if (traceEnabled) {
+      hardwareTrace = buildHardwareTrace({
+        source: {
+          engine: "genesis-plus-gx",
+          role: "oracle",
+          version: observed.libraryVersion,
+          oracle: {
+            packageName: ORACLE_SPEC.package.name,
+            packageVersion: installed.packageVersion,
+            wasmSha256: installed.wasmSha256,
+            glueSha256: installed.glueSha256,
+            libraryVersion: observed.libraryVersion,
+            apiVersion: observed.apiVersion,
+          },
+        },
+        rom: { size: rom.length, sha256: sha256(rom) },
+        config: {
+          frames,
+          audioSampleRate: Math.round(av.timing.sampleRate),
+          fps: av.timing.fps,
+        },
+        input: {
+          encoding: "retropad-buttons",
+          controllers: 1,
+          changes: traceInputChanges,
+        },
+        vdpDeltas: traceVdpDeltas,
+        soundDeltas: traceSoundDeltas,
+        ramSnapshots: traceRamSnapshots,
+        codeCoverage: unavailableCodeCoverage(),
+        warnings: [
+          "Oracle HardwareTrace: libretro does not expose VDP registers/CRAM/VSRAM, Z80/YM2612/PSG state or executed PC coverage; traced sections are VRAM deltas, RAM snapshots, audio chunks and input.",
+        ],
+      });
+    }
+
     const result: OracleRunResult = {
       schemaVersion: 1,
-      oracle: buildIdentity(observed),
+      oracle: identity,
       rom: { size: rom.length, sha256: sha256(rom) },
       av,
       input: inputScript,
@@ -847,6 +1008,7 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
         sha256: audioHash.digest("hex"),
         ...(wavBase64 !== undefined ? { wavBase64 } : {}),
       },
+      ...(hardwareTrace !== undefined ? { hardwareTrace } : {}),
     };
     return result;
   } finally {
