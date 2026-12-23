@@ -252,6 +252,21 @@ export interface EmulatorOptions {
   includeSoundMemory?: boolean;
   /** Этап 9.5: собрать версионируемый HardwareTrace (дельты VDP/звука, ввод, RAM, покрытие кода). */
   hardwareTrace?: boolean | HardwareTraceOptions;
+  /** Этап 10.1: собрать уникальные исполненные адреса инструкций (для fuzz-расширения карты кода). */
+  collectCodeCoverage?: boolean;
+}
+
+/** Этап 10.1: исполненная инструкция (адрес и число попаданий) для fuzz-покрытия. */
+export interface EmulatorCodeCoverageEntry {
+  address: number;
+  hits: number;
+}
+
+/** Этап 10.1: сводка исполненных инструкций (только при collectCodeCoverage=true). */
+export interface EmulatorCodeCoverage {
+  entries: EmulatorCodeCoverageEntry[];
+  uniqueInstructions: number;
+  truncated: boolean;
 }
 
 export interface EmulatorRegistersSnapshot {
@@ -302,6 +317,8 @@ export interface EmulatorResult {
   soundMemory?: { z80RamBase64: string };
   /** Этап 9.5: HardwareTrace (только при hardwareTrace=true/options). */
   hardwareTrace?: HardwareTrace;
+  /** Этап 10.1: покрытие исполненных инструкций (только при collectCodeCoverage=true). */
+  codeCoverage?: EmulatorCodeCoverage;
   warnings: string[];
 }
 
@@ -3052,6 +3069,11 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
 
   let stopReason: M68kStopReason = "step-limit";
   let stopAddress = state.pc >>> 0;
+  const codeCoverageEnabled = options.collectCodeCoverage === true;
+  const MAX_CODE_COVERAGE_ADDRESSES = 200_000;
+  const codeCoverageHits =
+    codeCoverageEnabled ? new Map<number, number>() : null;
+  let codeCoverageTruncated = false;
 
   outer: while (true) {
     activateInterrupts();
@@ -3080,6 +3102,16 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     const exceptionsBefore = state.exceptions.length;
     const stepResult = state.step();
     state.steps++;
+    if (codeCoverageHits) {
+      const executedAddress = stepResult.address & ADDRESS_MASK;
+      const hits = codeCoverageHits.get(executedAddress);
+      if (hits !== undefined) codeCoverageHits.set(executedAddress, hits + 1);
+      else if (codeCoverageHits.size < MAX_CODE_COVERAGE_ADDRESSES) {
+        codeCoverageHits.set(executedAddress, 1);
+      } else {
+        codeCoverageTruncated = true;
+      }
+    }
     traceCollector?.recordStep(stepResult.address);
     state.cycles += stepResult.cycles;
     state.recordTrace({
@@ -3263,6 +3295,17 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
       ? { soundMemory: { z80RamBase64: memory.sound.getZ80RamBase64() } }
       : {}),
     ...(hardwareTrace !== undefined ? { hardwareTrace } : {}),
+    ...(codeCoverageHits
+      ? {
+          codeCoverage: {
+            entries: [...codeCoverageHits.entries()]
+              .sort((a, b) => a[0] - b[0])
+              .map(([address, hits]) => ({ address, hits })),
+            uniqueInstructions: codeCoverageHits.size,
+            truncated: codeCoverageTruncated,
+          },
+        }
+      : {}),
     warnings,
   };
 }

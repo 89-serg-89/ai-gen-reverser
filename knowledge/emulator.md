@@ -313,7 +313,8 @@ AC-спада после выравнивания по пику, корреля�
 
 ## Связанные модули
 
-- `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата);
+- `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата); этап 10.1: опция `collectCodeCoverage?: boolean` добавляет в результат `codeCoverage { entries[{address,hits}], uniqueInstructions, truncated }` (уникальные исполненные адреса инструкций, лимит 200 000, порядок по адресу); используется fuzz-покрытием `core/code-map.ts`;
+- `services/extractor/src/core/code-map.ts` — карта кода/данных без конфига и CLI `code-map` (Этап 10.1, `knowledge/code-map.md`);
 - `services/extractor/src/core/z80.ts`, `ym2612.ts`, `sn76489.ts`, `genesis-sound.ts` — Z80 CPU, YM2612, SN76489 и звуковая подсистема Genesis с handshake 68k↔Z80 и захватом PCM (9.4);
 - `services/extractor/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3);
 - `tests/m68k-cpu-full.test.ts`, `tests/m68k-standard-suite.test.ts`, `tests/helpers/m68000-suite.ts` — тесты 9.2;

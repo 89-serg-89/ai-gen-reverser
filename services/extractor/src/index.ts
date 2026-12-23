@@ -2,6 +2,7 @@
 export * from "./core/agent.js";
 export * from "./core/audio-extract.js";
 export * from "./core/call-graph.js";
+export * from "./core/code-map.js";
 export * from "./core/gfx.js";
 export * from "./core/knowledge.js";
 export * from "./core/levels.js";

@@ -52,6 +52,8 @@ import {
   runCorpus,
   type CorpusEntry,
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
+import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
+import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 import { stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
@@ -84,6 +86,7 @@ const KNOWN_COMMANDS = new Set([
   "hardware-trace",
   "diff-bench",
   "corpus",
+  "code-map",
   "render-vdp",
   "render-audio",
   "web",
@@ -139,6 +142,8 @@ Usage:
     (Этап 9.6: дифференциальный стенд «наш эмулятор vs эталон» — первый расходящийся кадр, RAM-diff, звуковой diff; кэш эталонных трасс в workspace/traces/)
   node dist/index.js corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom path] [--manifest file] [--oracle] [--no-cache] [--cache-dir path] [--output path] [--artifacts dir] [--trace] [--oracle-frames]
     (Этап 9.7: корпусный прогон ROM — старт/меню/геймплей, отчёт rom-corpus, опционально оракул, трассы и эталонные кадры в workspace/extracted/)
+  node dist/index.js code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]
+    (Этап 10.1: карта кода/данных без конфига — обход от векторов, JSR/JMP, jump-таблиц, fuzz-покрытие, границы функций, вызовы и кандидаты имён)
   node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
     (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
   node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
@@ -652,6 +657,107 @@ async function main(): Promise<void> {
       }
     } catch (error) {
       console.error(`Corpus run failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "code-map") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let noFuzz = false;
+      let iterations: number | undefined;
+      let frames: number | undefined;
+      let seed: number | undefined;
+      let maxSteps: number | undefined;
+      let maxFunctions: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-fuzz") {
+          noFuzz = true;
+        } else if (
+          arg === "--iterations" ||
+          arg === "--frames" ||
+          arg === "--seed" ||
+          arg === "--max-steps" ||
+          arg === "--max-functions" ||
+          arg === "--region"
+        ) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+          } else if (!/^\d+$/.test(trimmed)) {
+            throw new Error(`${arg} must be a non-negative integer`);
+          } else if (arg === "--iterations") iterations = Number(trimmed);
+          else if (arg === "--frames") frames = Number(trimmed);
+          else if (arg === "--seed") seed = Number(trimmed);
+          else if (arg === "--max-steps") maxSteps = Number(trimmed);
+          else if (arg === "--max-functions") maxFunctions = Number(trimmed);
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "analysis", "code_map.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      const report = analyzeRomCodeMap(rom, {
+        ...(maxFunctions !== undefined ? { maxFunctions } : {}),
+        fuzz: noFuzz
+          ? false
+          : {
+              ...(iterations !== undefined ? { iterations } : {}),
+              ...(frames !== undefined ? { frames } : {}),
+              ...(seed !== undefined ? { seed } : {}),
+              ...(maxSteps !== undefined ? { maxStepsPerRun: maxSteps } : {}),
+              region,
+            },
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      const codeVectorCount = report.vectors.filter((vector) => vector.isCodeTarget).length;
+      console.log(`Code map saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Vectors: ${report.vectors.length} (${codeVectorCount} code target(s)), entry points: ${report.entryPoints.length}`,
+      );
+      console.log(
+        `Functions: ${report.coverage.functionCount}, instructions: ${report.coverage.instructionCount}, direct calls: ${report.coverage.directCallCount}, indirect calls: ${report.coverage.indirectCallCount} (resolved ${report.coverage.resolvedIndirectCallCount}), jump tables: ${report.coverage.jumpTableCount}, data refs: ${report.coverage.dataReferenceCount}`,
+      );
+      console.log(
+        report.fuzz.enabled
+          ? `Fuzz: ${report.fuzz.runs.length} run(s), frames ${report.fuzz.frames}, seed ${report.fuzz.seed}, executed instructions ${report.coverage.fuzzExecutedInstructions}, discovered entry points ${report.coverage.fuzzDiscoveredEntryPoints}, functions reached ${report.coverage.functionsReachedByFuzz}/${report.coverage.functionCount}`
+          : "Fuzz: disabled",
+      );
+      for (const fn of report.functions) {
+        const names = fn.nameCandidates
+          .map((candidate) => `${candidate.name} (${candidate.confidence})`)
+          .join(", ");
+        console.log(
+          `  ${fn.key}: ${fn.hexAddress}..${fn.hexEndAddress}, ${fn.instructionCount} instr, sources: ${fn.entrySources.join("+")}${
+            names ? `, names: ${names}` : ""
+          }`,
+        );
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Code map failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
