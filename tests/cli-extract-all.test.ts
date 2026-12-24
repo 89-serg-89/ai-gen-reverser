@@ -151,6 +151,11 @@ describe("CLI smoke: extract-all / play", () => {
     const base = path.join(ws.root, "extracted", "test-all");
     expect(fs.existsSync(path.join(base, "graphics", "sprites", "unit.png"))).toBe(true);
     expect(fs.existsSync(path.join(base, "remake", "pack.json"))).toBe(true);
+    expect(run.stdout).toContain("Native core manifest: workspace/extracted/test-all/core/native-core.json");
+    const coreManifest = JSON.parse(fs.readFileSync(path.join(base, "core", "native-core.json"), "utf-8"));
+    expect(coreManifest.functions.length).toBeGreaterThanOrEqual(1);
+    expect(coreManifest.functions[0].entryAddress).toBe(ENTRY_POINT);
+    expect(fs.existsSync(path.join(base, "core", coreManifest.functions[0].wasmFile))).toBe(true);
     const pack = JSON.parse(fs.readFileSync(path.join(base, "remake", "pack.json"), "utf-8"));
     expect(pack.sprites).toHaveLength(1);
     expect(pack.scenes[0].sprites).toHaveLength(1);

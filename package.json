@@ -31,6 +31,7 @@
     "data-map": "node dist/index.js data-map",
     "sound-map": "node dist/index.js sound-map",
     "corpus-metrics": "node dist/index.js corpus-metrics",
+    "recompile": "node dist/index.js recompile",
     "extract-vdp-assets": "node dist/index.js extract-vdp-assets",
     "web": "node dist/index.js web",
     "remake": "node dist/index.js remake",

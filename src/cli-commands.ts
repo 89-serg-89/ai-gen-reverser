@@ -339,6 +339,23 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
     examples: [`extract-vdp-assets ${ROM_EXAMPLE}`, `extract-vdp-assets ${ROM_EXAMPLE} extracted/dune/vdp --frames 120`],
   },
+  {
+    name: "recompile",
+    usage:
+      "recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n]",
+    summary: "AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты на этапе сборки пака",
+    group: "logic",
+    details: [
+      "Декодирует окно кода ROM (`address` по умолчанию — reset PC из вектора 0x4; `instruction-count` 1..10000, по умолчанию 128) в типизированный IR `m68k-ir` v1 с точной семантикой флагов и компилирует из одного IR два артефакта: читаемый TS-модуль (`*.core.ts`) и бинарный WebAssembly-модуль (`*.core.wasm`). `--from-code-map` берёт функции из статической карты кода (`code-map`, без fuzz; `--max-functions` 1..1024, по умолчанию 16) и несовместим с позиционными address/instruction-count (передача их — ошибка).",
+      "Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа в `extracted/<game>/core/`).",
+      "Ограничения 11.1: исполняется код по исходным адресам (самомодифицирующийся код/код в RAM — 11.2/11.4), прерывания/исключения-векторы — 11.2/11.3; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`.",
+    ],
+    examples: [
+      `recompile ${ROM_EXAMPLE} 0x200 100`,
+      `recompile ${ROM_EXAMPLE} --from-code-map --max-functions 8`,
+      `recompile ${ROM_EXAMPLE} 0x200 100 --output extracted/dune/core`,
+    ],
+  },
 
   // ── emulator ───────────────────────────────────────────────────────────
   {

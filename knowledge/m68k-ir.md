@@ -1,0 +1,141 @@
+# M68k → IR и AOT-бэкенды TS/WASM (Этап 11.1)
+
+Модули `services/extractor/src/core/`:
+
+- `m68k-ir.ts` — детерминированный декодер MC68000 из ROM-байтов в версионируемый IR `m68k-ir` v1 с точной семантикой флагов (`N/V/Z/C/X`), zod-схема, валидация, канонический `contentHash`, JSON round-trip.
+- `m68k-ts-backend.ts` — генерация читаемого TypeScript-модуля из IR (одна функция `runM68kCore` + хелперы флагов/EA/BCD/сдвигов).
+- `m68k-wasm-backend.ts` — генерация бинарного WebAssembly MVP-модуля из того же IR (экспорт `run(maxSteps, maxCycles)` + глобальные регистры) и загрузчик `loadM68kWasmModule`.
+- `m68k-native-core.ts` — AOT-компиляция набора функций ROM в артефакты `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и подписанный `native-core.json` (SHA-256, `contentHash`, проверка манифеста).
+
+## CLI и AOT на сборке пака
+
+```bash
+node dist/index.js recompile <rom-path> [address] [instruction-count] \
+  [--output <dir>] [--from-code-map] [--max-functions n]
+```
+
+- `address` — чётный адрес >= 2 (hex/число); по умолчанию reset PC из вектора `0x4` ROM.
+- `instruction-count` — 1..10000 (по умолчанию 128); окно декодируется последовательно.
+- `--from-code-map` — взять функции из статической карты `code-map` (без fuzz), `--max-functions` 1..1024 (16); позиционные address/instruction-count не используются (их передача — ошибка).
+- `--output` — каталог только внутри `workspace/extracted/` (path-guard + realpath/symlink); по умолчанию `workspace/extracted/<slug-rom-файла>/core/`.
+- ROM читается только из `workspace/` (`resolveExistingInsideWorkspace`). Пишутся только `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и `native-core.json`.
+
+`extract-all` на этапе сборки пака также компилирует AOT: функции из `manifest.logic.functions` (если есть), иначе reset-точку входа в `workspace/extracted/<game>/core/`. Ошибка AOT помечает пайплайн ошибкой (как остальные секции). Включение точного ядра в `Base Pack` (`core`-секция со ссылками на ассеты) — этап 11.5.
+
+## Формат IR (`m68k-ir` v1)
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "format": "m68k-ir",
+  "generator": "ai-gen-reverser/m68k-ir",
+  "generatorVersion": "0.1.0",
+  "entryAddress": 131584,          // 0x000202
+  "instructions": [
+    {
+      "kind": "alu",               // дискриминированный union (43 вида узлов)
+      "address": 131584,
+      "opcode": 23664,             // 0x5C70
+      "mnemonic": "addq.w",
+      "text": "addq.w #6, d0",
+      "size": 2,                   // 1 | 2 | 4
+      "byteLength": 2,
+      "nextAddress": 131586,
+      "cycles": 4,                 // базовые такты (уточняются бэкендами для ветвей/сдвигов/DBcc)
+      "operation": "add",
+      "src": { "kind": "imm", "value": 6 },
+      "dst": { "kind": "dreg", "register": 0 }
+    }
+  ],
+  "warnings": [],
+  "contentHash": "<sha256 канонического JSON без contentHash>"
+}
+```
+
+Эффективные адреса (`src`/`dst`, `ea`, `target`) — нормализованные узлы: `dreg`, `areg`, `ind`, `postinc`, `predec`, `disp`, `indexed`, `absw`, `absl`, `pcdisp`, `pcindexed`, `imm` (`value` уже замаскирован по размеру, `absw.displacement` — знаковое 16-битное, `pcBase` — абсолютный адрес слова расширения).
+
+Узлы инструкций: `move`, `moveq`, `alu` (`add/sub/and/or/eor/cmp`), `addressAlu` (`ADDA/SUBA/CMPA`, `ADDQ/SUBQ` в `An`), `addx`, `cmpm`, `bcd` (`ABCD/SBCD`), `nbcd`, `unary` (`clr/neg/negx/not/tst/tas`), `ext`, `swap`, `mul`, `div`, `shift` (`as/ls/rox/ro`, память/регистр), `bit` (`btst/bchg/bclr/bset`), `moveToCcr/moveToSr/moveFromSr`, `moveUsp`, `logicToStatus` (`ORI/ANDI/EORI` в CCR/SR), `exg`, `link/unlk`, `movem`, `movep`, `chk`, `branch`, `dbcc`, `scc`, `jump`, `lea`, `pea`, `rts/rte/rtr/nop/reset`, `stop`, `trap`, `trapv`, `illegal`, `exception` (`line-a`/`line-f`), `unsupported`.
+
+### Точная семантика флагов
+
+- Арифметика/логика/сравнения: `_setAddFlags`, `_setSubFlags`, `_setLogicFlags` (TS и WASM реализуют одни и те же формулы): `N` — знаковый бит результата, `Z` — ноль результата (с `preserveZ` для `ADDX/SUBX/NEGX` и BCD), `V` — знаковое переполнение (`~ (a^b) & (a^res)` для сложения, `(a^b) & (a^res)` для вычитания), `C`/`X` — перенос/заём; `CMP`/`CMPA`/`CMPM`/`CHK`/`TST` не меняют `X`; логические операции/`MUL`/`DIV` очищают `V`/`C`, `X` сохраняется.
+- `DIVS`/`DIVU`: переполнение (`N=1,Z=0,V=1,C=0`, `Dn` не меняется); деление на 0 — halt `division-by-zero` с 4 тактами (halt-режим, как встроенный эмулятор `M68kState`).
+- `ABCD/SBCD/NBCD` — алгоритмы MC68000 (как в эмуляторе), включая не-BCD нибблы и `preserveZ`.
+- Сдвиги/вращения: `AS/LS/ROX/RO` влево/вправо, `count=0` (динамический регистр) — `V=0`, `C=X` только для `ROX`, `X` сохраняется; `ASL` выставляет `V` по смене знака; `RO*` не меняют `X`.
+- `CHK.W`: `Z=(value==0)`, `V=0`, `C=0`, `N=(value<0)`; trap при `value<0 || value>bound`.
+- Модификация частичных регистров (`Dn.b/w`) сохраняет старшие биты; запись в `An` словом знаково расширяет до 32 бит (кроме `ADDQ/SUBQ` в `An` — 32-битная арифметика).
+
+## TS-бэкенд
+
+`emitM68kTypeScript(program)` возвращает самодостаточный TS-модуль (без импортов): интерфейсы `M68kCoreMemory`, `M68kCoreState`, `M68kCoreRunOptions`, `createM68kCoreState(overrides?)`, `runM68kCore(memory, state, options?)`, класс `M68kCoreFault`. Каждая IR-инструкция — отдельный `case <address>` с комментарием ассемблера; чтение/запись памяти идут через переданную шину с маскированием адреса 24 битами и проверкой чётности (нечётное слово/лонг → `M68kCoreFault("address-error")`).
+
+```ts
+import { buildM68kIrProgram } from "@ai-gen-reverser/extractor/core/m68k-ir.js";
+import { emitM68kTypeScript } from "@ai-gen-reverser/extractor/core/m68k-ts-backend.js";
+
+const program = buildM68kIrProgram(romBytes, { entryAddress: 0x200, instructionCount: 128 });
+const tsSource = emitM68kTypeScript(program);
+```
+
+Состояние: `{ d: number[8], a: number[8], sr, pc, usp, ssp, steps, cycles, halted, stopReason }`. `stopReason` — строка (`returned`, `step-limit`, `cycle-limit`, `stop`, `trap`, `illegal`, `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error`, `out-of-range`) или `null` до остановки. Бесконечный цикл ограничивается `step-limit`/`cycle-limit` при `halted=false`; `maxCycles=0` (как и отсутствие опции) означает «без лимита тактов» в обоих бэкендах.
+
+## WASM-бэкенд (ABI)
+
+`emitM68kWasm(program)` возвращает бинарный модуль WebAssembly MVP без линейной памяти и без Node-зависимостей; `loadM68kWasmModule(bytes)` инстанцирует его и возвращает `{ run(memory, state, options) }`.
+
+Импорты `env` (host-шина):
+
+- `read8/read16/read32(address: i32) -> i32` — адрес уже замаскирован `0xFFFFFF`;
+- `write8/write16/write32(address: i32, value: i32)` — значение уже замаскировано по размеру.
+
+Экспорт:
+
+- `run(maxSteps: i32, maxCycles: i32) -> i32` — исполняет инструкции, пока `halted`/halt-причина/лимит; `maxCycles=0` — без лимита тактов; возвращает 0; причина в глобальной переменной `stopReason`.
+- мутабельные i32-глобалы `d0..d7`, `a0..a7`, `sr`, `pc`, `usp`, `ssp`, `steps`, `cycles`, `halted`, `stopReason`.
+
+Коды `stopReason`: `0 none`, `1 returned`, `2 step-limit`, `3 cycle-limit`, `4 stop`, `5 trap`, `6 illegal`, `7 line-a`, `8 line-f`, `9 unsupported-opcode`, `10 division-by-zero`, `11 address-error`, `12 out-of-range` (`M68K_WASM_STOP_REASONS`).
+
+Внутренние функции-хелперы: `cond(cc)`, `mask(bits)`, `setLogicFlags`, `setAddFlags`, `setSubFlags`, `shiftValue`, `bcdSubtract`, `bcdAdd` — те же формулы флагов, что в TS-бэкенде. Диспетчер по `pc` — сбалансированное бинарное дерево сравнений; неизвестный адрес даёт halt `out-of-range`. Проверка нечётного PC/адреса данных даёт `address-error`. Временные локальные слоты переиспользуются между инструкциями (в функции `run` декларируется максимум одновременно нужных локальных), а секции/тело модуля собираются без больших spread-массивов, поэтому окна до 10000 инструкций не упираются в лимиты стека JS/локальных WASM.
+
+## AOT-манифест (`native-core` v1)
+
+`compileNativeCore(rom, requests)` и `native-core.json` (адрес вне ROM, дубли id, нечётные/невалидные адреса и `instructionCount` вне диапазона отклоняются до декодирования; предупреждения детерминированно усекаются до 256 на функцию и 1024 на манифест с итоговой строкой `... N warning(s) omitted (limit ...)`, в IR — до 1024 с той же сводкой):
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "format": "native-core",
+  "generator": "ai-gen-reverser/native-core",
+  "generatorVersion": "0.1.0",
+  "rom": { "size": 65536, "sha256": "..." },
+  "functions": [
+    {
+      "id": "entry:0x000200",
+      "name": "sub_0200",
+      "entryAddress": 512,
+      "instructionCount": 3,
+      "irHash": "...",                  // contentHash m68k-ir
+      "irFile": "entry_0x000200.core.ir.json",
+      "typescriptFile": "entry_0x000200.core.ts",
+      "wasmFile": "entry_0x000200.core.wasm",
+      "typescriptBytes": 1234,
+      "wasmBytes": 567,
+      "typescriptSha256": "...",
+      "wasmSha256": "...",
+      "warnings": []
+    }
+  ],
+  "warnings": [],
+  "contentHash": "..."
+}
+```
+
+Проверки: `parseNativeCoreManifest`, `parseNativeCoreManifestJson`, `validateNativeCoreManifest`, `stringifyNativeCoreManifest`, `computeNativeCoreHash`; отклоняются дубли id/путей, небезопасные пути, нечётный/невалидный `entryAddress`, неверные размеры/хеши и `contentHash`. Детерминизм: одинаковые ROM и запросы дают побайтно одинаковые IR/TS/WASM/манифест.
+
+## Покрытие и ограничения
+
+- Семантика сверена с `runM68kEmulator` (halt-режим) на синтетических сценариях: MOVE/MOVEA/MOVEQ и EA, ADD/SUB/AND/OR/EOR/CMP + immediate/quick/An, ADDX/SUBX/CMPM/BCD/NBCD, MULU/MULS/DIVU/DIVS (включая переполнение и деление на 0), сдвиги/вращения (включая count=0 и память), битовые операции, EXT/SWAP/EXG, MOVEM/MOVEP, LINK/UNLK, LEA/PEA, JSR/BSR/JMP/RTS/RTE/RTR, Bcc/DBcc/Scc, CHK, STOP/TRAP/TRAPV/ILLEGAL/line-a/line-f, неподдерживаемые кодировки, нечётные адреса, лимиты шагов.
+- Нерешённое для следующих шагов: самомодифицирующийся код и код в RAM, межфункциональная линковка/jump-таблицы с проверкой границ (11.2); HLE-устройства, память/прерывания/таймеры, покадровая синхронизация, векторные исключения и `exceptionMode:"vector"` (11.3); дифференциальная эквивалентность на корпусе/fuzz и запасная динамическая интерпретация (11.4); артефакт в `Base Pack` и карта реализаций диспетчера (11.5).
+- PC-relative EA используют абсолютный `pcBase`, зафиксированный при декодировании по исходному адресу; при исполнении кода по тем же адресам это точно совпадает с эмулятором.
+- `unsupported`-узел сохраняет адрес/опкод и даёт halt `unsupported-opcode` (для halt-режима); исключения в векторном режиме не доставляются.
+- Такты инструкций повторяют приближённые формулы `M68kState` (включая `eaCycles`), они не претендуют на потактовую точность MC68000.

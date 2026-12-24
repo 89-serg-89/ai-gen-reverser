@@ -66,6 +66,12 @@ import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
 import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
+import {
+  compileNativeCore,
+  type NativeCoreCompileResult,
+  type NativeCoreFunctionRequest,
+} from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
+import { MAX_IR_INSTRUCTION_COUNT } from "@ai-gen-reverser/extractor/core/m68k-ir.js";
 import { parseHardwareTraceJson, stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
 import * as crypto from "crypto";
 import type { VdpRegion } from "@ai-gen-reverser/extractor/core/vdp.js";
@@ -103,6 +109,7 @@ const KNOWN_COMMANDS = new Set([
   "sound-map",
   "autoconfig",
   "corpus-metrics",
+  "recompile",
   "extract-vdp-assets",
   "render-vdp",
   "render-audio",
@@ -128,6 +135,40 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
 function formatWorkspacePath(absOrRelative: string): string {
   const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
   return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
+}
+
+async function writeNativeCoreAot(
+  rom: Uint8Array,
+  requests: NativeCoreFunctionRequest[],
+  rawOutputDir: string,
+  context: string,
+): Promise<{ result: NativeCoreCompileResult; absDir: string }> {
+  const absDir = await resolveExtractedOutputPath(rawOutputDir);
+  const result = compileNativeCore(rom, requests);
+  fs.mkdirSync(absDir, { recursive: true });
+  const realDir = await fs.promises.realpath(absDir);
+  for (const file of result.files) {
+    const target = path.join(realDir, ...file.path.split("/"));
+    const rel = path.relative(realDir, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`Native core artifact escapes output directory: ${file.path}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, typeof file.content === "string" ? file.content : Buffer.from(file.content));
+  }
+  const manifestPath = path.join(realDir, "native-core.json");
+  fs.writeFileSync(manifestPath, result.manifestJson, "utf8");
+  console.log(
+    `Native core (${context}): ${result.manifest.functions.length} function(s), ${result.manifest.functions.reduce((sum, fn) => sum + fn.typescriptBytes + fn.wasmBytes, 0)} artifact byte(s)`,
+  );
+  for (const fn of result.manifest.functions) {
+    console.log(
+      `  ${fn.name ?? fn.id}: 0x${fn.entryAddress.toString(16).padStart(6, "0")}, ${fn.instructionCount} instruction(s), ts ${fn.typescriptBytes} B, wasm ${fn.wasmBytes} B`,
+    );
+  }
+  console.log(`Native core manifest: workspace/${formatWorkspacePath(manifestPath)}`);
+  for (const warning of result.manifest.warnings) console.log(`Warning: ${warning}`);
+  return { result, absDir };
 }
 
 function printSpriteExtraction(data: {
@@ -953,6 +994,94 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Code map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "recompile") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let addressArg: string | undefined;
+      let countArg: string | undefined;
+      let outputDir: string | undefined;
+      let fromCodeMap = false;
+      let maxFunctions = 16;
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--from-code-map") {
+          fromCodeMap = true;
+        } else if (arg === "--output") {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) throw new Error("--output requires a non-empty path");
+          outputDir = value.trim();
+        } else if (arg === "--max-functions") {
+          const value = args[++index];
+          if (value === undefined || !/^\d+$/.test(value.trim())) {
+            throw new Error("--max-functions must be an integer in 1..1024");
+          }
+          maxFunctions = Number(value.trim());
+          if (maxFunctions < 1 || maxFunctions > 1024) throw new Error("--max-functions must be an integer in 1..1024");
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) romArg = arg;
+        else if (addressArg === undefined) addressArg = arg;
+        else if (countArg === undefined) countArg = arg;
+        else throw new Error(`unexpected argument ${arg}`);
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutputDir = outputDir ?? path.join("extracted", defaultGame, "core");
+      let requests: NativeCoreFunctionRequest[];
+      if (fromCodeMap) {
+        if (addressArg !== undefined || countArg !== undefined) {
+          throw new Error("address/instruction-count are not used with --from-code-map");
+        }
+        const map = analyzeRomCodeMap(rom, { fuzz: false, maxFunctions: Math.max(maxFunctions, 1) });
+        requests = map.functions.slice(0, maxFunctions).map((fn, index) => ({
+          id: `function:${fn.key ?? index}`,
+          name: fn.nameCandidates[0]?.name ?? `sub_${fn.hexAddress.slice(2).toLowerCase()}`,
+          address: parseAddress(fn.hexAddress, `functions[${index}].hexAddress`),
+          instructionCount: Math.min(MAX_IR_INSTRUCTION_COUNT, Math.max(1, fn.instructionCount)),
+        }));
+        if (requests.length === 0) throw new Error("code-map returned no functions to compile");
+      } else {
+        let address: number;
+        if (addressArg !== undefined) {
+          address = parseAddress(addressArg, "address");
+        } else {
+          if (rom.length < 8) throw new Error("ROM is too small to read reset vector; pass address explicitly");
+          address = (((rom[4] << 24) | (rom[5] << 16) | (rom[6] << 8) | rom[7]) >>> 0) >>> 0;
+        }
+        if (address < 2 || (address & 1) !== 0) {
+          throw new Error("address must be an even 32-bit address >= 2");
+        }
+        if (address >= rom.length) {
+          throw new Error(`address 0x${address.toString(16)} is outside ROM (${rom.length} bytes)`);
+        }
+        let instructionCount = 128;
+        if (countArg !== undefined) {
+          if (!/^\d+$/.test(countArg.trim())) throw new Error("instruction-count must be an integer");
+          instructionCount = Number(countArg.trim());
+          if (instructionCount < 1 || instructionCount > MAX_IR_INSTRUCTION_COUNT) {
+            throw new Error(`instruction-count must be an integer in 1..${MAX_IR_INSTRUCTION_COUNT}`);
+          }
+        }
+        requests = [
+          {
+            id: `entry:${address.toString(16).padStart(6, "0")}`,
+            name: `sub_${address.toString(16).padStart(4, "0")}`,
+            address,
+            instructionCount,
+          },
+        ];
+      }
+      await writeNativeCoreAot(rom, requests, rawOutputDir, "recompile");
+    } catch (error) {
+      console.error(`Recompile failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
@@ -3073,6 +3202,59 @@ async function main(): Promise<void> {
         if (!manifest.ok) failed = true;
 
         const game = manifest.game;
+        // Этап 11.1: AOT-сборка M68k-ядра (IR + TS + WASM) на этапе сборки пака.
+        try {
+          const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+          const rom = fs.readFileSync(absRom);
+          const aotRequests: NativeCoreFunctionRequest[] = [];
+          const seenIds = new Set<string>();
+          for (const [index, fn] of (manifest.logic.functions ?? []).entries()) {
+            let address: number;
+            try {
+              address = parseAddress(fn.address, `logic.functions[${index}].address`);
+            } catch (error) {
+              console.log(`Native core AOT: skipped '${fn.name}': ${error instanceof Error ? error.message : String(error)}`);
+              continue;
+            }
+            if (address < 2 || (address & 1) !== 0) {
+              console.log(`Native core AOT: skipped '${fn.name}': invalid even address 0x${address.toString(16)}`);
+              continue;
+            }
+            if (address >= rom.length) {
+              console.log(`Native core AOT: skipped '${fn.name}': address 0x${address.toString(16)} is outside ROM (${rom.length} bytes)`);
+              continue;
+            }
+            let id = `function:${fn.key ?? index}`;
+            while (seenIds.has(id)) id = `${id}_${index}`;
+            seenIds.add(id);
+            aotRequests.push({
+              id,
+              name: fn.name,
+              address,
+              instructionCount: Math.min(MAX_IR_INSTRUCTION_COUNT, Math.max(1, fn.instructionCount ?? 100)),
+            });
+          }
+          if (aotRequests.length === 0 && rom.length >= 8) {
+            const resetPc = (((rom[4] << 24) | (rom[5] << 16) | (rom[6] << 8) | rom[7]) >>> 0) >>> 0;
+            if (resetPc >= 2 && (resetPc & 1) === 0 && resetPc < rom.length) {
+              aotRequests.push({
+                id: "entry:reset",
+                name: "reset_entry",
+                address: resetPc,
+                instructionCount: 128,
+              });
+            }
+          }
+          if (aotRequests.length > 0) {
+            await writeNativeCoreAot(rom, aotRequests, path.join("extracted", game, "core"), "extract-all");
+          } else {
+            console.log("Native core AOT: no functions/entry points to compile; skipped");
+          }
+        } catch (error) {
+          failed = true;
+          console.error(`Native core AOT failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+
         const context = sharedContext.getContext();
         const spriteConfigs = context.gameConfig?.graphics?.sprites;
         if (spriteConfigs && Object.keys(spriteConfigs).length > 0) {
