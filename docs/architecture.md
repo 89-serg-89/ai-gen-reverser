@@ -13,7 +13,7 @@ ROM (.gen) ──► Extractor ──► Base Pack (неизменяемая б�
 - **Extractor** (`services/extractor`) — единственный сервис, знающий про ROM, radare2, LLM и встроенный эмулятор: инструменты извлечения, агенты, оракул и трассы, авторазбор без конфига (`code-map`, `data-map`, `extract-vdp-assets`).
 - **Studio** (`services/studio`) — просмотрщик ассетов, игровые адаптеры (`games/`), `StudioProjectSession` (слои Project поверх неизменяемой Base Pack), регрессии/аудит (`validation.ts`). Не импортирует Extractor и не содержит ROM-полей.
 - **Builder** (`services/builder`) — экспорт Remake Pack, сборка «Base + Project» (`assembleRemakePack`), статическая Vite-сборка браузерного рантайма.
-- **Runtime** (`packages/runtime`) — общий браузерный движок без Node-зависимостей: рендер Canvas 2D, звук (детерминированный синтезатор YM2612/SN76489/DAC + `AudioEngine`), ввод, `GameRuntime`, хуки; с этапа 12.1 — VDP-железо/рендерер (`core/vdp.ts`: VRAM/CRAM/регистры, DMA, H/V-счётчики, снимки `vdp-state`, Canvas backend). M68k-логику не исполняет (`getLogicState()` → `null`).
+- **Runtime** (`packages/runtime`) — общий браузерный движок без Node-зависимостей: рендер Canvas 2D, звук (детерминированный синтезатор `audio-synth` + `AudioEngine`), ввод, `GameRuntime`, хуки; с этапа 12.1 — VDP-железо/рендерер (`core/vdp.ts`: VRAM/CRAM/регистры, DMA, H/V-счётчики, снимки `vdp-state`, Canvas backend); с этапа 12.2 — звуковое железо (`core/genesis-audio-core.ts`/`genesis-audio-hardware.ts`: YM2612 + SN76489 + DAC, покадровый аккумулятор и захват PCM, команды по сэмплам), AudioWorklet-процессор/клиент (`core/audio-worklet.ts`) и HLE Z80-драйвер (`core/sound-driver-hle.ts`). M68k-логику не исполняет (`getLogicState()` → `null`).
 - **SDK** (`packages/sdk`) — `createModHost`: чтение сущностей/событий/ассетов, безопасная регистрация хуков.
 
 ## Монорепозиторий и границы
@@ -30,7 +30,7 @@ builder   → { contracts, runtime, sdk, studio }
 | Пакет / сервис | Назначение | Ключевые модули |
 | --- | --- | --- |
 | `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash`, `vdp-state` |
-| `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop`, VDP-железо/рендерер | `core/audio-synth`, `core/vdp`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
+| `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop`, VDP- и звуковое железо/рендерер/AudioWorklet | `core/{audio-synth,vdp,genesis-audio-core,genesis-audio-hardware,audio-worklet,sound-driver-hle}`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
 | `packages/sdk` (`@ai-gen-reverser/sdk`) | SDK модификаций v0 | `mod-host` |
 | `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор (CPU/HLE/звук): агенты, инструменты, декодеры, VDP реэкспорт, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` (`vdp-golden`) |
 | `services/studio` (`@ai-gen-reverser/studio`) | игры, проекты, просмотрщик, регрессии | `games/*`, `project-session`, `validation`, `server`, `pages`, `types` |
@@ -78,6 +78,14 @@ builder   → { contracts, runtime, sdk, studio }
 - Палитровый режим: `(reg0 & 0x04) === 0` ограничивает CRAM 1 битом на канал (маска `0x49`), как в оракуле GPGX; с битом — полная 9-битная палитра.
 - `services/extractor/src/oracle/vdp-golden.ts` — dev-only golden-сверка отчёта `vdp-golden` v1 с оракулом (`compareVdpFrames` по квантованным 3-битным RGB + непрозрачности, `runVdpGoldenComparison`, CLI `vdp-golden`); оракул остаётся вне продукта и браузерных пакетов.
 - Подробности формата/ограничений — `knowledge/vdp-renderer.md`.
+
+## Браузерное звуковое железо (Этап 12.2)
+
+- `packages/runtime/src/core/genesis-audio-core.ts` — самодостаточная фабрика `createGenesisAudioCore()`: `Ym2612` (FM/DAC), `Sn76489` (PSG), `GenesisAudioHardware` (общий тракт YM+PSG+DAC, AC high-pass, рациональный покадровый аккумулятор, захват PCM, очередь команд по абсолютным индексам сэмплов, DAC-поток `dac-sample`/`dac-stop`). Фабрика не импортирует внешние модули, поэтому её исходник через `Function.prototype.toString()` встраивается в AudioWorklet без дублирования моделей.
+- `packages/runtime/src/core/genesis-audio-hardware.ts` — обёртка/типы, `frameStartSample`/`samplesForCycles`, `pcmToBase64`/`buildCapturedPcm`. `services/extractor/src/core/{ym2612,sn76489}.ts` — реэкспорты; `core/genesis-sound.ts` делегирует синтез/фильтр/захват `GenesisAudioHardware` (Z80-интерпретатор и handshake остаются в Extractor).
+- `packages/runtime/src/core/audio-worklet.ts` — `createGenesisAudioWorkletSource` (модуль processor: `schedule`/`reset`/`set-capture`/`clear-capture`/`capture`/`error`, синтез и запись PCM в ворклете) и `attachGenesisAudioWorklet` (AudioContext + Blob-модуль + `AudioWorkletNode`, `schedule`/`reset`/`setCaptureAudio`/`clearCapture`/`capture()`/`resume`/`close`).
+- `packages/runtime/src/core/sound-driver-hle.ts` — `HleZ80SoundDriver`: HLE-вариант Z80 (рекомпиляция Z80 не делается): проигрывает `SoundBank` музыки/SFX и планирует регистровые команды YM2612/PSG/DAC по кадрам (`scheduleFrame`/`scheduleFrames`); FM 5 голосов (канал 6 — DAC), PSG 3 тона + шум с покадровой огибающей, loop-регионы, key-off/остановка в начале следующего кадра.
+- Подробности API, команд, протокола сообщений и ограничений — `knowledge/audio-hardware.md`.
 
 ## Dev-only оракул и трассы
 

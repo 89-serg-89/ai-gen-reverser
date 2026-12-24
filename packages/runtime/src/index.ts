@@ -1,6 +1,42 @@
 // Публичный API браузерного движка (без Node-зависимостей).
 export * from "./core/audio-synth.js";
 export * from "./core/vdp.js";
+export * from "./core/audio-worklet.js";
+export * from "./core/sound-driver-hle.js";
+export {
+  GenesisAudioHardware,
+  Ym2612,
+  Sn76489,
+  YM_NATIVE_SAMPLE_RATE,
+  YM_CHANNELS,
+  YM_OPERATORS,
+  GENESIS_M68K_CLOCK_HZ,
+  GENESIS_DEFAULT_AUDIO_SAMPLE_RATE,
+  GENESIS_DEFAULT_CYCLES_PER_FRAME,
+  frameStartSample,
+  samplesForCycles,
+  pcmToBase64,
+  buildCapturedPcm,
+} from "./core/genesis-audio-hardware.js";
+export type {
+  CapturedPcm,
+  GenesisAudioHardwareChip,
+  GenesisAudioHardwareOptions,
+  AudioHardwareSummary,
+  AudioCommand,
+  RenderedAudioBlock,
+  Ym2612Chip,
+  Sn76489Chip,
+  Ym2612 as Ym2612Instance,
+  Sn76489 as Sn76489Instance,
+  Ym2612Options,
+  Ym2612Summary,
+  YmChannelState,
+  YmOperatorState,
+  Sn76489Channel,
+  Sn76489Summary,
+  GenesisAudioCore,
+} from "./core/genesis-audio-hardware.js";
 export * from "./remake/audio-runtime.js";
 export * from "./remake/entity-renderer.js";
 export * from "./remake/game-adapter.js";

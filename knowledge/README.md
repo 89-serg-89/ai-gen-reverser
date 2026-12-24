@@ -29,5 +29,6 @@
 | [m68k-equivalence.md](m68k-equivalence.md) | Дифференциальная эквивалентность HLE-ядра против оракула на скриптах/fuzz (`m68k-equivalence` v1, CLI `equivalence`), векторные исключения и запасная динамическая интерпретация с автоматической пометкой |
 | [exact-core-base-pack.md](exact-core-base-pack.md) | Артефакт «точное ядро» (`exact-core` v1) в Base Pack (локально, base-only ассеты), карта функций с реализациями для диспетчера (`resolveBasePackFunctionMap`), экспорт из `extracted/<game>/core/` |
 | [vdp-renderer.md](vdp-renderer.md) | Браузерный VDP Runtime (12.1): модель/рендерер из VRAM/CRAM/регистров, снимки `vdp-state` v1, палитровые циклы, Canvas 2D backend, golden-сверка `vdp-golden` с оракулом |
+| [audio-hardware.md](audio-hardware.md) | Браузерное звуковое железо Runtime (12.2): `GenesisAudioHardware` (YM2612 + SN76489 + DAC, покадровая синхронизация/захват PCM), AudioWorklet-процессор и клиент, HLE Z80-драйвер (`SoundBank` → регистры), ограничения |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).

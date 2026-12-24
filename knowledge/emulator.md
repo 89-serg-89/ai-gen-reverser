@@ -269,7 +269,8 @@ IFF1 из IFF2. `DD/FD 66/6E/74/75` работают с обычными H/L, DD
 `unsupportedOpcodes`/`unsupportedSeen` (часть недокументированных инструкций поддержана: SLL,
 ED 70/71, IXH/IXL, DDCB/FDCB).
 
-`services/extractor/src/core/ym2612.ts` — `Ym2612`: 6 FM-каналов × 4 оператора, порты 0/1
+`services/extractor/src/core/ym2612.ts` (с 12.2 реэкспорт
+`packages/runtime/src/core/genesis-audio-hardware.ts`, модель в `genesis-audio-core.ts`) — `Ym2612`: 6 FM-каналов × 4 оператора, порты 0/1
 (`writeAddress`/`writeData`/`write`), маппинг групп регистров S1/S3/S2/S4 → OP1..OP4, 8 алгоритмов,
 feedback, TL, ADSR-огибающие (EG-клок = native/3, таблица затухания 96 дБ, KS/AR/D1R/D2R/D1L/RR),
 LFO FMS/AMS, панорама, DAC на канале 6 (регистры 0x2A/0x2B, 8-bit unsigned, 0x80 — середина;
@@ -282,7 +283,7 @@ A (clock/72) и B (clock/1152) от `clockHz` (native = clock/144) и стату
 clock/512, /1024, /2048, mode 3 — тон канала 2; latch/follow-up запись; сброс обнуляет периоды и
 ставит громкость 15.
 
-`services/extractor/src/core/genesis-sound.ts` — `GenesisSound`: 8 КБ Z80 RAM, банковое окно
+`services/extractor/src/core/genesis-sound.ts` (с 12.2 синтез/фильтр/захват PCM делегируются браузерному `GenesisAudioHardware` из `packages/runtime/src/core/genesis-audio-hardware.ts`, см. `knowledge/audio-hardware.md`) — `GenesisSound`: 8 КБ Z80 RAM, банковое окно
 `0x8000-0xFFFF` с зеркалированием ROM по степени двойки; handshake 68k↔Z80: `0xA11100` bus request
 (писать 0x0100/0x0000; чтение bit0 — 0 при запросе/1 иначе), `0xA11200` reset (0x0100 — снять reset,
 0 — удерживать; Z80 стартует в reset), `0xA00000-0xA01FFF` Z80 RAM, `0xA06000` bank и
@@ -324,7 +325,7 @@ AC-спада после выравнивания по пику, корреля�
 
 - `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата); этап 10.1: опция `collectCodeCoverage?: boolean` добавляет в результат `codeCoverage { entries[{address,hits}], uniqueInstructions, truncated }` (уникальные исполненные адреса инструкций, лимит 200 000, порядок по адресу); используется fuzz-покрытием `core/code-map.ts`;
 - `services/extractor/src/core/code-map.ts` — карта кода/данных без конфига и CLI `code-map` (Этап 10.1, `knowledge/code-map.md`);
-- `services/extractor/src/core/z80.ts`, `ym2612.ts`, `sn76489.ts`, `genesis-sound.ts` — Z80 CPU, YM2612, SN76489 и звуковая подсистема Genesis с handshake 68k↔Z80 и захватом PCM (9.4);
+- `services/extractor/src/core/z80.ts` — Z80 CPU; `ym2612.ts`/`sn76489.ts` — реэкспорты моделей браузерного железа Runtime (`knowledge/audio-hardware.md`); `genesis-sound.ts` — handshake 68k↔Z80/ROM-окно/`soundTrace` поверх `GenesisAudioHardware` (9.4 + 12.2);
 - `packages/runtime/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3;
   с 12.1 — браузерное железо Runtime, снимки/Canvas/golden — `knowledge/vdp-renderer.md`); `services/extractor/src/core/vdp.ts` — реэкспорт;
 - `tests/m68k-cpu-full.test.ts`, `tests/m68k-standard-suite.test.ts`, `tests/helpers/m68000-suite.ts` — тесты 9.2;

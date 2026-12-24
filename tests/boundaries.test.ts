@@ -374,4 +374,56 @@ describe("Этап 8.1: границы монорепозитория", () => {
       }
     }
   });
+
+  it("12.2: звуковое железо/тракт/AudioWorklet/HLE в Runtime, Extractor — тонкий реэкспорт", () => {
+    const runtimeCore = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "core");
+    const files = [
+      "genesis-audio-core.ts",
+      "genesis-audio-hardware.ts",
+      "audio-worklet.ts",
+      "sound-driver-hle.ts",
+      "ym2612.ts",
+      "sn76489.ts",
+    ];
+    for (const file of files) {
+      const abs = path.join(runtimeCore, file);
+      expect(fs.existsSync(abs), `${file} отсутствует`).toBe(true);
+      const source = fs.readFileSync(abs, "utf8");
+      expect(source, `${file} импортирует Node-builtins`).not.toMatch(
+        /from\s+["'](?:node:|fs|path|crypto|os|child_process)/,
+      );
+    }
+    const coreSource = fs.readFileSync(path.join(runtimeCore, "genesis-audio-core.ts"), "utf8");
+    // Фабрика встраивается в AudioWorklet через Function.toString: никаких импортов.
+    expect(coreSource).not.toMatch(/\bfrom\s+["'][^"']+["']/);
+    expect(coreSource).not.toMatch(/^\s*import\s/m);
+    expect(coreSource).toContain("export function createGenesisAudioCore");
+    expect(coreSource).not.toContain("export class Ym2612");
+    expect(coreSource).not.toContain("export class Sn76489");
+    const hardwareSource = fs.readFileSync(path.join(runtimeCore, "genesis-audio-hardware.ts"), "utf8");
+    expect(hardwareSource).toContain("export function frameStartSample");
+    expect(hardwareSource).toContain("export function samplesForCycles");
+    const workletSource = fs.readFileSync(path.join(runtimeCore, "audio-worklet.ts"), "utf8");
+    expect(workletSource).toContain("export function createGenesisAudioWorkletSource");
+    expect(workletSource).toContain("export async function attachGenesisAudioWorklet");
+    expect(workletSource).toContain("createGenesisAudioCore.toString()");
+    const hleSource = fs.readFileSync(path.join(runtimeCore, "sound-driver-hle.ts"), "utf8");
+    expect(hleSource).toContain("export class HleZ80SoundDriver");
+    expect(hleSource).toContain("scheduleFrame(frame: number)");
+
+    const extractorYm = fs.readFileSync(path.join(PACKAGE_DIRS.extractor, "src", "core", "ym2612.ts"), "utf8");
+    const extractorPsg = fs.readFileSync(path.join(PACKAGE_DIRS.extractor, "src", "core", "sn76489.ts"), "utf8");
+    const extractorSound = fs.readFileSync(
+      path.join(PACKAGE_DIRS.extractor, "src", "core", "genesis-sound.ts"),
+      "utf8",
+    );
+    expect(extractorYm).toContain('from "@ai-gen-reverser/runtime/core/genesis-audio-hardware.js"');
+    expect(extractorYm).not.toContain("class Ym2612");
+    expect(extractorPsg).toContain('from "@ai-gen-reverser/runtime/core/genesis-audio-hardware.js"');
+    expect(extractorPsg).not.toContain("class Sn76489");
+    expect(extractorSound).toContain("GenesisAudioHardware");
+    expect(extractorSound).not.toContain("class Ym2612");
+    expect(extractorSound).not.toContain("class Sn76489");
+    expect(extractorSound).not.toContain("AUDIO_HIGH_PASS_CUTOFF_HZ");
+  });
 });

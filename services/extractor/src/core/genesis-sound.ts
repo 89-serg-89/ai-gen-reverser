@@ -1,18 +1,25 @@
-// Этап 9.4: звуковая подсистема Sega Genesis — Z80 (8 КБ RAM, банковый ROM-окно 0x8000),
-// YM2612, SN76489, handshake 68k↔Z80 (bus request/reset, Z80 RAM window, bank register),
-// захват PCM 44.1 кГц stereo и сводка состояния.
+// Этап 9.4 + 12.2: звуковая подсистема Sega Genesis — Z80 (8 КБ RAM, банковый ROM-окно 0x8000),
+// handshake 68k↔Z80 (bus request/reset, Z80 RAM window, bank register) и трассировка.
+// Модели YM2612/SN76489, общий тракт YM+PSG+DAC, high-pass фильтр и захват PCM
+// вынесены в браузерное звуковое железо Runtime (`GenesisAudioHardware`).
 
-import { Ym2612, type Ym2612Summary } from "./ym2612.js";
-import { Sn76489, type Sn76489Summary } from "./sn76489.js";
+import {
+  GenesisAudioHardware,
+  GENESIS_M68K_CLOCK_HZ,
+  type AudioCommand,
+  type GenesisAudioHardwareOptions,
+  type Sn76489Summary,
+  type Ym2612Summary,
+  type Ym2612,
+  type Sn76489,
+} from "@ai-gen-reverser/runtime/core/genesis-audio-hardware.js";
 import { Z80Cpu, type Z80Bus } from "./z80.js";
 import { bytesToBase64 } from "./vdp.js";
 
-export const M68K_CLOCK_HZ = 53693175 / 7;
+export const M68K_CLOCK_HZ = GENESIS_M68K_CLOCK_HZ;
 export const Z80_CLOCK_HZ = 53693175 / 15;
 export const DEFAULT_AUDIO_SAMPLE_RATE = 44100;
 const Z80_RAM_SIZE = 0x2000;
-/** Выходной AC-фильтр Genesis (аппроксимация high-pass эталона/железа, ~14 Гц). */
-const AUDIO_HIGH_PASS_CUTOFF_HZ = 14;
 
 export interface GenesisSoundOptions {
   /** Частота захватываемого PCM (по умолчанию 44100 Гц). */
@@ -21,6 +28,8 @@ export interface GenesisSoundOptions {
   captureAudio?: boolean;
   /** Тактовая частота YM2612 (по умолчанию 7 670 453 Гц). */
   ymClockHz?: number;
+  /** Тактов M68k на кадр (для покадровой синхронизации; по умолчанию 127856). */
+  cyclesPerFrame?: number;
   /** Этап 10.4: трассировка чтений ROM через банковое окно Z80 (для sound-map). */
   soundTrace?: boolean | SoundTraceOptions;
 }
@@ -188,18 +197,14 @@ export interface AudioPcmCapture {
   pcm: Int16Array;
 }
 
-function clamp16(value: number): number {
-  if (value > 1) return 32767;
-  if (value < -1) return -32768;
-  return Math.round(value * 32767);
-}
-
 export class GenesisSound implements Z80Bus {
   readonly rom: Uint8Array;
   readonly z80Ram = new Uint8Array(Z80_RAM_SIZE);
   readonly z80 = new Z80Cpu(this);
+  /** Этап 12.2: браузерное звуковое железо (YM2612 + PSG + DAC, покадровый захват). */
+  readonly audio: GenesisAudioHardware;
   readonly ym: Ym2612;
-  readonly psg = new Sn76489();
+  readonly psg: Sn76489;
   readonly sampleRate: number;
   readonly captureAudio: boolean;
   /** Маска зеркалирования ROM (картридж с размером 2^n повторяется в адресном пространстве). */
@@ -216,17 +221,6 @@ export class GenesisSound implements Z80Bus {
   }
 
   private z80CycleBudget = 0;
-  private audioSampleAccumulator = 0;
-  private generatedAudioSamples = 0;
-  private totalM68kCycles = 0;
-  private captured: Int16Array | null = null;
-  private capturedFrames = 0;
-  private captureCapacity = 0;
-  private readonly highPassCoefficient: number;
-  private hpPrevInputLeft = 0;
-  private hpPrevInputRight = 0;
-  private hpPrevOutputLeft = 0;
-  private hpPrevOutputRight = 0;
   private readonly soundTrace: SoundTraceCollector | null;
   ymRegisterWrites = 0;
   psgWrites = 0;
@@ -244,35 +238,29 @@ export class GenesisSound implements Z80Bus {
     this.sampleRate = requestedSampleRate > 0 ? requestedSampleRate : DEFAULT_AUDIO_SAMPLE_RATE;
     this.captureAudio = options.captureAudio === true;
     this.romMirrorMask = rom.length > 0 ? 2 ** Math.floor(Math.log2(rom.length)) - 1 : 0;
-    this.highPassCoefficient = Math.exp((-2 * Math.PI * AUDIO_HIGH_PASS_CUTOFF_HZ) / this.sampleRate);
-    this.ym = new Ym2612(options.ymClockHz !== undefined ? { clockHz: options.ymClockHz } : {});
+    const hardwareOptions: GenesisAudioHardwareOptions = {
+      sampleRate: this.sampleRate,
+      captureAudio: this.captureAudio,
+      ...(options.ymClockHz !== undefined ? { ymClockHz: options.ymClockHz } : {}),
+      ...(options.cyclesPerFrame !== undefined ? { cyclesPerFrame: options.cyclesPerFrame } : {}),
+    };
+    this.audio = new GenesisAudioHardware(hardwareOptions);
+    this.ym = this.audio.ym;
+    this.psg = this.audio.psg;
     this.ym.setSampleRate(this.sampleRate);
-    if (this.captureAudio) {
-      this.captureCapacity = 4096;
-      this.captured = new Int16Array(this.captureCapacity * 2);
-    }
   }
 
   reset(): void {
     this.z80Ram.fill(0);
     this.z80.reset();
-    this.ym.reset();
-    this.psg.reset();
+    this.audio.reset();
     this.bank = 0;
     this.busRequested = false;
     this.z80Reset = true;
     this.z80CycleBudget = 0;
-    this.audioSampleAccumulator = 0;
-    this.generatedAudioSamples = 0;
-    this.totalM68kCycles = 0;
-    this.capturedFrames = 0;
     this.ymRegisterWrites = 0;
     this.psgWrites = 0;
     this.ymReads = 0;
-    this.hpPrevInputLeft = 0;
-    this.hpPrevInputRight = 0;
-    this.hpPrevOutputLeft = 0;
-    this.hpPrevOutputRight = 0;
   }
 
   // --- Z80Bus ---
@@ -516,7 +504,6 @@ export class GenesisSound implements Z80Bus {
   /** Продвинуть звуковую подсистему на deltaCycles тактов M68k. */
   advance(deltaCycles: number): void {
     if (!Number.isFinite(deltaCycles) || deltaCycles <= 0) return;
-    this.totalM68kCycles += deltaCycles;
 
     // Z80 тактируется от общего мастера (~0.4667 такта Z80 на такт M68k).
     if (!this.z80Reset && !this.busRequested) {
@@ -531,70 +518,32 @@ export class GenesisSound implements Z80Bus {
       this.z80CycleBudget = 0;
     }
 
-    // Аудио-сэмплы 44.1 кГц (дробный аккумулятор от тактов M68k).
-    this.audioSampleAccumulator += (deltaCycles * this.sampleRate) / M68K_CLOCK_HZ;
-    if (this.captureAudio) {
-      while (this.audioSampleAccumulator >= 1) {
-        this.audioSampleAccumulator -= 1;
-        this.generateAudioSample();
-      }
-    } else {
-      // Без захвата PCM синтез не нужен (экономим прогоны VDP/логики); счётчик сэмплов ведём.
-      const generated = Math.floor(this.audioSampleAccumulator);
-      if (generated > 0) {
-        this.audioSampleAccumulator -= generated;
-        this.generatedAudioSamples += generated;
-      }
-    }
+    // Аудио-сэмплы и захват PCM — в общем браузерном тракте GenesisAudioHardware.
+    this.audio.advanceCycles(deltaCycles);
   }
 
-  private generateAudioSample(): void {
-    this.ym.renderSample(this.sampleRate);
-    this.psg.renderSample(this.sampleRate);
-    const rawLeft = this.ym.outLeft + this.psg.out;
-    const rawRight = this.ym.outRight + this.psg.out;
-    // AC-фильтр (high-pass) убирает постоянную составляющую, как выход Genesis/эталона.
-    const filteredLeft =
-      rawLeft - this.hpPrevInputLeft + this.highPassCoefficient * this.hpPrevOutputLeft;
-    const filteredRight =
-      rawRight - this.hpPrevInputRight + this.highPassCoefficient * this.hpPrevOutputRight;
-    this.hpPrevInputLeft = rawLeft;
-    this.hpPrevInputRight = rawRight;
-    this.hpPrevOutputLeft = filteredLeft;
-    this.hpPrevOutputRight = filteredRight;
-    const l = clamp16(filteredLeft);
-    const r = clamp16(filteredRight);
-    this.generatedAudioSamples++;
-    if (this.captureAudio && this.captured) {
-      if (this.capturedFrames >= this.captureCapacity) {
-        const nextCapacity = this.captureCapacity * 2;
-        const next = new Int16Array(nextCapacity * 2);
-        next.set(this.captured);
-        this.captured = next;
-        this.captureCapacity = nextCapacity;
-      }
-      this.captured[this.capturedFrames * 2] = l;
-      this.captured[this.capturedFrames * 2 + 1] = r;
-      this.capturedFrames++;
-    }
+  /** Этап 12.2: продвинуть звук ровно на целое число кадров (покадровая синхронизация). */
+  advanceFrame(frames = 1): void {
+    this.audio.advanceFrame(frames);
+  }
+
+  /** Этап 12.2: запланировать команды железу (для HLE/трасс) на оси сэмплов. */
+  scheduleAudioCommands(commands: AudioCommand[]): void {
+    this.audio.schedule(commands);
   }
 
   get captureFrames(): number {
-    return this.capturedFrames;
+    return this.audio.capturedFrames;
   }
 
   /** Копия захваченного interleaved stereo PCM. */
   getCapturedPcm(): Int16Array {
-    if (!this.captured || this.capturedFrames === 0) return new Int16Array(0);
-    return this.captured.slice(0, this.capturedFrames * 2);
+    return this.audio.getCapturedPcm();
   }
 
   /** Этап 9.5: срез захваченного PCM по диапазону кадров [fromFrame, toFrame) для дельт HardwareTrace. */
   getCapturedPcmSlice(fromFrame: number, toFrame: number): Int16Array {
-    const start = Math.max(0, Math.min(this.capturedFrames, Math.floor(fromFrame)));
-    const end = Math.max(start, Math.min(this.capturedFrames, Math.floor(toFrame)));
-    if (!this.captured || end <= start) return new Int16Array(0);
-    return this.captured.slice(start * 2, end * 2);
+    return this.audio.getCapturedPcmSlice(fromFrame, toFrame);
   }
 
   /** Захваченный PCM + base64 (для результата эмулятора). */
@@ -610,7 +559,7 @@ export class GenesisSound implements Z80Bus {
     return {
       sampleRate: this.sampleRate,
       channels: 2,
-      frames: this.capturedFrames,
+      frames: this.captureFrames,
       bytes: bytes.length,
       pcmBase64: bytesToBase64(bytes),
       pcm,
@@ -649,9 +598,9 @@ export class GenesisSound implements Z80Bus {
       psg: this.psg.summary(),
       audio: {
         sampleRate: this.sampleRate,
-        generatedSamples: this.generatedAudioSamples,
-        capturedSamples: this.capturedFrames,
-        m68kCycles: this.totalM68kCycles,
+        generatedSamples: this.audio.generatedSamples,
+        capturedSamples: this.audio.capturedSamples,
+        m68kCycles: this.audio.cycles,
         z80CycleDebt: this.z80CycleBudget,
       },
     };
