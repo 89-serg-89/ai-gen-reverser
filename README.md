@@ -10,7 +10,7 @@
 
 ### Ключевая философия
 
-- **Мы не делаем браузерный эмулятор ROM как продукт.** Встроенный детерминированный эмулятор M68k/VDP/Z80/YM2612 (полный MC68000, статус 9.2–9.4) живёт только в Extractor как инструмент валидации гипотез и источник трасс; dev-only эталон Genesis Plus GX в продукт не входит.
+- **Мы не делаем браузерный эмулятор ROM как продукт.** Встроенный детерминированный эмулятор M68k/Z80/YM2612 (полный MC68000, статус 9.2–9.4) живёт в Extractor как инструмент валидации гипотез и источник трасс; VDP-модель/рендерер с этапа 12.1 — браузерное железо Runtime (`packages/runtime/src/core/vdp.ts`, реэкспорт в Extractor для эмулятора/HLE); dev-only эталон Genesis Plus GX в продукт не входит.
 - **Мы не переписываем весь ROM в TypeScript.** Цель текущего конвейера — извлечение знаний и ассетов: графика, звук, уровни, данные, читаемые TS-функции, а затем версионируемый Remake Pack для браузерного рантайма. Полная рекомпиляция — в планах [ROADMAP.md](ROADMAP.md) (этап 11).
 - **Extract once → Remake Pack → Runtime.** Node/Docker/LLM-инструменты пишут `workspace/extracted/<game>/remake/pack.json` и ассеты; браузерный рантайм читает только пак и не знает про ROM, r2 и LLM.
 - **Детерминизм вместо LLM там, где важны числа и адреса.** LLM — только имена, аннотации и гипотезы; отчёты, адреса и поведение рендерятся и проверяются кодом, ответы LLM валидируются zod.
@@ -115,9 +115,9 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `corpus-metrics` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig`/`corpus-metrics` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом, метрики покрытия/пробелов по корпусу |
 | Точное ядро (AOT) | `recompile <rom> [address] [instruction-count]`, `recompile <rom> --link [--run <frames>] [--region ntsc|pal] [--vector] [--no-fallback]` | IR + читаемый TS + WASM-модуль (`core/*.core.*`, `native-core.json`) для окна/функций; `--link` — связанная программа (`program.linked.{json,ts,wasm}`, `linked-core.json`: функции ROM/RAM, jump-таблицы, данные, проверка границ косвенных переходов `indirect-bounds`); `--link --run` — исполнение WASM-ядра на HLE-модели Genesis (VDP/звук/прерывания/таймеры/кадры, векторные исключения `--vector`, запасная динамическая интерпретация `fallback`); `exact-core.json` (карта функций) переносится в Base Pack локально (`base/assets/core/`, base-only, не в git) |
 | Валидация | `emulate`, `render-vdp`, `render-audio`, `hardware-trace` | состояние эмулятора, PNG кадра VDP, WAV PCM, `HardwareTrace` v1 |
-| Dev-only эталон | `oracle`, `diff-bench`, `equivalence`, `corpus` | сверка с Genesis Plus GX, дифференциальный отчёт, эквивалентность HLE-ядра на скриптах/fuzz, корпусный прогон |
+| Dev-only эталон | `oracle`, `diff-bench`, `equivalence`, `vdp-golden`, `corpus` | сверка с Genesis Plus GX, дифференциальный отчёт, эквивалентность HLE-ядра на скриптах/fuzz, golden-сверка VDP-рендерера Runtime (`vdp-golden`), корпусный прогон |
 
-Встроенный эмулятор (`services/extractor/src/core/{m68k-emulator,vdp,z80,ym2612,sn76489,genesis-sound}.ts`) — полный MC68000 (`exceptionMode: "vector"`), VDP (регистры/VRAM/CRAM/VSRAM/DMA/спрайты/shadow-highlight), Z80 + YM2612 + SN76489 + DAC с handshake 68k↔Z80. Точность: такты приближённые, звук — детерминированная sample-based модель; ограничения — [knowledge/emulator.md](knowledge/emulator.md).
+Встроенный эмулятор (`services/extractor/src/core/{m68k-emulator,z80,ym2612,sn76489,genesis-sound}.ts`; VDP-модель/рендерер — `packages/runtime/src/core/vdp.ts`, реэкспорт `services/extractor/src/core/vdp.ts`) — полный MC68000 (`exceptionMode: "vector"`), VDP (регистры/VRAM/CRAM/VSRAM/DMA/спрайты/shadow-highlight, снимки `vdp-state`, Canvas 2D backend, golden-сверка `vdp-golden` с оракулом), Z80 + YM2612 + SN76489 + DAC с handshake 68k↔Z80. Точность: такты приближённые, звук — детерминированная sample-based модель; ограничения — [knowledge/emulator.md](knowledge/emulator.md), [knowledge/vdp-renderer.md](knowledge/vdp-renderer.md).
 
 ### Результаты в `workspace/extracted/`
 
@@ -158,7 +158,7 @@ workspace/extracted/dune/
 - [docs/README.md](docs/README.md) — карта документации; [docs/architecture.md](docs/architecture.md) — монорепозиторий и границы сервисов, Base Pack v2, Project и слои, SDK v0 и хуки, dev-only оракул.
 - [docs/cli.md](docs/cli.md) — справочник всех CLI-команд (генерируется из `src/cli-commands.ts`: `npm run docs:cli`).
 - [knowledge/README.md](knowledge/README.md) — база знаний по железу Genesis, форматам сжатия, звуку, эмулятору, оракулу и авторазбору.
-- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–16, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–10.6.
+- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–16, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–12.1.
 - [AGENTS.md](AGENTS.md) — команды, конвенции и процесс для AI-агентов; [docs/process/](docs/process/) — исторические логи ревью и аудита этапов.
 - [LICENCE](LICENCE) — MIT.
 

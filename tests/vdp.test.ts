@@ -97,6 +97,7 @@ function writeWord(vdp: GenesisVdp, address: number, word: number): void {
 }
 
 function setupH40(vdp: GenesisVdp): void {
+  writeReg(vdp, VDP_REG.MODE1, 0x04); // full 9-bit palette (reg0 bit2)
   writeReg(vdp, VDP_REG.MODE2, 0x04); // Mode 5 (VDP enable), display off
   writeReg(vdp, VDP_REG.MODE4, 0x81); // H40
   writeReg(vdp, VDP_REG.PLANE_A, 0x30); // 0xC000
@@ -124,6 +125,7 @@ function buildLoopRom(): Buffer {
   rom.writeUInt32BE(0x200, 4);
   const words = [
     0x46fc, 0x2000, // move.w #$2000,sr
+    0x33fc, 0x8004, 0x00c0, 0x0004, // reg0 full palette
     0x33fc, 0x8104, 0x00c0, 0x0004, // reg1 mode5
     0x33fc, 0x8c81, 0x00c0, 0x0004, // reg12 H40
     0x33fc, 0x8700, 0x00c0, 0x0004, // reg7 backdrop 0
@@ -181,11 +183,11 @@ describe("Этап 9.3: VDP — порты, память, счётчики", () 
     expect(vdp.readData()).toBe(0x07ff);
 
     // Цвета CRAM (9-битный packed BBBGGGRRR): биты 0..2=R, 3..5=G, 6..8=B
-    expect(vdpColorToRgb(packCramWord(0x00e), "normal")).toEqual([255, 0, 0]);
-    expect(vdpColorToRgb(packCramWord(0x00e), "shadow")).toEqual([128, 0, 0]);
-    expect(vdpColorToRgb(packCramWord(0x00e), "highlight")).toEqual([255, 128, 128]);
-    expect(vdpColorToRgb(packCramWord(0xe00), "normal")).toEqual([0, 0, 255]);
-    expect(vdpColorToRgb(packCramWord(0x0e0), "normal")).toEqual([0, 255, 0]);
+    expect(vdpColorToRgb(packCramWord(0x00e), "normal")).toEqual([238, 0, 0]);
+    expect(vdpColorToRgb(packCramWord(0x00e), "shadow")).toEqual([119, 0, 0]);
+    expect(vdpColorToRgb(packCramWord(0x00e), "highlight")).toEqual([238, 119, 119]);
+    expect(vdpColorToRgb(packCramWord(0xe00), "normal")).toEqual([0, 0, 238]);
+    expect(vdpColorToRgb(packCramWord(0x0e0), "normal")).toEqual([0, 238, 0]);
 
     // 8-битное чтение VRAM (код 0x0C): байт по адресу
     vdp.writeControl(0x1000);
@@ -495,6 +497,7 @@ describe("Этап 9.3: VDP DMA", () => {
 describe("Этап 9.3: растеризация VDP", () => {
   it("фон/display off и backdrop (палитра из reg7)", () => {
     const vdp = new GenesisVdp();
+    writeReg(vdp, VDP_REG.MODE1, 0x04);
     writeReg(vdp, VDP_REG.MODE2, 0x04);
     writeReg(vdp, VDP_REG.AUTO_INCREMENT, 2);
     writeCram(vdp, { 0: 0x00e, 0x10: 0x0e0 });
@@ -503,8 +506,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     expect(frame.width).toBe(256);
     expect(frame.height).toBe(224);
     expect(frame.displayEnabled).toBe(false);
-    expect(rgbaAt(frame, 0, 0)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 255, 223)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 255, 223)).toEqual([238, 0, 0, 255]);
 
     // H40 + backdrop = палитра 1 цвет 0 (зелёный)
     setupH40(vdp);
@@ -514,7 +517,7 @@ describe("Этап 9.3: растеризация VDP", () => {
     expect(frame.width).toBe(320);
     expect(frame.height).toBe(224);
     expect(frame.displayEnabled).toBe(true);
-    expect(rgbaAt(frame, 100, 100)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 100, 100)).toEqual([0, 238, 0, 255]);
   });
 
   it("плоскости A/B, палитры, flip и приоритет", () => {
@@ -547,37 +550,37 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTilemapEntry(vdp, 0xe000, 8, 3, 32, 1 | (3 << 13));
     writeTilemapEntry(vdp, 0xe000, 9, 3, 32, 2 | (3 << 13));
     let frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 24)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 24, 24)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 16, 24)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 24, 24)).toEqual([0, 238, 0, 255]);
     // hflip тайла 3: пиксель (0,0) переезжает в (7,0) тайла 4,3 -> экран (39,24)
-    expect(rgbaAt(frame, 39, 24)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 39, 24)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 32, 24)).toEqual([0, 0, 0, 255]);
     // vflip тайла 3: пиксель (0,0) переезжает в (0,7) тайла 5,3 -> экран (40,31)
-    expect(rgbaAt(frame, 40, 31)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 40, 31)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 40, 24)).toEqual([0, 0, 0, 255]);
     // Палитровые линии
-    expect(rgbaAt(frame, 48, 24)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 56, 24)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 64, 24)).toEqual([0, 0, 255, 255]);
-    expect(rgbaAt(frame, 72, 24)).toEqual([255, 255, 0, 255]);
+    expect(rgbaAt(frame, 48, 24)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 56, 24)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 64, 24)).toEqual([0, 0, 238, 255]);
+    expect(rgbaAt(frame, 72, 24)).toEqual([238, 238, 0, 255]);
 
     // Приоритет: Plane A низкий поверх Plane B низкого
     writeTilemapEntry(vdp, 0xc000, 3, 3, 32, 1);
     writeTilemapEntry(vdp, 0xe000, 3, 3, 32, 2);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 24, 24)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 24, 24)).toEqual([238, 0, 0, 255]);
     // Plane B высокий приоритет (0x8000) бьёт Plane A низкий
     writeTilemapEntry(vdp, 0xe000, 3, 3, 32, 2 | 0x8000);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 24, 24)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 24, 24)).toEqual([0, 238, 0, 255]);
     // Plane A высокий приоритет бьёт Plane B высокий
     writeTilemapEntry(vdp, 0xc000, 3, 3, 32, 1 | 0x8000);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 24, 24)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 24, 24)).toEqual([238, 0, 0, 255]);
     // Высокий приоритет прозрачного пикселя A отдаёт место B
     writeTilemapEntry(vdp, 0xc000, 3, 3, 32, 0x8000); // tile0 прозрачный
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 24, 24)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 24, 24)).toEqual([0, 238, 0, 255]);
   });
 
   it("скролл: HScroll по строкам/режимам и VSRAM (включая 2-cell)", () => {
@@ -596,8 +599,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     // HScroll table 0xF400: plane A word0 (не используется), plane B word1: scroll=8px
     writeWord(vdp, 0xf402, 8);
     let frame = renderVdpFrame(vdp);
-    // world col 10 (x 80..87) при scroll 8 отображается на x 72..79
-    expect(rgbaAt(frame, 72, 0)).toEqual([255, 0, 0, 255]);
+    // world col 10 (x 80..87) при scroll 8 отображается на x 88..95
+    expect(rgbaAt(frame, 88, 0)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 80, 0)).toEqual([0, 0, 0, 255]);
 
     // VScroll: VSRAM word1 (plane B) = 4 -> world row 5 (y40) на экране y=36
@@ -605,8 +608,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     setVsramWrite(vdp, 2);
     vdp.writeData(4);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 160, 36)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 160, 40)).toEqual([0, 255, 0, 255]); // всё ещё внутри тайла (y36..43)
+    expect(rgbaAt(frame, 160, 36)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 160, 40)).toEqual([0, 238, 0, 255]); // всё ещё внутри тайла (y36..43)
     expect(rgbaAt(frame, 160, 44)).toEqual([0, 0, 0, 255]);
 
     // 2-cell vertical scroll (reg11 bit2): колонка 0 (x 0..15) scroll=4, колонка 1 (x 16..31) scroll=8
@@ -622,8 +625,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTilemapEntry(vdp, 0xe000, 2, 5, 64, 2);
     frame = renderVdpFrame(vdp);
     // колонка 1 (x=16..23): vscroll=8 -> тайл (world y40..47) на экране y=32..39
-    expect(rgbaAt(frame, 16, 32)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 16, 39)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 16, 32)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 16, 39)).toEqual([0, 238, 0, 255]);
     expect(rgbaAt(frame, 16, 40)).toEqual([0, 0, 0, 255]);
 
     // Режимы hscroll: entry 0,1,8,9 различаются; строка 9
@@ -635,19 +638,19 @@ describe("Этап 9.3: растеризация VDP", () => {
     setScroll(1, 8);
     setScroll(8, 16);
     setScroll(9, 24);
-    // mode 3 (mask 0xFF): строка 9 -> entry 9 -> scroll 24 -> x=56
+    // mode 3 (mask 0xFF): строка 9 -> entry 9 -> scroll 24 -> x=104
     writeReg(vdp, VDP_REG.MODE3, 0);
     // mode 0 (mask 0x00): entry 0 -> scroll 0 -> x=80
-    expect(rgbaAt(renderVdpFrame(vdp), 80, 9)).toEqual([255, 0, 0, 255]);
-    // mode 1 (mask 0x07): строка 9 -> entry 1 -> scroll 8 -> x=72
+    expect(rgbaAt(renderVdpFrame(vdp), 80, 9)).toEqual([238, 0, 0, 255]);
+    // mode 1 (mask 0x07): строка 9 -> entry 1 -> scroll 8 -> x=88
     writeReg(vdp, VDP_REG.MODE3, 0x01);
-    expect(rgbaAt(renderVdpFrame(vdp), 72, 9)).toEqual([255, 0, 0, 255]);
-    // mode 2 (mask 0xF8): строка 9 -> entry 8 -> scroll 16 -> x=64
+    expect(rgbaAt(renderVdpFrame(vdp), 88, 9)).toEqual([238, 0, 0, 255]);
+    // mode 2 (mask 0xF8): строка 9 -> entry 8 -> scroll 16 -> x=96
     writeReg(vdp, VDP_REG.MODE3, 0x02);
-    expect(rgbaAt(renderVdpFrame(vdp), 64, 9)).toEqual([255, 0, 0, 255]);
-    // mode 3 (mask 0xFF): entry 9 -> scroll 24 -> x=56
+    expect(rgbaAt(renderVdpFrame(vdp), 96, 9)).toEqual([238, 0, 0, 255]);
+    // mode 3 (mask 0xFF): entry 9 -> scroll 24 -> x=104
     writeReg(vdp, VDP_REG.MODE3, 0x03);
-    expect(rgbaAt(renderVdpFrame(vdp), 56, 9)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(renderVdpFrame(vdp), 104, 9)).toEqual([238, 0, 0, 255]);
   });
 
   it("размеры плоскостей 64×64 (reg16=0x11) и 128×32 (reg16=0x03), режим V30 (240 строк)", () => {
@@ -664,17 +667,17 @@ describe("Этап 9.3: растеризация VDP", () => {
     setVsramWrite(vdp, 2); // plane B global (word 1)
     vdp.writeData(280);
     let frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 40)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 16, 40)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 16, 39)).toEqual([0, 0, 0, 255]);
 
-    // 128×32: тайл в world (col 100, row 0) при HScroll=784 (800-16) виден на x=16 строки 0
+    // 128×32: тайл в world (col 100, row 0) при HScroll=240 виден на x=(800+240)&1023=16 строки 0
     writeReg(vdp, VDP_REG.TILEMAP_SIZE, 0x03);
     writeTilemapEntry(vdp, 0xe000, 100, 0, 128, 2);
     setVsramWrite(vdp, 2);
     vdp.writeData(0);
-    writeWord(vdp, 0xf402, 784); // plane B HScroll
+    writeWord(vdp, 0xf402, 240); // plane B HScroll
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 0)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 16, 0)).toEqual([0, 238, 0, 255]);
 
     // V30 (reg1 bit3): 240 строк активно, backdrop виден до строки 239
     writeReg(vdp, VDP_REG.TILEMAP_SIZE, 0x00);
@@ -715,22 +718,22 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeReg(vdp, VDP_REG.WINDOW_X, 4);
     writeReg(vdp, VDP_REG.WINDOW_Y, 0);
     let frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 63, 0)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 64, 0)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 63, 0)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 64, 0)).toEqual([238, 0, 0, 255]);
 
     // Window X = 4 справа (бит 7 = RIGHT): plane A слева, window справа
     writeReg(vdp, VDP_REG.WINDOW_X, 0x80 | 4);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 63, 0)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 64, 0)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 319, 0)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 63, 0)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 64, 0)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 319, 0)).toEqual([0, 238, 0, 255]);
 
     // hp=0 -> окно выключено по горизонтали
     writeReg(vdp, VDP_REG.WINDOW_X, 0);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 200, 0)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 200, 0)).toEqual([238, 0, 0, 255]);
 
     // WINDOW_Y: down=1, split=80 (0x80|10): строки < 80 — только горизонтальный split (0 -> plane A),
     // строки >= 80 — окно на всю ширину строки.
@@ -738,18 +741,18 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeReg(vdp, VDP_REG.WINDOW_Y, 0x80 | 10);
     frame = renderVdpFrame(vdp);
     // строка 79 (<80): plane A
-    expect(rgbaAt(frame, 240, 79)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 240, 79)).toEqual([238, 0, 0, 255]);
     // строка 80 (>=80): окно на всю строку; x=240 = col 30 -> тайл 2; x=40 = col5 -> тайл 3
-    expect(rgbaAt(frame, 240, 80)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 40, 80)).toEqual([0, 255, 255, 255]);
+    expect(rgbaAt(frame, 240, 80)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 40, 80)).toEqual([0, 238, 238, 255]);
 
     // WINDOW_Y down=0, split=16: строки <16 окно на всю ширину, >=16 горизонтальный split (X=4 слева)
     writeReg(vdp, VDP_REG.WINDOW_X, 4);
     writeReg(vdp, VDP_REG.WINDOW_Y, 0 | 2); // split=16
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 240, 0)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 240, 20)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 0, 20)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 240, 0)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 240, 20)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 20)).toEqual([0, 238, 0, 255]);
   });
 
   it("спрайты: размеры, column-major, flip, палитра, порядок цепочки, маска, overflow/collision", () => {
@@ -785,8 +788,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     // Одиночный спрайт 1x1 в (20,10) тайл 1 цвет 1
     writeSatEntry(0, { y: 10, x: 20, attr: 1 });
     let frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 20, 10)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 27, 17)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 20, 10)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 27, 17)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 28, 10)).toEqual([0, 0, 0, 255]);
 
     // Спрайт 2x2 (size=0x05: widthTiles-1=1, heightTiles-1=1), baseTile=6:
@@ -797,26 +800,26 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTile(vdp, 9, Array(8).fill("44444444"));
     writeSatEntry(0, { y: 40, x: 40, size: 0x05, attr: 6 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 40, 40)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 40, 47)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 40, 48)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 48, 40)).toEqual([0, 255, 255, 255]);
-    expect(rgbaAt(frame, 48, 48)).toEqual([0, 0, 255, 255]);
+    expect(rgbaAt(frame, 40, 40)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 40, 47)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 40, 48)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 48, 40)).toEqual([0, 238, 238, 255]);
+    expect(rgbaAt(frame, 48, 48)).toEqual([0, 0, 238, 255]);
     // hflip: тайлы колонок меняются местами (col0 -> правая половина)
     writeSatEntry(0, { y: 40, x: 40, size: 0x05, attr: 6 | 0x0800 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 40, 40)).toEqual([0, 255, 255, 255]);
-    expect(rgbaAt(frame, 48, 40)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 40, 40)).toEqual([0, 238, 238, 255]);
+    expect(rgbaAt(frame, 48, 40)).toEqual([238, 0, 0, 255]);
     // vflip: верх/низ меняются
     writeSatEntry(0, { y: 40, x: 40, size: 0x05, attr: 6 | 0x1000 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 40, 40)).toEqual([0, 255, 0, 255]);
-    expect(rgbaAt(frame, 40, 48)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 40, 40)).toEqual([0, 238, 0, 255]);
+    expect(rgbaAt(frame, 40, 48)).toEqual([238, 0, 0, 255]);
 
     // Палитра 1 (бит 13) и размер 1x1 + hflip асимметричного тайла:
     writeSatEntry(0, { y: 10, x: 20, attr: 5 | 0x0800 | (1 << 13) });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 27, 10)).toEqual([0, 255, 255, 255]);
+    expect(rgbaAt(frame, 27, 10)).toEqual([0, 238, 238, 255]);
     expect(rgbaAt(frame, 20, 10)).toEqual([0, 0, 0, 255]);
 
     // Порядок цепочки: sprite0 (красный) перекрывает sprite1 (зелёный)
@@ -825,8 +828,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeSatEntry(0, { y: 80, x: 80, attr: 10, link: 1 });
     writeSatEntry(1, { y: 80, x: 84, attr: 11, link: 0 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 84, 80)).toEqual([255, 0, 0, 255]);
-    expect(rgbaAt(frame, 90, 80)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 84, 80)).toEqual([238, 0, 0, 255]);
+    expect(rgbaAt(frame, 90, 80)).toEqual([0, 238, 0, 255]);
     expect(frame.spriteCollision).toBe(true);
 
     // Маска X=0: sprite1 с X=0 (raw=0 -> x=-128) маскирует sprite2
@@ -834,7 +837,7 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeSatEntry(1, { y: 100, x: -128, attr: 10, link: 2 });
     writeSatEntry(2, { y: 100, x: 120, attr: 11, link: 0 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 60, 100)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 60, 100)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 120, 100)).toEqual([0, 0, 0, 255]);
 
     // Overflow: 21 спрайт на одной строке в H40 -> spriteOverflow и статус bit6
@@ -876,16 +879,16 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTilemapEntry(vdp, 0xc000, 2, 20, 32, 12 | 0x8000); // Plane A high priority в (16..23,160..167)
     writeSatEntry(0, { y: 160, x: 16, attr: 11, link: 0 }); // sprite low priority
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 160)).toEqual([255, 0, 0, 255]); // plane A (tile 12 red)
+    expect(rgbaAt(frame, 16, 160)).toEqual([238, 0, 0, 255]); // plane A (tile 12 red)
     // Sprite high priority бьёт plane A high
     writeSatEntry(0, { y: 160, x: 16, attr: 11 | 0x8000, link: 0 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 160)).toEqual([0, 255, 0, 255]); // sprite green
+    expect(rgbaAt(frame, 16, 160)).toEqual([0, 238, 0, 255]); // sprite green
     // Sprite low priority поверх plane A low
     writeTilemapEntry(vdp, 0xc000, 2, 20, 32, 12); // low priority
     writeSatEntry(0, { y: 160, x: 16, attr: 11, link: 0 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 16, 160)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 16, 160)).toEqual([0, 238, 0, 255]);
   });
 
   it("shadow/highlight: затемнение фона и спец-цвета спрайтов", () => {
@@ -907,9 +910,9 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTilemapEntry(vdp, 0xe000, 1, 0, 32, 2 | 0x8000);
     let frame = renderVdpFrame(vdp);
     // низкий приоритет -> затемнение (shadow красного = [128,0,0])
-    expect(rgbaAt(frame, 0, 0)).toEqual([128, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([119, 0, 0, 255]);
     // высокий приоритет -> нормальный
-    expect(rgbaAt(frame, 8, 0)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 8, 0)).toEqual([0, 238, 0, 255]);
 
     // Спрайт обычного цвета низкого приоритета на затемнённом фоне -> тоже затемнён
     writeTile(vdp, 3, Array(8).fill("22222222"));
@@ -927,33 +930,33 @@ describe("Этап 9.3: растеризация VDP", () => {
     };
     writeSat({ y: 0, x: 0, attr: 3 }); // зелёный low приоритет поверх красного low фона
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([0, 128, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([0, 119, 0, 255]);
     // Спрайт высокого приоритета -> нормальный
     writeSat({ y: 0, x: 0, attr: 3 | 0x8000 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([0, 255, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([0, 238, 0, 255]);
     // Цвет 14 обычной палитры (индекс 14) не затемняется
     writeTile(vdp, 4, Array(8).fill("eeeeeeee"));
     writeCram(vdp, { 14: 0x0ee0 }); // cyan
     writeSat({ y: 0, x: 0, attr: 4 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([0, 255, 255, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([0, 238, 238, 255]);
 
     // Спец-цвет палитры 3 цвет 14 (highlight, код цвета 14):
     // на затемнённом фоне (rawPriority=false) -> нормальный цвет фона
     writeTile(vdp, 5, Array(8).fill("eeeeeeee"));
-    writeSat({ y: 0, x: 0, attr: 5 | (3 << 13) }); // палитра 3, цвет 14
+    writeSat({ y: 0, x: 0, attr: 5 | (3 << 13) | 0x8000 }); // палитра 3, цвет 14, высокий приоритет
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([255, 0, 0, 255]); // фон красный normal
+    expect(rgbaAt(frame, 0, 0)).toEqual([238, 0, 0, 255]); // фон красный normal
     // На нормальном (high priority) фоне -> highlight
     writeTilemapEntry(vdp, 0xe000, 0, 0, 32, 1 | 0x8000);
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([255, 128, 128, 255]); // highlight красного
+    expect(rgbaAt(frame, 0, 0)).toEqual([238, 119, 119, 255]); // highlight красного
     // Спец-цвет палитры 3 цвет 15 -> shadow фона даже при высоком приоритете
     writeTile(vdp, 6, Array(8).fill("ffffffff"));
-    writeSat({ y: 0, x: 0, attr: 6 | (3 << 13) });
+    writeSat({ y: 0, x: 0, attr: 6 | (3 << 13) | 0x8000 });
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([128, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([119, 0, 0, 255]);
 
     // Прозрачный пиксель Plane A с высоким приоритетом учитывается в S/H (документированное
     // поведение: приоритет берётся из атрибута тайла, даже если color 0 / пиксель прозрачен),
@@ -962,11 +965,12 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeTilemapEntry(vdp, 0xc000, 0, 0, 32, 0x8000); // tile0 (прозрачный), priority=1
     writeTilemapEntry(vdp, 0xe000, 0, 0, 32, 1); // low priority красный фон
     frame = renderVdpFrame(vdp);
-    expect(rgbaAt(frame, 0, 0)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 0, 0)).toEqual([238, 0, 0, 255]);
   });
 
   it("H32: 256×224 и окно со stride 64 байта", () => {
     const vdp = new GenesisVdp();
+    writeReg(vdp, VDP_REG.MODE1, 0x04); // full palette
     writeReg(vdp, VDP_REG.MODE2, 0x04); // mode5
     writeReg(vdp, VDP_REG.MODE4, 0x00); // H32
     writeReg(vdp, VDP_REG.WINDOW, 0x28); // window base 0xA000 (H32 маска 0xF800)
@@ -981,7 +985,7 @@ describe("Этап 9.3: растеризация VDP", () => {
     const frame = renderVdpFrame(vdp);
     expect(frame.width).toBe(256);
     expect(frame.h40).toBe(false);
-    expect(rgbaAt(frame, 24, 40)).toEqual([255, 0, 0, 255]);
+    expect(rgbaAt(frame, 24, 40)).toEqual([238, 0, 0, 255]);
     expect(rgbaAt(frame, 32, 40)).toEqual([0, 0, 0, 255]);
     expect(rgbaAt(frame, 200, 100)).toEqual([0, 0, 0, 255]);
   });
@@ -1043,8 +1047,8 @@ describe("Этап 9.3: растеризация VDP", () => {
     writeReg(scene, VDP_REG.MODE1, 0x20);
     const blanked = renderVdpFrame(scene);
     // blanking показывает backdrop (CRAM[0] = палитра bus-слово 0x002 -> packed 1 -> тёмно-красный 36,0,0)
-    expect(rgbaAt(blanked, 0, 0)).toEqual([36, 0, 0, 255]);
-    expect(rgbaAt(blanked, 7, 100)).toEqual([36, 0, 0, 255]);
+    expect(rgbaAt(blanked, 0, 0)).toEqual([34, 0, 0, 255]);
+    expect(rgbaAt(blanked, 7, 100)).toEqual([34, 0, 0, 255]);
     // Сцена не пустая: есть разнообразные цвета
     const colors = new Set<string>();
     for (let i = 0; i < f1.rgba.length; i += 4) {
@@ -1114,6 +1118,7 @@ describe("Этап 9.3: интеграция VDP с эмулятором", () =>
       code.push(0x33, 0xfc, (imm >> 8) & 0xff, imm & 0xff, (abs >> 24) & 0xff, (abs >> 16) & 0xff, (abs >> 8) & 0xff, abs & 0xff);
     };
     // Регистры VDP
+    emitMoveWordImmAbs(0x8004, 0xc00004); // full 9-bit palette
     emitMoveWordImmAbs(0x8104, 0xc00004); // Mode 5
     emitMoveWordImmAbs(0x8c81, 0xc00004); // H40
     emitMoveWordImmAbs(0x8700, 0xc00004); // backdrop = цвет 0
@@ -1165,8 +1170,8 @@ describe("Этап 9.3: интеграция VDP с эмулятором", () =>
     expect(frame.displayEnabled).toBe(true);
     const rgba = Buffer.from(frame.rgbaBase64, "base64");
     expect(rgba.length).toBe(320 * 224 * 4);
-    expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([255, 0, 0, 255]);
-    expect([rgba[rgba.length - 4], rgba[rgba.length - 3], rgba[rgba.length - 2], rgba[rgba.length - 1]]).toEqual([255, 0, 0, 255]);
+    expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([238, 0, 0, 255]);
+    expect([rgba[rgba.length - 4], rgba[rgba.length - 3], rgba[rgba.length - 2], rgba[rgba.length - 1]]).toEqual([238, 0, 0, 255]);
 
     // Детерминизм повторного прогона
     const again = runM68kEmulator(rom, runOptions);
@@ -1290,7 +1295,7 @@ describe("Этап 9.3: интеграция VDP с эмулятором", () =>
       expect(frame.width).toBe(320);
       expect(frame.height).toBe(224);
       const rgba = Buffer.from(frame.rgbaBase64, "base64");
-      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([255, 0, 0, 255]);
+      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([238, 0, 0, 255]);
     }
   });
 
@@ -1346,7 +1351,7 @@ describe("Этап 9.3: интеграция VDP с эмулятором", () =>
       expect(data.vdpFrames[0]).toMatchObject({ frame: 0, width: 320, height: 224, displayEnabled: true });
       const rgba = Buffer.from(data.vdpFrames[0].rgbaBase64, "base64");
       expect(rgba.length).toBe(320 * 224 * 4);
-      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([255, 0, 0, 255]);
+      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([238, 0, 0, 255]);
       expect(Buffer.from(data.vdpMemory.vramBase64, "base64").length).toBe(65536);
       expect(Buffer.from(data.vdpMemory.cramBase64, "base64").length).toBe(128);
       expect(Buffer.from(data.vdpMemory.vsramBase64, "base64").length).toBe(80);
@@ -1391,7 +1396,7 @@ describe("Этап 9.3: интеграция VDP с эмулятором", () =>
     const png = PNG.sync.read(fs.readFileSync(outPath));
     expect(png.width).toBe(320);
     expect(png.height).toBe(224);
-    expect([png.data[0], png.data[1], png.data[2], png.data[3]]).toEqual([255, 0, 0, 255]);
+    expect([png.data[0], png.data[1], png.data[2], png.data[3]]).toEqual([238, 0, 0, 255]);
     // Ошибки аргументов
     const badFrames = spawnSync(process.execPath, [distEntry, "render-vdp", romPath, "0"], {
       cwd: process.cwd(),

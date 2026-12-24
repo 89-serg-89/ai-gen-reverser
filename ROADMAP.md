@@ -210,7 +210,7 @@ ROM ──► [A. Extractor] ──► Base Pack ──► [B. Studio/Modifier] 
 
 **Что делаем:**
 
-- **12.1.** VDP-рендерер (Canvas/WebGL) из VRAM/CRAM/регистров: плоскости, окно, спрайты, приоритеты, скролл, палитровые циклы, DMA, H/V-счётчик; golden-сверка с оракулом.
+- **12.1 (реализовано).** VDP-рендерер Runtime (`packages/runtime/src/core/vdp.ts`, Extractor реэкспортирует): модель/рендер из VRAM/CRAM/регистров — плоскости, окно, спрайты/приоритеты, скролл, shadow/highlight, палитровые линии/тени (`normal=2c`, `shadow=c`, `highlight=c+7`, RGB8 по шкале 0..15; merge-LUT S/H как в GPGX), палитровые циклы (`applyCramPaletteCycles`), DMA (68k→VDP, fill, copy), H/V-счётчики и прерывания; палитровый режим `reg0 & 4` как в GPGX; HScroll-сдвиг плоскостей вправо (`world = screen - scroll`) как в GPGX; снимки `vdp-state` v1 (`packages/contracts/src/vdp-state.ts`); Canvas 2D backend (`putImageData`, целочисленный масштаб); golden-сверка с оракулом `vdp-golden` v1 (`services/extractor/src/oracle/vdp-golden.ts`, CLI `vdp-golden`, synthetic probe: тайлы/плоскости/окно/скролл/спрайты/S-H и 1-битная палитра — 100% квантованных пикселей, скипы без оракула); подробности — `knowledge/vdp-renderer.md`. WebGL-бэкенд не реализован (Canvas 2D); Runtime-подключение сцен/точного копирования — 12.4.
 - **12.2.** Аудио в AudioWorklet: YM2612 + PSG + DAC, синхронизация с кадром, запись PCM для тестов; Z80 — рекомпилированный или HLE.
 - **12.3.** Ввод/регионы/сейвы (клавиатура/геймпад 3/6 кнопок, SRAM, save states, NTSC/PAL, reset).
 - **12.4.** Сцены `native` в паке, режим точной копии в рантайме, переключатель `fidelity`/`remake`.

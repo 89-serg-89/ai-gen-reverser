@@ -48,6 +48,7 @@
   - [`oracle`](#oracle) — Dev-only headless-эталон Genesis Plus GX (WASM, некоммерческая лицензия, в продукт не входит)
   - [`diff-bench`](#diff-bench) — Дифференциальный стенд «наш эмулятор vs эталон»: кадры, RAM-diff, PCM-diff с выравниванием, кэш трасс
   - [`equivalence`](#equivalence) — Дифференциальная эквивалентность рекомпилированного ядра на HLE против оракула на скриптах и fuzz-сценариях
+  - [`vdp-golden`](#vdp-golden) — Golden-сверка браузерного VDP-рендерера Runtime (Canvas/ImageData) с оракулом Genesis Plus GX
   - [`corpus`](#corpus) — Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры
 - **Прочее**
   - [`search-knowledge`](#search-knowledge) — Поиск по базе знаний knowledge/ (детерминированный RAG, без LLM и ROM)
@@ -702,6 +703,25 @@ node dist/index.js equivalence <rom-path> [frames] [--input <file>]... [--no-fuz
 ```bash
 node dist/index.js equivalence "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 30 --snapshot 0,29 --output extracted/dune/equivalence.json
 node dist/index.js equivalence "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --input workspace/scripts/input.json --fuzz 4 --seed 7 --no-audio
+```
+
+### vdp-golden
+
+```bash
+node dist/index.js vdp-golden <rom-path> [frames] [--frame n] [--region ntsc|pal] [--input <file>] [--min-match-ratio r] [--output <path>]
+```
+
+Golden-сверка браузерного VDP-рендерера Runtime (Canvas/ImageData) с оракулом Genesis Plus GX
+
+Прогоняет ROM/ввод через оракул (`runOracle`, PNG выбранного кадра) и VDP-рендерер Runtime (через `runM68kEmulator`, который рендерит кадры общим `renderVdpFrame` из `packages/runtime/src/core/vdp.ts`), сравнивает кадры по квантованным 3-битным RGB-каналам CRAM и признаку непрозрачности. Пишет отчёт `vdp-golden` v1 (`schemaVersion`, `format`, `oracle`, `rom`, `config`, `renderer`, `frames[{oracle,renderer,comparison}]`, `warnings`) только в `workspace/extracted/` (или печатает сводку).
+
+`frames` 1..600 (по умолчанию 60), `--frame` — 0-based кадр (по умолчанию последний), `--min-match-ratio` 0..1 (по умолчанию 1 — точное совпадение квантованных пикселей), `--input` — скрипт RetroPad (как у `oracle`/`diff-bench`), ROM/`--input` только из `workspace/`. Код 0 при успешной диагностике (даже при `passed=false`), 1 — ошибки опций/путей/недоступный оракул. Оракул dev-only и в продукт не входит; подробности — `knowledge/vdp-renderer.md`.
+
+Примеры:
+
+```bash
+node dist/index.js vdp-golden "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --frame 59 --output extracted/dune/vdp-golden.json
+node dist/index.js vdp-golden "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 30 --region pal --min-match-ratio 0.995
 ```
 
 ### corpus

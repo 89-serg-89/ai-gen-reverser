@@ -438,9 +438,9 @@ describe("vdp-assets (10.2): graphics, sprites, animations, levels and scenes", 
     // Палитры: линия 0 — цвета 1..3, линия 1 — жёлтый цвет 1.
     const line0 = report.palettes.find((palette) => palette.id === firstScene.palettes[0].paletteId)!;
     expect(line0.colors).toHaveLength(16);
-    expect(line0.colors[1]).toMatchObject({ cram: 0x007, rgb: [255, 0, 0], hex: "#ff0000" });
-    expect(line0.colors[2]).toMatchObject({ cram: 0x038, rgb: [0, 255, 0], hex: "#00ff00" });
-    expect(line0.colors[3]).toMatchObject({ cram: 0x1c0, rgb: [0, 0, 255], hex: "#0000ff" });
+    expect(line0.colors[1]).toMatchObject({ cram: 0x007, rgb: [238, 0, 0], hex: "#ee0000" });
+    expect(line0.colors[2]).toMatchObject({ cram: 0x038, rgb: [0, 238, 0], hex: "#00ee00" });
+    expect(line0.colors[3]).toMatchObject({ cram: 0x1c0, rgb: [0, 0, 238], hex: "#0000ee" });
     const line1 = report.palettes.find((palette) => palette.id === firstScene.palettes[1].paletteId)!;
     expect(line1.paletteLine).toBe(1);
     expect(line1.colors[1].cram).toBe(0x03f);

@@ -60,6 +60,12 @@ import {
   runCorpus,
   type CorpusEntry,
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
+import {
+  DEFAULT_VDP_GOLDEN_FRAMES,
+  MAX_VDP_GOLDEN_FRAMES,
+  runVdpGoldenComparison,
+  type VdpGoldenReport,
+} from "@ai-gen-reverser/extractor/oracle/vdp-golden.js";
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
@@ -126,6 +132,7 @@ const KNOWN_COMMANDS = new Set([
   "recompile",
   "extract-vdp-assets",
   "render-vdp",
+  "vdp-golden",
   "render-audio",
   "web",
   "remake",
@@ -2392,6 +2399,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "vdp-golden" && !romPath) {
+    console.error(
+      "Usage: vdp-golden <rom-path> [frames] [--frame n] [--region ntsc|pal] [--input file] [--output path] [--min-match-ratio r]",
+    );
+    process.exit(1);
+  }
+
   if (command === "diff-bench" && !romPath) {
     console.error(
       "Usage: diff-bench <rom-path> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir path] [--max-steps n] [--output path]",
@@ -3180,6 +3194,122 @@ async function main(): Promise<void> {
         }
       } catch (error) {
         console.error(`Differential bench failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+      break;
+    }
+    case "vdp-golden": {
+      messageBus.log("Main", "info", "Running VDP golden comparison...");
+      try {
+        if (!romPath) {
+          throw new Error(
+            "Usage: vdp-golden <rom-path> [frames] [--frame n] [--region ntsc|pal] [--input file] [--output path] [--min-match-ratio r]",
+          );
+        }
+        const args = process.argv.slice(4);
+        let goldenFrames: number | undefined;
+        let goldenFrame: number | undefined;
+        let goldenRegion: VdpRegion = "ntsc";
+        let inputPath: string | undefined;
+        let outputPath: string | undefined;
+        let minMatchRatio: number | undefined;
+        for (let index = 0; index < args.length; index++) {
+          const arg = args[index];
+          if (
+            arg === "--frame" ||
+            arg === "--region" ||
+            arg === "--input" ||
+            arg === "--output" ||
+            arg === "--min-match-ratio"
+          ) {
+            const value = args[++index];
+            if (value === undefined || value.trim().length === 0) {
+              throw new Error(`${arg} requires a non-empty value`);
+            }
+            const trimmed = value.trim();
+            if (arg === "--frame") {
+              if (!/^\d+$/.test(trimmed)) throw new Error("--frame must be a non-negative integer");
+              goldenFrame = Number(trimmed);
+            } else if (arg === "--region") {
+              if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+              goldenRegion = trimmed;
+            } else if (arg === "--input") {
+              inputPath = trimmed;
+            } else if (arg === "--output") {
+              outputPath = trimmed;
+            } else {
+              const ratio = Number(trimmed);
+              if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+                throw new Error("--min-match-ratio must be a number in 0..1");
+              }
+              minMatchRatio = ratio;
+            }
+          } else if (arg.startsWith("--")) {
+            throw new Error(`unknown option ${arg}`);
+          } else if (goldenFrames === undefined) {
+            if (!/^\d+$/.test(arg) || Number(arg) < 1 || Number(arg) > MAX_VDP_GOLDEN_FRAMES) {
+              throw new Error(`frames must be an integer in 1..${MAX_VDP_GOLDEN_FRAMES}`);
+            }
+            goldenFrames = Number(arg);
+          } else {
+            throw new Error(`unexpected argument ${arg}`);
+          }
+        }
+        const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+        const rom = fs.readFileSync(absRom);
+        let input: unknown;
+        if (inputPath) {
+          const absInput = await resolveExistingInsideWorkspace(inputPath, "--input");
+          try {
+            input = JSON.parse(fs.readFileSync(absInput, "utf8"));
+          } catch (error) {
+            throw new Error(`failed to parse --input JSON: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        let absOutput: string | null = null;
+        if (outputPath !== undefined) {
+          absOutput = await resolveExtractedOutputPath(outputPath);
+          if (!/\.json$/i.test(absOutput)) throw new Error("--output must end with .json");
+        }
+        const report: VdpGoldenReport = await runVdpGoldenComparison({
+          rom,
+          frames: goldenFrames ?? DEFAULT_VDP_GOLDEN_FRAMES,
+          ...(goldenFrame !== undefined ? { frame: goldenFrame } : {}),
+          ...(input !== undefined ? { input } : {}),
+          region: goldenRegion,
+          ...(minMatchRatio !== undefined ? { minMatchRatio } : {}),
+        });
+        const comparison = report.frames.comparison;
+        console.log(
+          `VDP golden: ai-gen-reverser runtime renderer vs ${report.oracle.engine} (${report.oracle.id}, ${report.oracle.observed.libraryVersion})`,
+        );
+        console.log(`ROM: ${report.rom.size} bytes, sha256 ${report.rom.sha256}`);
+        console.log(
+          `Frame: ${report.config.frame}/${report.config.frames} (${report.config.region}, ${report.config.cyclesPerFrame} cycles/frame)`,
+        );
+        console.log(
+          `Oracle: ${report.frames.oracle.width}x${report.frames.oracle.height}, ${report.frames.oracle.opaquePixels} opaque pixel(s), sha256 ${report.frames.oracle.sha256}`,
+        );
+        console.log(
+          `Renderer: ${report.frames.renderer.width}x${report.frames.renderer.height}, ${report.frames.renderer.opaquePixels} opaque pixel(s), sha256 ${report.frames.renderer.sha256} (stop ${report.renderer.stopReason}, ${report.renderer.frames} frame(s), ${report.renderer.steps} step(s))`,
+        );
+        console.log(
+          `Comparison: sizes ${comparison.sizeMatch ? "match" : "differ"}, ${comparison.matchedPixels}/${comparison.comparedPixels} pixel(s) matched (${(comparison.matchRatio * 100).toFixed(3)}%), differing ${comparison.differingPixels} (color ${comparison.colorMismatchPixels}, alpha ${comparison.alphaMismatchPixels}), equal=${comparison.equal}, passed=${comparison.passed}`,
+        );
+        if (comparison.firstMismatch) {
+          const first = comparison.firstMismatch;
+          console.log(
+            `First mismatch: (${first.x},${first.y}) oracle [${first.oracle.join(",")}] renderer [${first.renderer.join(",")}]`,
+          );
+        }
+        for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+        if (absOutput) {
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+          console.log(`VDP golden report saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+      } catch (error) {
+        console.error(`VDP golden failed: ${error instanceof Error ? error.message : String(error)}`);
         process.exit(1);
       }
       break;

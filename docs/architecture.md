@@ -13,7 +13,7 @@ ROM (.gen) ──► Extractor ──► Base Pack (неизменяемая б�
 - **Extractor** (`services/extractor`) — единственный сервис, знающий про ROM, radare2, LLM и встроенный эмулятор: инструменты извлечения, агенты, оракул и трассы, авторазбор без конфига (`code-map`, `data-map`, `extract-vdp-assets`).
 - **Studio** (`services/studio`) — просмотрщик ассетов, игровые адаптеры (`games/`), `StudioProjectSession` (слои Project поверх неизменяемой Base Pack), регрессии/аудит (`validation.ts`). Не импортирует Extractor и не содержит ROM-полей.
 - **Builder** (`services/builder`) — экспорт Remake Pack, сборка «Base + Project» (`assembleRemakePack`), статическая Vite-сборка браузерного рантайма.
-- **Runtime** (`packages/runtime`) — общий браузерный движок без Node-зависимостей: рендер Canvas 2D, звук (детерминированный синтезатор YM2612/SN76489/DAC + `AudioEngine`), ввод, `GameRuntime`, хуки. M68k-логику не исполняет (`getLogicState()` → `null`).
+- **Runtime** (`packages/runtime`) — общий браузерный движок без Node-зависимостей: рендер Canvas 2D, звук (детерминированный синтезатор YM2612/SN76489/DAC + `AudioEngine`), ввод, `GameRuntime`, хуки; с этапа 12.1 — VDP-железо/рендерер (`core/vdp.ts`: VRAM/CRAM/регистры, DMA, H/V-счётчики, снимки `vdp-state`, Canvas backend). M68k-логику не исполняет (`getLogicState()` → `null`).
 - **SDK** (`packages/sdk`) — `createModHost`: чтение сущностей/событий/ассетов, безопасная регистрация хуков.
 
 ## Монорепозиторий и границы
@@ -29,10 +29,10 @@ builder   → { contracts, runtime, sdk, studio }
 
 | Пакет / сервис | Назначение | Ключевые модули |
 | --- | --- | --- |
-| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash` |
-| `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop` | `core/audio-synth`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
+| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash`, `vdp-state` |
+| `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop`, VDP-железо/рендерер | `core/audio-synth`, `core/vdp`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
 | `packages/sdk` (`@ai-gen-reverser/sdk`) | SDK модификаций v0 | `mod-host` |
-| `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор: агенты, инструменты, декодеры, VDP/звук/эмулятор, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` |
+| `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор (CPU/HLE/звук): агенты, инструменты, декодеры, VDP реэкспорт, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` (`vdp-golden`) |
 | `services/studio` (`@ai-gen-reverser/studio`) | игры, проекты, просмотрщик, регрессии | `games/*`, `project-session`, `validation`, `server`, `pages`, `types` |
 | `services/builder` (`@ai-gen-reverser/builder`) | экспорт и сборка | `remake-export`, `remake-assemble`, `remake-build`, `remake-mods-bundle` |
 
@@ -70,6 +70,14 @@ builder   → { contracts, runtime, sdk, studio }
 - Runtime: `packages/runtime/src/remake/game-hooks.ts` — типы снимков/payload'ов и `GameHookDispatcher`; `GameRuntime` принимает `{ hooks }`, вызывает точки в объявленных местах и предоставляет управляемые мутации (`setInputMask`, `updateEntity`, `setEntityStat`, `setVariable`, `setAmount`) без произвольного доступа к внутренностям движка.
 - Сборка: `assembleRemakePack` переносит применённые hooks в `pack.mods.hooks`; `createRemakeModsVitePlugin` (`services/builder/src/remake-mods-bundle.ts`) генерирует `virtual:remake-mods` и компилирует каждый `handler`/`asset` в отдельный виртуальный TS-модуль `virtual:remake-hook-<n>` (без `eval`, совместимо с CSP `script-src 'self'`). Плагин подключён в `buildRemakeWeb`, `scripts/build-web.mjs` и `tests/helpers/headless-remake.ts`.
 - Код хука — доверенный TS-код проекта, исполняется с правами страницы (песочницы нет); безопасность ограничена белым списком точек, валидацией регистрации/мутаций и изоляцией ошибок. Тесты — `tests/sdk-v0.test.ts`.
+
+## Браузерное железо: VDP (Этап 12.1)
+
+- `packages/runtime/src/core/vdp.ts` — VDP-модель и рендерер из VRAM/CRAM/регистров: плоскости/окно/спрайты/приоритеты/скролл, shadow/highlight, DMA (68k→VDP, fill, copy), H/V-счётчики и прерывания, палитровые циклы (`applyCramPaletteCycles`), Canvas 2D backend (`renderVdpFrameToImageData`/`drawVdp*ToCanvas`), снимки `vdp-state` v1 (`snapshotVdpState`/`createVdpFromSnapshot`/`loadStateSnapshot`). `services/extractor/src/core/vdp.ts` — реэкспорт для эмулятора/HLE/CLI (граница `extractor → runtime`).
+- `packages/contracts/src/vdp-state.ts` — браузерно-безопасная zod-схема `vdp-state` v1 (VRAM 64 КБ/CRAM 128 Б/VSRAM 80 Б base64, 24 регистра, H/V/cycles, DMA/флаги/циклы) и валидация связей.
+- Палитровый режим: `(reg0 & 0x04) === 0` ограничивает CRAM 1 битом на канал (маска `0x49`), как в оракуле GPGX; с битом — полная 9-битная палитра.
+- `services/extractor/src/oracle/vdp-golden.ts` — dev-only golden-сверка отчёта `vdp-golden` v1 с оракулом (`compareVdpFrames` по квантованным 3-битным RGB + непрозрачности, `runVdpGoldenComparison`, CLI `vdp-golden`); оракул остаётся вне продукта и браузерных пакетов.
+- Подробности формата/ограничений — `knowledge/vdp-renderer.md`.
 
 ## Dev-only оракул и трассы
 

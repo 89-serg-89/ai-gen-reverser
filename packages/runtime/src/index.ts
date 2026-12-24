@@ -1,5 +1,6 @@
 // Публичный API браузерного движка (без Node-зависимостей).
 export * from "./core/audio-synth.js";
+export * from "./core/vdp.js";
 export * from "./remake/audio-runtime.js";
 export * from "./remake/entity-renderer.js";
 export * from "./remake/game-adapter.js";

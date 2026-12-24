@@ -349,4 +349,29 @@ describe("Этап 8.1: границы монорепозитория", () => {
       }
     }
   });
+
+  it("12.1: VDP-железо/рендерер в Runtime, контракт vdp-state в contracts, golden — только в oracle", () => {
+    const runtimeVdp = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "core", "vdp.ts");
+    const extractorVdp = path.join(repoRoot, PACKAGE_DIRS.extractor, "src", "core", "vdp.ts");
+    const contractsVdpState = path.join(repoRoot, PACKAGE_DIRS.contracts, "src", "vdp-state.ts");
+    expect(fs.existsSync(runtimeVdp)).toBe(true);
+    expect(fs.existsSync(contractsVdpState)).toBe(true);
+    expect(fs.existsSync(path.join(repoRoot, PACKAGE_DIRS.extractor, "src", "oracle", "vdp-golden.ts"))).toBe(true);
+    const runtimeSource = fs.readFileSync(runtimeVdp, "utf8");
+    expect(runtimeSource).toContain("export class GenesisVdp");
+    expect(runtimeSource).toContain("export function drawVdpStateToCanvas");
+    expect(runtimeSource).not.toMatch(/from\s+["'](?:node:|fs|path|crypto)/);
+    const extractorSource = fs.readFileSync(extractorVdp, "utf8");
+    expect(extractorSource).toContain('from "@ai-gen-reverser/runtime/core/vdp.js"');
+    expect(extractorSource).not.toContain("class GenesisVdp");
+    for (const pkg of ["contracts", "runtime", "sdk", "studio", "builder"] as WorkspaceName[]) {
+      for (const file of walkTypeScriptFiles(path.join(repoRoot, PACKAGE_DIRS[pkg], "src"))) {
+        const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
+        expect(
+          specs.some((spec) => spec.includes("vdp-golden")),
+          `${path.relative(repoRoot, file)} импортирует vdp-golden вне oracle`,
+        ).toBe(false);
+      }
+    }
+  });
 });

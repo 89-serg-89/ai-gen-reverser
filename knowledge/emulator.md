@@ -177,9 +177,11 @@ VBR, format-кадры, MMU/FPU); внешний bus error не моделиру
 
 ## Этап 9.3: VDP (регистры, память, DMA, H/V-счётчики, прерывания, растеризация)
 
-`services/extractor/src/core/vdp.ts` — браузерно-безопасный детерминированный Genesis VDP
-(`GenesisVdp`, `renderVdpFrame`, `packCramWord`/`unpackCramWord`, `vdpColorToRgb`). Подключён к
-`GenesisMemory` (порты `0xC00000..0xC0001F`) и `runM68kEmulator`.
+`packages/runtime/src/core/vdp.ts` — браузерно-безопасный детерминированный Genesis VDP
+(`GenesisVdp`, `renderVdpFrame`, `packCramWord`/`unpackCramWord`, `vdpColorToRgb`); с этапа 12.1
+Extractor реэкспортирует его через `services/extractor/src/core/vdp.ts`. Подключён к
+`GenesisMemory` (порты `0xC00000..0xC0001F`) и `runM68kEmulator`; снимки `vdp-state`,
+Canvas-бэкенд, палитровые циклы и golden-сверка — `knowledge/vdp-renderer.md`.
 
 **Порты и память.** Регистры 0..23 (`writeControl(0x8000|reg<<8|value)`); data-порт
 (`0xC00000`) пишет/читает VRAM 64 КБ (big-endian слова, нечётный адрес меняет байты местами),
@@ -223,7 +225,10 @@ HScroll с режимами `reg11 & 3` = 0/1/2/3: один/8-цикл/8-стр�
 flips, shadow/highlight (`reg12 & 0x08`: затемнение/подсветка; в S/H учитывается priority-бит тайлов
 плоскостей A/B, включая прозрачные пиксели; спец-цвета спрайтов палитры 3 — 14 подсветка, 15 тень;
 цвет 14 обычных палитр не затемняется; лимит пикселей спрайтов 320/256 также выставляет overflow). Цвет — 4-битные уровни
-normal/shadow/highlight, перевод в RGB8 (`vdpColorToRgb`).
+normal/shadow/highlight (0..15: `2c`, `c`, `c+7`), перевод в RGB8 (`vdpColorToRgb`,
+`round(level4*255/15)`); без `reg0 & 0x04` CRAM ограничивается 1 битом на канал
+(маска `0x49`, как в оракуле GPGX); S/H merge-LUT и знак HScroll сверены с оракулом
+(`knowledge/vdp-renderer.md`).
 
 **Результат эмулятора.** `runM68kEmulator`/`EmulatorStateTool`/`emulate_m68k` получили
 `vdpRegion: "ntsc" | "pal"` (по умолчанию `ntsc`), `captureVdpFrames` (номера завершённых кадров для
@@ -320,7 +325,8 @@ AC-спада после выравнивания по пику, корреля�
 - `services/extractor/src/core/m68k-emulator.ts` — ядро эмулятора (`runM68kEmulator`, `GenesisMemory`, `M68kState`, типы результата); этап 10.1: опция `collectCodeCoverage?: boolean` добавляет в результат `codeCoverage { entries[{address,hits}], uniqueInstructions, truncated }` (уникальные исполненные адреса инструкций, лимит 200 000, порядок по адресу); используется fuzz-покрытием `core/code-map.ts`;
 - `services/extractor/src/core/code-map.ts` — карта кода/данных без конфига и CLI `code-map` (Этап 10.1, `knowledge/code-map.md`);
 - `services/extractor/src/core/z80.ts`, `ym2612.ts`, `sn76489.ts`, `genesis-sound.ts` — Z80 CPU, YM2612, SN76489 и звуковая подсистема Genesis с handshake 68k↔Z80 и захватом PCM (9.4);
-- `services/extractor/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3);
+- `packages/runtime/src/core/vdp.ts` — VDP (регистры/память/DMA/прерывания/растеризация, Этап 9.3;
+  с 12.1 — браузерное железо Runtime, снимки/Canvas/golden — `knowledge/vdp-renderer.md`); `services/extractor/src/core/vdp.ts` — реэкспорт;
 - `tests/m68k-cpu-full.test.ts`, `tests/m68k-standard-suite.test.ts`, `tests/helpers/m68000-suite.ts` — тесты 9.2;
 - `tests/vdp.test.ts` — тесты VDP и интеграции с эмулятором (9.3);
 - `tests/sound-hardware.test.ts` — тесты Z80/YM2612/SN76489/DAC, handshake и сверки PCM с эталоном (9.4);

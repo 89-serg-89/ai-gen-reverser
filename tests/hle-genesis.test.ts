@@ -61,6 +61,7 @@ function buildVblankRom(): Buffer {
   writeLong(rom, 0x78, 0x00000400);
   const words = [
     0x46fc, 0x2000, // move.w #$2000,sr (маска 0)
+    0x33fc, 0x8004, 0x00c0, 0x0004, // reg0 full 9-bit palette
     0x33fc, 0x8104, 0x00c0, 0x0004, // reg1 mode5
     0x33fc, 0x8c81, 0x00c0, 0x0004, // reg12 H40
     0x33fc, 0x8700, 0x00c0, 0x0004, // backdrop 0
@@ -326,7 +327,7 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
       expect(result.vdpFrames).toHaveLength(1);
       expect(result.vdpFrames[0]).toMatchObject({ frame: 0, width: 320, height: 224, displayEnabled: true });
       const rgba = Buffer.from(result.vdpFrames[0]!.rgbaBase64, "base64");
-      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([255, 0, 0, 255]);
+      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([238, 0, 0, 255]);
       expect(result.warnings.some((warning) => warning.includes("approximate"))).toBe(true);
     }
     expect(wasmResult.registers.d).toEqual(tsResult.registers.d);

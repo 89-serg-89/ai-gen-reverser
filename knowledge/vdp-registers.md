@@ -128,7 +128,8 @@ JSON валидируется `spriteAtlasSchema` (`packages/contracts/src/remak
 - Слово tilemap: биты 10..0 — индекс тайла (в 4bpp-режиме — `word & 0x7FF`),
   биты 12..11 — hflip/vflip, биты 14..13 — palette line, бит 15 — priority.
 - Горизонтальный скролл — таблица HScroll в VRAM (по 16-битному слову на строку/полосу),
-  вертикальный — VSRAM; значения в пикселях, применяются к координатам plane.
+  вертикальный — VSRAM; значения в пикселях, применяются к координатам plane
+  (положительный HScroll сдвигает плоскость вправо: `worldX = (screenX - scroll) mod ширина`).
   Параллакс делается разными коэффициентами скролла для plane A/B.
 - HInt/VInt прерывания (регистры 0, 10) позволяют менять скролл по строкам (raster effects).
 
@@ -240,8 +241,9 @@ JSON валидируется `spriteAtlasSchema` (`packages/contracts/src/remak
 ## Этап 9.3: исполняемая модель VDP (эмулятор и оракул)
 
 Для проверки гипотез и сверки с эталоном аппаратный VDP реализован в
-`services/extractor/src/core/vdp.ts` (`GenesisVdp`, `renderVdpFrame`,
-`packCramWord`/`unpackCramWord`, `vdpColorToRgb`): регистры 0..23 (включая HInt-счётчик
+`packages/runtime/src/core/vdp.ts` (`GenesisVdp`, `renderVdpFrame`,
+`packCramWord`/`unpackCramWord`, `vdpColorToRgb`; Extractor реэкспортирует через
+`services/extractor/src/core/vdp.ts`): регистры 0..23 (включая HInt-счётчик
 `reg10` и HScroll-маски `reg11 & 3`, 2-cell VScroll `reg11 & 4`, H40/`reg12 & 1`,
 shadow/highlight `reg12 & 8`), VRAM 64КБ/CRAM 64×9 бит/VSRAM 40 слов, порты
 data/control/status/HV, DMA (68k→VDP с 128-КБ окном, fill, copy), H/V-счётчики,
@@ -250,6 +252,8 @@ VBlank (IRQ уровня 6) и HBlank (IRQ уровня 4), растеризац
 полная строка/полоса), SAT со спрайтами (лимиты 20/16 на строку, 320/256 пикселей,
 маска X=0, overflow/collision), приоритеты слоёв, shadow/highlight и left-column
 blanking. Модель подключена к `GenesisMemory`/`runM68kEmulator`/`EmulatorStateTool`
-и CLI `render-vdp`; подробности и ограничения (приближённые такты/HV-тайминг;
+и CLI `render-vdp`; с 12.1 — снимки `vdp-state` v1, палитровые циклы, Canvas 2D
+backend и golden-сверка `vdp-golden` с оракулом (`knowledge/vdp-renderer.md`).
+Подробности и ограничения (приближённые такты/HV-тайминг;
 Z80/YM2612/SN76489/DAC и handshake 68k↔Z80 реализованы на этапе 9.4 —
 `render-audio`/`captureAudio`) — `knowledge/emulator.md`.

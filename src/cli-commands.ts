@@ -448,6 +448,20 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "vdp-golden",
+    usage: "vdp-golden <rom-path> [frames] [--frame n] [--region ntsc|pal] [--input <file>] [--min-match-ratio r] [--output <path>]",
+    summary: "Golden-сверка браузерного VDP-рендерера Runtime (Canvas/ImageData) с оракулом Genesis Plus GX",
+    group: "oracle",
+    details: [
+      "Прогоняет ROM/ввод через оракул (`runOracle`, PNG выбранного кадра) и VDP-рендерер Runtime (через `runM68kEmulator`, который рендерит кадры общим `renderVdpFrame` из `packages/runtime/src/core/vdp.ts`), сравнивает кадры по квантованным 3-битным RGB-каналам CRAM и признаку непрозрачности. Пишет отчёт `vdp-golden` v1 (`schemaVersion`, `format`, `oracle`, `rom`, `config`, `renderer`, `frames[{oracle,renderer,comparison}]`, `warnings`) только в `workspace/extracted/` (или печатает сводку).",
+      "`frames` 1..600 (по умолчанию 60), `--frame` — 0-based кадр (по умолчанию последний), `--min-match-ratio` 0..1 (по умолчанию 1 — точное совпадение квантованных пикселей), `--input` — скрипт RetroPad (как у `oracle`/`diff-bench`), ROM/`--input` только из `workspace/`. Код 0 при успешной диагностике (даже при `passed=false`), 1 — ошибки опций/путей/недоступный оракул. Оракул dev-only и в продукт не входит; подробности — `knowledge/vdp-renderer.md`.",
+    ],
+    examples: [
+      `vdp-golden ${ROM_EXAMPLE} 60 --frame 59 --output extracted/dune/vdp-golden.json`,
+      `vdp-golden ${ROM_EXAMPLE} 30 --region pal --min-match-ratio 0.995`,
+    ],
+  },
+  {
     name: "corpus",
     usage: "corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--oracle] [--no-cache] [--cache-dir <path>] [--output <path>] [--artifacts <dir>] [--trace] [--oracle-frames]",
     summary: "Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры",
