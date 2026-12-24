@@ -342,7 +342,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
   {
     name: "recompile",
     usage:
-      "recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal]",
+      "recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal] [--vector] [--no-fallback]",
     summary:
       "AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)",
     group: "logic",
@@ -350,8 +350,8 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
       "Декодирует окно кода ROM (`address` по умолчанию — reset PC из вектора 0x4; `instruction-count` 1..10000, по умолчанию 128) в типизированный IR `m68k-ir` v1 с точной семантикой флагов и компилирует из одного IR два артефакта: читаемый TS-модуль (`*.core.ts`) и бинарный WebAssembly-модуль (`*.core.wasm`). `--from-code-map` берёт функции из статической карты кода (`code-map`, без fuzz; `--max-functions` 1..1024, по умолчанию 16) и несовместим с позиционными address/instruction-count (передача их — ошибка).",
       "`--link` (этап 11.2) линкует всю программу (`m68k-linked-program` v1): обход от reset PC/векторов/точек входа и вызовов, функции ROM и RAM (обнаружение кода в RAM детерминированным прогоном эмулятора или `--no-ram-discovery`), jump-таблицы (2-байтные signed16-relative и 4-байтные absolute32), косвенные JMP/JSR с проверкой границ (`target-set`/`code-bounds`, halt `indirect-bounds` в TS и WASM), статические сегменты данных ROM (байты + SHA-256). Пишет `program.linked.{json,ts,wasm}` и манифест `linked-core.json`; несовместим с address/instruction-count/--from-code-map; `--max-functions` по умолчанию 1024 (1..1024).",
       "Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).",
-      "`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`.",
-      "Ограничения 11.2/11.3: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); в скомпилированном ядре TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 и address-error пока останавливают прогон (векторная доставка исключений ядра — следующий шаг/fallback), а HLE-рантайм доставляет прерывания и будит STOP; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`.",
+      "`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, `HLE fallback: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. `--vector` — векторная доставка исключений CPU по таблице векторов (TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0/trace) вместо halt; `--no-fallback` отключает запасную динамическую интерпретацию нестатических случаев (RAM-код/неизвестные адреса/самомодификация); оба только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`, `knowledge/m68k-equivalence.md`.",
+      "Ограничения 11.4: при `exceptionMode: \"halt\"` (по умолчанию) TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 по-прежнему останавливают прогон, а address-error/привилегии/trace compiled-ядра не доставляются векторами (динамический fallback использует полный `M68kState` и умеет address-error/trace); fallback включается автоматически при `out-of-range`/`indirect-bounds`/`unsupported-opcode` и записи в известный RAM-код, помечает адреса/диапазоны/причины и предупреждает; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`, `knowledge/m68k-equivalence.md`.",
     ],
     examples: [
       `recompile ${ROM_EXAMPLE} 0x200 100`,
@@ -359,6 +359,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
       `recompile ${ROM_EXAMPLE} 0x200 100 --output extracted/dune/core`,
       `recompile ${ROM_EXAMPLE} --link --max-functions 512`,
       `recompile ${ROM_EXAMPLE} --link --run 2 --region ntsc`,
+      `recompile ${ROM_EXAMPLE} --link --run 2 --vector`,
     ],
   },
 
@@ -430,6 +431,20 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     examples: [
       `diff-bench ${ROM_EXAMPLE} 60 --snapshot 0,59 --output extracted/dune/diff-bench.json`,
       `diff-bench ${ROM_EXAMPLE} 120 --input workspace/scripts/input.json --no-cache --output extracted/dune/diff-bench-120.json`,
+    ],
+  },
+  {
+    name: "equivalence",
+    usage: "equivalence <rom-path> [frames] [--input <file>]... [--no-fuzz | --fuzz n] [--seed n] [--snapshot a,b] [--region ntsc|pal] [--max-steps n] [--no-audio] [--output <path>]",
+    summary: "Дифференциальная эквивалентность рекомпилированного ядра на HLE против оракула на скриптах и fuzz-сценариях",
+    group: "oracle",
+    details: [
+      "Линкует ROM (`compileLinkedCore`), загружает WASM-ядро и для каждого сценария исполняет его на HLE-модели Genesis (`exceptionMode: \"vector\"`, fallback включён) параллельно с оракулом Genesis Plus GX на тех же кадрах/вводе: сценарий `idle`, `--input`-скрипты RetroPad (до 16, JSON того же формата, что у `oracle`/`diff-bench`) и детерминированные fuzz-сценарии (по умолчанию 2, `--fuzz n` 1..32, `--seed 0..4294967295`, `--no-fuzz`). Сравнивает SHA-256 кадров VDP, RAM-снимки (`--snapshot a,b` в кадровой нумерации оракула; HLE-снимок берётся после кадра oracleFrame+1), аудио-отпечатки (`--no-audio` отключает захват) и фиксирует доставленные исключения/fallback.",
+      "Пишет версионируемый отчёт `m68k-equivalence` v1 (zod-валидация, `contentHash`, `summary` с долями совпадения кадров/RAM, вердикты `equivalent`/`partial`/`divergent`, `mismatches` с причинами) только в `workspace/extracted/` (по умолчанию `workspace/extracted/<slug>/analysis/equivalence.json`); ROM/`--input` — только из `workspace/`. Код 0 при любом вердикте, 1 — ошибка опций/путей/недоступный оракул. Подробности — `knowledge/m68k-equivalence.md`.",
+    ],
+    examples: [
+      `equivalence ${ROM_EXAMPLE} 30 --snapshot 0,29 --output extracted/dune/equivalence.json`,
+      `equivalence ${ROM_EXAMPLE} 60 --input workspace/scripts/input.json --fuzz 4 --seed 7 --no-audio`,
     ],
   },
   {

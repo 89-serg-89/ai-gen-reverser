@@ -46,6 +46,14 @@ import {
   type DifferentialBenchReport,
 } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
 import {
+  DEFAULT_EQUIVALENCE_FRAMES,
+  MAX_EQUIVALENCE_FRAMES,
+  MAX_EQUIVALENCE_FUZZ_SCENARIOS,
+  MAX_EQUIVALENCE_MAX_STEPS,
+  runEquivalenceBench,
+  type EquivalenceScriptInput,
+} from "@ai-gen-reverser/extractor/oracle/differential-equivalence.js";
+import {
   buildSyntheticCorpusEntries,
   corpusEntryFromManifest,
   parseCorpusManifest,
@@ -107,6 +115,7 @@ const KNOWN_COMMANDS = new Set([
   "emulate",
   "hardware-trace",
   "diff-bench",
+  "equivalence",
   "corpus",
   "code-map",
   "data-map",
@@ -1050,6 +1059,8 @@ async function main(): Promise<void> {
       let runFrames: number | undefined;
       let runRegion: "ntsc" | "pal" = "ntsc";
       let regionSpecified = false;
+      let runVector = false;
+      let noFallback = false;
       for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === "--from-code-map") {
@@ -1058,6 +1069,10 @@ async function main(): Promise<void> {
           linkProgram = true;
         } else if (arg === "--no-ram-discovery") {
           noRamDiscovery = true;
+        } else if (arg === "--vector") {
+          runVector = true;
+        } else if (arg === "--no-fallback") {
+          noFallback = true;
         } else if (arg === "--run") {
           const value = args[++index];
           if (value === undefined || !/^\d+$/.test(value.trim())) {
@@ -1102,6 +1117,12 @@ async function main(): Promise<void> {
         if (runFrames === undefined && regionSpecified) {
           throw new Error("--region is only used with --run");
         }
+        if (runFrames === undefined && runVector) {
+          throw new Error("--vector is only used with --run");
+        }
+        if (runFrames === undefined && noFallback) {
+          throw new Error("--no-fallback is only used with --run");
+        }
         const linkOptions: M68kLinkProgramOptions = {
           ...(maxFunctions !== undefined ? { maxFunctions } : {}),
           ...(noRamDiscovery ? { discoverRamCode: false } : {}),
@@ -1114,13 +1135,21 @@ async function main(): Promise<void> {
             maxSteps: Math.min(20_000_000, Math.max(100_000, runFrames * 250_000)),
             region: runRegion,
             sentinelReturn: false,
+            exceptionMode: runVector ? "vector" : "halt",
+            fallback: !noFallback,
+            ramCodeRanges: linked.linked.functions
+              .filter((fn) => fn.region === "ram")
+              .map((fn) => ({ startAddress: fn.entryAddress, endAddress: fn.endAddress })),
           });
           const lastInterrupt = runResult.interrupts.at(-1);
           console.log(
-            `HLE run: ${runResult.frames} frame(s), ${runResult.steps} step(s), ${runResult.cycles} cycle(s), stop=${runResult.stopReason}, halted=${runResult.halted}, interrupts=${runResult.interrupts.length}${lastInterrupt ? ` (last level ${lastInterrupt.level}, vector ${lastInterrupt.vector})` : ""}, region=${runRegion}`,
+            `HLE run: ${runResult.frames} frame(s), ${runResult.steps} step(s), ${runResult.cycles} cycle(s), stop=${runResult.stopReason}, halted=${runResult.halted}, interrupts=${runResult.interrupts.length}${lastInterrupt ? ` (last level ${lastInterrupt.level}, vector ${lastInterrupt.vector})` : ""}, exceptions=${runResult.exceptions.length}, region=${runRegion}`,
           );
           console.log(
             `HLE state: pc=0x${runResult.registers.pc.toString(16).padStart(6, "0")}, sr=0x${runResult.registers.sr.toString(16).padStart(4, "0")}, d0=0x${(runResult.registers.d[0] ?? 0).toString(16)}`,
+          );
+          console.log(
+            `HLE fallback: used=${runResult.fallback.used}, instructions=${runResult.fallback.instructions}, reasons=${runResult.fallback.reasons.join("+") || "none"}, selfModifiedRam=${runResult.fallback.selfModifiedRam}`,
           );
           for (const warning of runResult.warnings) console.log(`Warning: ${warning}`);
         }
@@ -1134,6 +1163,12 @@ async function main(): Promise<void> {
       }
       if (noRamDiscovery) {
         throw new Error("--no-ram-discovery is only used with --link");
+      }
+      if (runVector) {
+        throw new Error("--vector is only used with --link --run");
+      }
+      if (noFallback) {
+        throw new Error("--no-fallback is only used with --link --run");
       }
       if (maxFunctions === undefined) maxFunctions = 16;
       let requests: NativeCoreFunctionRequest[];
@@ -1183,6 +1218,160 @@ async function main(): Promise<void> {
       await writeNativeCoreAot(rom, requests, rawOutputDir, "recompile");
     } catch (error) {
       console.error(`Recompile failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "equivalence") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let framesArg: string | undefined;
+      let outputPath: string | undefined;
+      const inputFiles: string[] = [];
+      let noAudio = false;
+      let noFuzz = false;
+      let fuzzScenarios: number | undefined;
+      let seed: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let maxSteps: number | undefined;
+      let snapshotFrames: number[] | undefined;
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-audio") {
+          noAudio = true;
+        } else if (arg === "--no-fuzz") {
+          noFuzz = true;
+        } else if (arg === "--input") {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) throw new Error("--input requires a file path");
+          inputFiles.push(value.trim());
+        } else if (arg === "--output") {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) throw new Error("--output requires a non-empty path");
+          outputPath = value.trim();
+        } else if (arg === "--fuzz") {
+          const value = args[++index];
+          if (value === undefined || !/^\d+$/.test(value.trim())) {
+            throw new Error(`--fuzz must be an integer in 1..${MAX_EQUIVALENCE_FUZZ_SCENARIOS}`);
+          }
+          fuzzScenarios = Number(value.trim());
+          if (fuzzScenarios < 1 || fuzzScenarios > MAX_EQUIVALENCE_FUZZ_SCENARIOS) {
+            throw new Error(`--fuzz must be an integer in 1..${MAX_EQUIVALENCE_FUZZ_SCENARIOS}`);
+          }
+        } else if (arg === "--seed") {
+          const value = args[++index];
+          if (value === undefined || !/^\d+$/.test(value.trim())) {
+            throw new Error("--seed must be an integer in 0..4294967295");
+          }
+          seed = Number(value.trim());
+          if (seed > 0xffffffff) throw new Error("--seed must be an integer in 0..4294967295");
+        } else if (arg === "--max-steps") {
+          const value = args[++index];
+          if (value === undefined || !/^\d+$/.test(value.trim())) {
+            throw new Error(`--max-steps must be an integer in 1..${MAX_EQUIVALENCE_MAX_STEPS}`);
+          }
+          maxSteps = Number(value.trim());
+          if (maxSteps < 1 || maxSteps > MAX_EQUIVALENCE_MAX_STEPS) {
+            throw new Error(`--max-steps must be an integer in 1..${MAX_EQUIVALENCE_MAX_STEPS}`);
+          }
+        } else if (arg === "--region") {
+          const value = args[++index];
+          if (value === undefined || (value.trim() !== "ntsc" && value.trim() !== "pal")) {
+            throw new Error("--region must be 'ntsc' or 'pal'");
+          }
+          region = value.trim() as "ntsc" | "pal";
+        } else if (arg === "--snapshot") {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error("--snapshot requires a comma-separated list of frame numbers");
+          }
+          const parts = value.trim().split(",");
+          const parsed: number[] = [];
+          for (const part of parts) {
+            if (!/^\d+$/.test(part.trim())) {
+              throw new Error("--snapshot requires a comma-separated list of frame numbers");
+            }
+            parsed.push(Number(part.trim()));
+          }
+          snapshotFrames = parsed;
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (framesArg === undefined) {
+          framesArg = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (framesArg !== undefined && !/^\d+$/.test(framesArg.trim())) {
+        throw new Error(`frames must be an integer in 1..${MAX_EQUIVALENCE_FRAMES}`);
+      }
+      const frames = framesArg === undefined ? DEFAULT_EQUIVALENCE_FRAMES : Number(framesArg.trim());
+      if (!Number.isInteger(frames) || frames < 1 || frames > MAX_EQUIVALENCE_FRAMES) {
+        throw new Error(`frames must be an integer in 1..${MAX_EQUIVALENCE_FRAMES}`);
+      }
+      if (noFuzz && (fuzzScenarios !== undefined || seed !== undefined)) {
+        throw new Error("--fuzz/--seed are not used with --no-fuzz");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const scripts: EquivalenceScriptInput[] = [];
+      for (const [index, file] of inputFiles.entries()) {
+        const absInput = await resolveExistingInsideWorkspace(file, "input path");
+        let parsedInput: unknown;
+        try {
+          parsedInput = JSON.parse(fs.readFileSync(absInput, "utf8"));
+        } catch (error) {
+          throw new Error(
+            `Failed to read input script ${file}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        const safeName =
+          path
+            .basename(absInput, path.extname(absInput))
+            .replace(/[^A-Za-z0-9._-]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .slice(0, 60) || "input";
+        scripts.push({ id: `script-${index + 1}-${safeName}`, input: parsedInput });
+      }
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "analysis", "equivalence.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      const report = await runEquivalenceBench({
+        rom,
+        frames,
+        region,
+        scripts,
+        fuzz: noFuzz
+          ? false
+          : {
+              ...(fuzzScenarios !== undefined ? { scenarios: fuzzScenarios } : {}),
+              ...(seed !== undefined ? { seed } : {}),
+            },
+        ...(snapshotFrames !== undefined ? { snapshotFrames } : {}),
+        includeAudio: !noAudio,
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      const summary = report.summary;
+      console.log(`Equivalence report saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Scenarios: ${summary.scenarios} (equivalent ${summary.equivalent}, partial ${summary.partial}, divergent ${summary.divergent}); frames ${summary.framesMatched}/${summary.framesCompared} (${(summary.frameMatchRatio * 100).toFixed(2)}%), RAM ${summary.ramSnapshotsMatched}/${summary.ramSnapshotsCompared} (${(summary.ramMatchRatio * 100).toFixed(2)}%), audio ${summary.audioEqual}/${summary.audioCompared}, fallback ${summary.fallbackScenarios} scenario(s)/${summary.fallbackInstructions} instruction(s)`,
+      );
+      for (const scenario of report.scenarios) {
+        console.log(
+          `  ${scenario.id} [${scenario.kind}${scenario.seed !== null ? ` seed=${scenario.seed}` : ""}]: ${scenario.verdict}, frames ${scenario.frames.matched}/${scenario.frames.compared}, RAM ${scenario.ram.matched}/${scenario.ram.compared}, stop=${scenario.execution.stopReason}${scenario.mismatches.length > 0 ? `, mismatches: ${scenario.mismatches.join(",")}` : ""}`,
+        );
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Equivalence failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

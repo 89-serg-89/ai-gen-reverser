@@ -197,7 +197,7 @@ PCM-хеши, метрики RMS/peak/mean/max и выравнивание по 
 RetroPad маппится в активный-low байт 3-кнопочного контроллера (без `start/select/x/y/l/r`).
 CLI: `diff-bench <rom> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache]
 [--cache-dir path] [--max-steps n] [--output path]`; отчёт только в `workspace/extracted/`.
-Детали формата/ограничений и тесты — `knowledge/differential-bench.md`, `tests/differential-bench.test.ts`.
+Детали формата/ограничений и тесты — `knowledge/differential-bench.md`, `tests/differential-bench.test.ts`. Стенд дифференциальной эквивалентности рекомпилированного HLE-ядра против оракула на скриптах/fuzz (`equivalence`, `m68k-equivalence` v1) — `knowledge/m68k-equivalence.md`, `tests/m68k-equivalence.test.ts`.
 
 ## Ограничения
 

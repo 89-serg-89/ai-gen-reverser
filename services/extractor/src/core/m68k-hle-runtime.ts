@@ -12,9 +12,64 @@ import {
   type HleRenderedFrame,
   type HleTimerSpec,
 } from "./hle-genesis.js";
+import { bytesToBase64 } from "./vdp.js";
+import { sha256Hex } from "@ai-gen-reverser/contracts/content-hash.js";
+import { M68kState, type M68kMemoryBus } from "./m68k-emulator.js";
 
 const WORK_RAM_START = 0xff0000;
 const WORK_RAM_END = 0xffffff;
+const WORK_RAM_MIRROR_START = 0xe00000;
+
+export type M68kHleExceptionMode = "halt" | "vector";
+
+export interface M68kHleRamSnapshot {
+  /** Номер кадра оракула (снимок после HLE-кадра `hleFrame`). */
+  frame: number;
+  hleFrame: number;
+  size: number;
+  sha256: string;
+  base64: string;
+}
+
+export interface M68kHleExceptionDelivery {
+  step: number;
+  frame: number;
+  cycle: number;
+  vector: number;
+  kind: string;
+  framePc: number;
+  fromPc: number;
+  fromSr: number;
+}
+
+export interface M68kHleFallbackRange {
+  startAddress: number;
+  endAddress: number;
+}
+
+export interface M68kHleFallbackReport {
+  enabled: boolean;
+  used: boolean;
+  instructions: number;
+  reasons: string[];
+  triggers: Record<string, number>;
+  addresses: number[];
+  ranges: M68kHleFallbackRange[];
+  selfModifiedRam: boolean;
+}
+
+export interface M68kHleAudioCapture {
+  sampleRate: number;
+  channels: 2;
+  frames: number;
+  bytes: number;
+  sha256: string;
+}
+
+export interface M68kHleRamCodeRange {
+  startAddress: number;
+  endAddress: number;
+}
 
 export interface M68kHleMemory {
   read8(address: number): number;
@@ -87,6 +142,15 @@ export interface M68kHleRunOptions extends GenesisHleOptions {
   /** Таймеры, запланированные до запуска. */
   timers?: HleTimerSpec[];
   maxInterruptRecords?: number;
+  /** Этап 11.4: `vector` доставляет исключения CPU по таблице векторов (по умолчанию `halt`). */
+  exceptionMode?: M68kHleExceptionMode;
+  /** Этап 11.4: запасная динамическая интерпретация нестатических случаев (по умолчанию true). */
+  fallback?: boolean;
+  /** Известные RAM-диапазоны скомпилированного кода: запись в них включает fallback и пометку. */
+  ramCodeRanges?: M68kHleRamCodeRange[];
+  /** Кадры оракула (0-based), для которых снять RAM-снимок после HLE-кадра frame+1. */
+  captureRamFrames?: number[];
+  maxExceptionRecords?: number;
 }
 
 export interface M68kHleRegisters {
@@ -113,6 +177,11 @@ export interface M68kHleRunResult {
   vdpFrames: HleRenderedFrame[];
   machine: HleMachineSummary;
   warnings: string[];
+  ramSnapshots: M68kHleRamSnapshot[];
+  exceptions: M68kHleExceptionDelivery[];
+  exceptionsTruncated: boolean;
+  fallback: M68kHleFallbackReport;
+  audio?: M68kHleAudioCapture;
 }
 
 function readRomVector32(rom: Uint8Array, offset: number): number | null {
@@ -182,6 +251,137 @@ function deliverInterrupt(
   machine.tick(HLE_INTERRUPT_CYCLES);
 }
 
+function deliverCpuException(
+  machine: GenesisHleSystem,
+  state: M68kHleCoreState,
+  vector: number,
+  framePc: number,
+): void {
+  const oldSr = state.sr & 0xffff;
+  if ((oldSr & 0x2000) === 0) {
+    // Исключение из user-режима переключает стек на SSP (как MC68000).
+    state.usp = state.a[7] >>> 0;
+    state.a[7] = state.ssp >>> 0;
+  }
+  const sp = (state.a[7] - 6) >>> 0;
+  machine.write16(sp, oldSr);
+  machine.write32((sp + 2) >>> 0, framePc >>> 0);
+  state.a[7] = sp;
+  state.ssp = sp;
+  // Исключение оставляет маску прерываний SR, включает S и снимает T.
+  state.sr = ((oldSr | 0x2000) & ~0x8000) & 0xffff;
+  state.pc = machine.read32(((vector & 0xff) << 2) & 0xffffff) >>> 0;
+  state.halted = false;
+  state.stopReason = null;
+}
+
+interface HleCompiledExceptionInfo {
+  vector: number;
+  kind: string;
+  framePc: number;
+  extraCycles: number;
+}
+
+function resolveCompiledException(
+  machine: GenesisHleSystem,
+  stopReason: string,
+  stopAddress: number,
+  nextPc: number,
+): HleCompiledExceptionInfo | null {
+  switch (stopReason) {
+    case "trap": {
+      const opcode = machine.read16(stopAddress) & 0xffff;
+      if (opcode === 0x4e76) {
+        // Бэкенды уже добавили 34 такта исключения TRAPV до halt.
+        return { vector: 7, kind: "trapv", framePc: nextPc >>> 0, extraCycles: 0 };
+      }
+      if ((opcode & 0xfff0) === 0x4e40) {
+        return {
+          vector: 32 + (opcode & 0x0f),
+          kind: `trap#${opcode & 0x0f}`,
+          framePc: nextPc >>> 0,
+          extraCycles: 0,
+        };
+      }
+      if ((opcode & 0xf1c0) === 0x4180) {
+        return { vector: 6, kind: "chk", framePc: nextPc >>> 0, extraCycles: 0 };
+      }
+      return { vector: 4, kind: "trap", framePc: nextPc >>> 0, extraCycles: 0 };
+    }
+    case "illegal":
+      return { vector: 4, kind: "illegal", framePc: stopAddress >>> 0, extraCycles: 0 };
+    case "line-a":
+      return { vector: 10, kind: "line-a", framePc: stopAddress >>> 0, extraCycles: 0 };
+    case "line-f":
+      return { vector: 11, kind: "line-f", framePc: stopAddress >>> 0, extraCycles: 0 };
+    case "division-by-zero":
+      // Бэкенды добавляют 4 такта halt-режима; полное исключение MC68000 — 34 такта.
+      return { vector: 5, kind: "division-by-zero", framePc: nextPc >>> 0, extraCycles: 30 };
+    default:
+      return null;
+  }
+}
+
+function isFallbackTrigger(stopReason: string): boolean {
+  return (
+    stopReason === "out-of-range" ||
+    stopReason === "indirect-bounds" ||
+    stopReason === "unsupported-opcode" ||
+    stopReason === "unknown-opcode"
+  );
+}
+
+function syncToFallback(fallback: M68kState, state: M68kHleCoreState): void {
+  for (let i = 0; i < 8; i++) {
+    fallback.d[i] = (state.d[i] ?? 0) >>> 0;
+    fallback.a[i] = (state.a[i] ?? 0) >>> 0;
+  }
+  fallback.sr = state.sr & 0xffff;
+  fallback.pc = state.pc >>> 0;
+  fallback.usp = state.usp >>> 0;
+  fallback.ssp = state.ssp >>> 0;
+  fallback.steps = state.steps;
+  fallback.cycles = state.cycles;
+  fallback.stopped = false;
+  fallback.pendingInterrupt = 0;
+  fallback.fatalHalt = null;
+}
+
+function syncFromFallback(fallback: M68kState, state: M68kHleCoreState): void {
+  for (let i = 0; i < 8; i++) {
+    state.d[i] = fallback.d[i] >>> 0;
+    state.a[i] = fallback.a[i] >>> 0;
+  }
+  state.sr = fallback.sr & 0xffff;
+  state.pc = fallback.pc >>> 0;
+  state.usp = fallback.usp >>> 0;
+  state.ssp = fallback.ssp >>> 0;
+}
+
+function mergeAddressRanges(addresses: number[]): M68kHleFallbackRange[] {
+  const sorted = [...new Set(addresses)].sort((a, b) => a - b);
+  const ranges: M68kHleFallbackRange[] = [];
+  for (const address of sorted) {
+    const last = ranges[ranges.length - 1];
+    if (last && address <= last.endAddress + 2) {
+      if (address + 2 > last.endAddress) last.endAddress = address + 2;
+    } else {
+      ranges.push({ startAddress: address, endAddress: address + 2 });
+    }
+  }
+  return ranges;
+}
+
+function pcmCaptureSha256(pcm: Int16Array): Uint8Array {
+  const bytes = new Uint8Array(pcm.length * 2);
+  for (let i = 0; i < pcm.length; i++) {
+    const value = pcm[i] & 0xffff;
+    bytes[i * 2] = value & 0xff;
+    bytes[i * 2 + 1] = (value >>> 8) & 0xff;
+  }
+  return bytes;
+}
+
 /**
  * Исполнить рекомпилированное ядро поверх HLE-системы Genesis.
  * Один вызов `core.run(..., { maxSteps: steps + 1 })` исполняет одну инструкцию,
@@ -205,9 +405,58 @@ export function runM68kHle(
   if (!Number.isInteger(maxInterruptRecords) || maxInterruptRecords < 0 || maxInterruptRecords > 100000) {
     throw new Error("maxInterruptRecords must be an integer in 0..100000");
   }
+  const maxExceptionRecords = options.maxExceptionRecords ?? 1000;
+  if (!Number.isInteger(maxExceptionRecords) || maxExceptionRecords < 0 || maxExceptionRecords > 100000) {
+    throw new Error("maxExceptionRecords must be an integer in 0..100000");
+  }
+  const exceptionMode: M68kHleExceptionMode = options.exceptionMode ?? "halt";
+  if (exceptionMode !== "halt" && exceptionMode !== "vector") {
+    throw new Error("exceptionMode must be 'halt' or 'vector'");
+  }
+  const fallbackEnabled = options.fallback !== false;
+  if (options.fallback !== undefined && typeof options.fallback !== "boolean") {
+    throw new Error("fallback must be a boolean");
+  }
+  const ramCodeRanges: M68kHleRamCodeRange[] = [];
+  for (const [index, range] of (options.ramCodeRanges ?? []).entries()) {
+    if (
+      typeof range !== "object" ||
+      range === null ||
+      !Number.isInteger(range.startAddress) ||
+      !Number.isInteger(range.endAddress) ||
+      range.startAddress < WORK_RAM_MIRROR_START ||
+      range.endAddress > 0x1000000 ||
+      range.endAddress <= range.startAddress
+    ) {
+      throw new Error(`ramCodeRanges[${index}] must be a non-empty range inside 0xE00000..0xFFFFFF`);
+    }
+    ramCodeRanges.push({ startAddress: range.startAddress, endAddress: range.endAddress });
+  }
+  const ramSnapshotFrames: number[] = [];
+  for (const frame of options.captureRamFrames ?? []) {
+    if (!Number.isInteger(frame) || frame < 0) {
+      throw new Error("captureRamFrames entries must be non-negative integers");
+    }
+    if (!ramSnapshotFrames.includes(frame)) ramSnapshotFrames.push(frame);
+  }
+  ramSnapshotFrames.sort((a, b) => a - b);
 
   const machine = new GenesisHleSystem(rom, options);
   for (const timer of options.timers ?? []) machine.scheduleTimer(timer);
+
+  const ramSnapshots: M68kHleRamSnapshot[] = [];
+  const capturePendingRamSnapshots = (): void => {
+    while (ramSnapshotFrames.length > 0 && machine.frame >= ramSnapshotFrames[0]! + 1) {
+      const frame = ramSnapshotFrames.shift()!;
+      ramSnapshots.push({
+        frame,
+        hleFrame: machine.frame,
+        size: machine.ram.length,
+        sha256: sha256Hex(machine.ram),
+        base64: bytesToBase64(machine.ram),
+      });
+    }
+  };
 
   const vectorSsp = readRomVector32(rom, 0);
   const vectorPc = readRomVector32(rom, 4);
@@ -266,9 +515,145 @@ export function runM68kHle(
 
   const interrupts: HleInterruptDelivery[] = [];
   let interruptsTruncated = false;
+  const exceptions: M68kHleExceptionDelivery[] = [];
+  let exceptionsTruncated = false;
   let stopReason = "step-limit";
   let stopAddress = state.pc >>> 0;
   let stopped = false;
+
+  const fallbackAddresses: number[] = [];
+  const fallbackTriggerCounts = new Map<string, number>();
+  const fallbackReasons = new Set<string>();
+  let fallbackUsed = false;
+  let fallbackEngaged = false;
+  let fallbackInstructions = 0;
+  let selfModifiedRam = false;
+  let fallbackState: M68kState | null = null;
+
+  const recordException = (record: M68kHleExceptionDelivery): void => {
+    if (exceptions.length < maxExceptionRecords) exceptions.push(record);
+    else exceptionsTruncated = true;
+  };
+  const recordFallbackTrigger = (reason: string): void => {
+    fallbackUsed = true;
+    fallbackEngaged = true;
+    fallbackReasons.add(reason);
+    fallbackTriggerCounts.set(reason, (fallbackTriggerCounts.get(reason) ?? 0) + 1);
+  };
+  const normalizedRamAddress = (address: number): number => {
+    const a = address & 0xffffff;
+    if (a < WORK_RAM_MIRROR_START || a > WORK_RAM_END) return a;
+    return WORK_RAM_START + ((a - WORK_RAM_MIRROR_START) & 0xffff);
+  };
+  const checkRamCodeWrite = (address: number, size: number): void => {
+    if (ramCodeRanges.length === 0) return;
+    for (let offset = 0; offset < size; offset++) {
+      const normalized = normalizedRamAddress((address + offset) >>> 0);
+      if (ramCodeRanges.some((range) => normalized >= range.startAddress && normalized < range.endAddress)) {
+        selfModifiedRam = true;
+        if (fallbackEnabled) recordFallbackTrigger("self-modifying-ram");
+        return;
+      }
+    }
+  };
+  const coreMemory: M68kHleMemory =
+    ramCodeRanges.length > 0
+      ? {
+          read8: (address) => machine.read8(address),
+          read16: (address) => machine.read16(address),
+          read32: (address) => machine.read32(address),
+          write8: (address, value) => {
+            checkRamCodeWrite(address, 1);
+            machine.write8(address, value);
+          },
+          write16: (address, value) => {
+            checkRamCodeWrite(address, 2);
+            machine.write16(address, value);
+          },
+          write32: (address, value) => {
+            checkRamCodeWrite(address, 4);
+            machine.write32(address, value);
+          },
+        }
+      : machine;
+  const fallbackBus: M68kMemoryBus =
+    ramCodeRanges.length > 0
+      ? {
+          read8: (address) => machine.read8(address),
+          read16: (address) => machine.read16(address),
+          read32: (address) => machine.read32(address),
+          write8: (address, value) => {
+            checkRamCodeWrite(address, 1);
+            machine.write8(address, value);
+          },
+          write16: (address, value) => {
+            checkRamCodeWrite(address, 2);
+            machine.write16(address, value);
+          },
+          write32: (address, value) => {
+            checkRamCodeWrite(address, 4);
+            machine.write32(address, value);
+          },
+          isMapped: (address) => machine.isMapped(address),
+        }
+      : machine;
+  const getFallbackState = (): M68kState => {
+    if (!fallbackState) {
+      fallbackState = new M68kState(fallbackBus, {
+        exceptionMode: exceptionMode === "vector" ? "vector" : "halt",
+        traceEnabled: true,
+        traceLimit: 0,
+        maxRecordedWrites: 0,
+      });
+    }
+    return fallbackState;
+  };
+
+  const runFallbackStep = (
+    instructionAddress: number,
+    reason: string,
+    trigger: boolean,
+  ): { halt?: string; stopped?: boolean } => {
+    if (trigger) recordFallbackTrigger(reason);
+    else {
+      fallbackUsed = true;
+      fallbackEngaged = true;
+    }
+    const fb = getFallbackState();
+    syncToFallback(fb, state);
+    const beforeExceptions = fb.exceptions.length;
+    const stepResult = fb.step();
+    const fbDelta = stepResult.cycles;
+    syncFromFallback(fb, state);
+    state.steps++;
+    state.cycles += fbDelta;
+    if (fbDelta > 0) {
+      machine.tick(fbDelta);
+      capturePendingRamSnapshots();
+    }
+    for (let i = beforeExceptions; i < fb.exceptions.length; i++) {
+      const exc = fb.exceptions[i]!;
+      recordException({
+        step: state.steps,
+        frame: machine.frame,
+        cycle: state.cycles,
+        vector: exc.vector,
+        kind: exc.kind,
+        framePc: exc.pc,
+        fromPc: instructionAddress >>> 0,
+        fromSr: exc.sr,
+      });
+    }
+    fallbackInstructions++;
+    fallbackAddresses.push(instructionAddress >>> 0);
+    fallbackReasons.add(reason);
+    if (stepResult.halt === "stop" || fb.stopped) {
+      fb.stopped = false;
+      return { stopped: true };
+    }
+    if (stepResult.halt) return { halt: stepResult.halt };
+    return {};
+  };
 
   while (true) {
     if (state.steps >= maxSteps) {
@@ -339,6 +724,36 @@ export function runM68kHle(
       state.cycles += delta;
       state.steps++;
       machine.tick(delta);
+      capturePendingRamSnapshots();
+      if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+        stopReason = "frame-limit";
+        stopAddress = state.pc >>> 0;
+        break;
+      }
+      continue;
+    }
+
+    const instructionAddress = state.pc >>> 0;
+    if (fallbackEnabled && fallbackEngaged && instructionAddress >= WORK_RAM_MIRROR_START) {
+      const outcome = runFallbackStep(instructionAddress, "dynamic-ram", false);
+      if (outcome.stopped) {
+        stopped = true;
+        if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+          stopReason = "frame-limit";
+          stopAddress = state.pc >>> 0;
+          break;
+        }
+        continue;
+      }
+      if (outcome.halt) {
+        if (outcome.halt === "stop") {
+          stopped = true;
+          continue;
+        }
+        stopReason = outcome.halt;
+        stopAddress = instructionAddress;
+        break;
+      }
       if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
         stopReason = "frame-limit";
         stopAddress = state.pc >>> 0;
@@ -349,16 +764,26 @@ export function runM68kHle(
 
     const cyclesBefore = state.cycles;
     const stepsBefore = state.steps;
-    const instructionAddress = state.pc >>> 0;
+    const stateSnapshot = {
+      d: [...state.d],
+      a: [...state.a],
+      sr: state.sr,
+      pc: state.pc,
+      usp: state.usp,
+      ssp: state.ssp,
+    };
     state.halted = false;
     state.stopReason = null;
-    core.run(machine, state, { maxSteps: state.steps + 1 });
+    core.run(coreMemory, state, { maxSteps: state.steps + 1 });
     const executed = state.steps - stepsBefore;
     const delta = state.cycles - cyclesBefore;
-    if (delta > 0) machine.tick(delta);
 
     if (state.halted) {
       if (state.stopReason === "stop") {
+        if (delta > 0) {
+          machine.tick(delta);
+          capturePendingRamSnapshots();
+        }
         stopped = true;
         state.halted = false;
         state.stopReason = null;
@@ -369,14 +794,122 @@ export function runM68kHle(
         }
         continue;
       }
+      if (exceptionMode === "vector") {
+        const info = resolveCompiledException(machine, state.stopReason ?? "", instructionAddress, state.pc >>> 0);
+        if (info) {
+          if (delta > 0) {
+            machine.tick(delta);
+            capturePendingRamSnapshots();
+          }
+          if (info.extraCycles > 0) {
+            state.cycles += info.extraCycles;
+            machine.tick(info.extraCycles);
+            capturePendingRamSnapshots();
+          }
+          recordException({
+            step: state.steps,
+            frame: machine.frame,
+            cycle: state.cycles,
+            vector: info.vector,
+            kind: info.kind,
+            framePc: info.framePc,
+            fromPc: instructionAddress,
+            fromSr: state.sr & 0xffff,
+          });
+          deliverCpuException(machine, state, info.vector, info.framePc);
+          if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+            stopReason = "frame-limit";
+            stopAddress = state.pc >>> 0;
+            break;
+          }
+          continue;
+        }
+      }
+      const triggerReason = state.stopReason ?? "";
+      if (fallbackEnabled && isFallbackTrigger(triggerReason)) {
+        // Скомпилированное ядро остановилось до побочных эффектов (delta обычно 0):
+        // откатываем состояние и такты, затем исполняем инструкцию динамическим интерпретатором.
+        state.steps = stepsBefore;
+        state.cycles = cyclesBefore;
+        state.pc = stateSnapshot.pc;
+        state.sr = stateSnapshot.sr;
+        state.usp = stateSnapshot.usp;
+        state.ssp = stateSnapshot.ssp;
+        state.d = stateSnapshot.d;
+        state.a = stateSnapshot.a;
+        state.halted = false;
+        state.stopReason = null;
+        const outcome = runFallbackStep(instructionAddress, triggerReason, true);
+        if (outcome.stopped) {
+          stopped = true;
+          if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+            stopReason = "frame-limit";
+            stopAddress = state.pc >>> 0;
+            break;
+          }
+          continue;
+        }
+        if (outcome.halt) {
+          if (outcome.halt === "stop") {
+            stopped = true;
+            continue;
+          }
+          stopReason = outcome.halt;
+          stopAddress = instructionAddress;
+          break;
+        }
+        if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+          stopReason = "frame-limit";
+          stopAddress = state.pc >>> 0;
+          break;
+        }
+        continue;
+      }
+      if (delta > 0) {
+        machine.tick(delta);
+        capturePendingRamSnapshots();
+      }
       stopReason = state.stopReason ?? "halted";
       stopAddress = instructionAddress;
       break;
     }
     if (executed === 0) {
+      if (delta > 0) {
+        machine.tick(delta);
+        capturePendingRamSnapshots();
+      }
       stopReason = state.stopReason ?? "halted";
       stopAddress = instructionAddress;
       break;
+    }
+    if (exceptionMode === "vector" && (state.sr & 0x8000) !== 0) {
+      const traceFramePc = state.pc >>> 0;
+      const traceFromSr = state.sr & 0xffff;
+      // Как M68kState: trace-шаг целиком стоит 34 такта (включая инструкцию и исключение).
+      state.cycles = cyclesBefore + 34;
+      machine.tick(34);
+      capturePendingRamSnapshots();
+      recordException({
+        step: state.steps,
+        frame: machine.frame,
+        cycle: state.cycles,
+        vector: 9,
+        kind: "trace",
+        framePc: traceFramePc,
+        fromPc: instructionAddress,
+        fromSr: traceFromSr,
+      });
+      deliverCpuException(machine, state, 9, traceFramePc);
+      if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
+        stopReason = "frame-limit";
+        stopAddress = state.pc >>> 0;
+        break;
+      }
+      continue;
+    }
+    if (delta > 0) {
+      machine.tick(delta);
+      capturePendingRamSnapshots();
     }
     if (options.maxFrames !== undefined && machine.frame >= options.maxFrames) {
       stopReason = "frame-limit";
@@ -385,6 +918,7 @@ export function runM68kHle(
     }
   }
 
+  capturePendingRamSnapshots();
   const halted = stopReason !== "step-limit" && stopReason !== "cycle-limit" && stopReason !== "frame-limit";
   const warnings = [...machine.summary().warnings];
   if (options.captureAudio === true) {
@@ -392,6 +926,41 @@ export function runM68kHle(
   }
   warnings.push("HLE CPU cycles and VDP timing are approximate (deterministic estimate, not hardware-accurate)");
   if (interruptsTruncated) warnings.push(`interrupt records truncated to ${maxInterruptRecords} record(s)`);
+  if (exceptionsTruncated) warnings.push(`exception records truncated to ${maxExceptionRecords} record(s)`);
+  if (selfModifiedRam) {
+    warnings.push("RAM code was modified at runtime; dynamic interpretation (fallback) is required for self-modifying code");
+  }
+  if (fallbackUsed) {
+    warnings.push(
+      `Fallback dynamic interpretation used for ${fallbackInstructions} instruction(s) at ${new Set(fallbackAddresses).size} address(es) (${[...fallbackReasons].sort().join(", ")})`,
+    );
+  }
+
+  const fallbackReport: M68kHleFallbackReport = {
+    enabled: fallbackEnabled,
+    used: fallbackUsed,
+    instructions: fallbackInstructions,
+    reasons: [...fallbackReasons].sort(),
+    triggers: Object.fromEntries([...fallbackTriggerCounts.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    addresses: [...new Set(fallbackAddresses)].sort((a, b) => a - b),
+    ranges: mergeAddressRanges(fallbackAddresses),
+    selfModifiedRam,
+  };
+
+  let audio: M68kHleAudioCapture | undefined;
+  if (options.captureAudio === true) {
+    const capture = machine.sound.getAudioCapture();
+    if (capture) {
+      const bytes = pcmCaptureSha256(capture.pcm);
+      audio = {
+        sampleRate: capture.sampleRate,
+        channels: 2,
+        frames: capture.pcm.length / 2,
+        bytes: bytes.length,
+        sha256: sha256Hex(bytes),
+      };
+    }
+  }
 
   return {
     entryPoint,
@@ -421,5 +990,10 @@ export function runM68kHle(
     vdpFrames: machine.capturedFrames.map((frame) => ({ ...frame })),
     machine: machine.summary(),
     warnings,
+    ramSnapshots,
+    exceptions,
+    exceptionsTruncated,
+    fallback: fallbackReport,
+    ...(audio ? { audio } : {}),
   };
 }

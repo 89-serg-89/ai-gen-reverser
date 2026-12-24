@@ -97,7 +97,25 @@ describe("CLI recompile (11.1 AOT)", () => {
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toMatch(/Linked core \(recompile --link\): 1 function/);
     expect(run.stdout).toMatch(/HLE run: 1 frame\(s\), \d+ step\(s\), \d+ cycle\(s\), stop=frame-limit/);
+    expect(run.stdout).toMatch(/exceptions=0/);
+    expect(run.stdout).toMatch(/HLE fallback: used=false, instructions=0, reasons=none, selfModifiedRam=false/);
     expect(run.stdout).toMatch(/HLE state: pc=0x/);
+
+    const vectorRun = runCli(["recompile", loopPath, "--link", "--run", "1", "--no-ram-discovery", "--vector", "--no-fallback"]);
+    expect(vectorRun.status, vectorRun.stderr).toBe(0);
+    expect(vectorRun.stdout).toMatch(/HLE run: 1 frame\(s\).*exceptions=0/);
+
+    const vectorWithoutRun = runCli(["recompile", loopPath, "--link", "--vector"]);
+    expect(vectorWithoutRun.status).toBe(1);
+    expect(vectorWithoutRun.stderr).toMatch(/--vector is only used with --run/);
+
+    const fallbackWithoutRun = runCli(["recompile", loopPath, "--link", "--no-fallback"]);
+    expect(fallbackWithoutRun.status).toBe(1);
+    expect(fallbackWithoutRun.stderr).toMatch(/--no-fallback is only used with --run/);
+
+    const vectorWithoutLink = runCli(["recompile", loopPath, "--vector"]);
+    expect(vectorWithoutLink.status).toBe(1);
+    expect(vectorWithoutLink.stderr).toMatch(/--vector is only used with --link --run/);
 
     const missingLink = runCli(["recompile", loopPath, "--run", "1"]);
     expect(missingLink.status).toBe(1);

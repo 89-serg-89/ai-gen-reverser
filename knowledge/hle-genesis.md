@@ -1,21 +1,22 @@
-# HLE-устройства Genesis и исполнитель рекомпилированного ядра (Этап 11.3)
+# HLE-устройства Genesis и исполнитель рекомпилированного ядра (Этап 11.3–11.4)
 
 Модули `services/extractor/src/core/`:
 
 - `hle-genesis.ts` — детерминированная HLE-модель Sega Genesis для рекомпилированного ядра: адресное пространство 68k, VDP/звук/контроллеры, контроллер прерываний (`HleInterruptController`), цикловые таймеры (`HleTimerController`) и покадровая синхронизация (`GenesisHleSystem`).
-- `m68k-hle-runtime.ts` — исполнение TS/WASM-ядра из `m68k-linked-core`/`m68k-ir` поверх HLE-системы: доставка прерываний по маске SR, `STOP` с пробуждением, границы кадров/ввод, лимиты и детерминированный результат прогона (`runM68kHle`).
+- `m68k-hle-runtime.ts` — исполнение TS/WASM-ядра из `m68k-linked-core`/`m68k-ir` поверх HLE-системы: доставка прерываний по маске SR, `STOP` с пробуждением, границы кадров/ввод, лимиты и детерминированный результат прогона (`runM68kHle`); с 11.4 — векторные исключения (`exceptionMode: "vector"`), запасная динамическая интерпретация (`fallback`), снимки RAM (`captureRamFrames`) и аудио-отпечаток (`audio`). Подробности 11.4 — `knowledge/m68k-equivalence.md`.
 
 Модули браузерно-безопасны (без Node-builtins), такты CPU приближённые — как у `M68kState`/`runM68kEmulator`.
 
 ## CLI
 
 ```bash
-node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal]
+node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal] [--vector] [--no-fallback]
 ```
 
-- `--run <frames>` (1..600) только с `--link`: после компиляции `linked-core` загружает его WASM-модуль и исполняет на HLE-системе, печатает `HLE run: ...` / `HLE state: ...` и предупреждения; файлы прогона не пишутся (артефакты ядра пишутся как обычно в `workspace/extracted/<slug>/core/`). Лимит шагов CLI — эвристика `min(20_000_000, max(100_000, frames * 250_000))`, поэтому на медленном коде возможен честный `stop=step-limit`.
+- `--run <frames>` (1..600) только с `--link`: после компиляции `linked-core` загружает его WASM-модуль и исполняет на HLE-системе, печатает `HLE run: ...` / `HLE state: ...` / `HLE fallback: ...` и предупреждения; файлы прогона не пишутся (артефакты ядра пишутся как обычно в `workspace/extracted/<slug>/core/`). Лимит шагов CLI — эвристика `min(20_000_000, max(100_000, frames * 250_000))`, поэтому на медленном коде возможен честный `stop=step-limit`.
 - `--region ntsc|pal` только с `--run` (по умолчанию `ntsc`).
-- API: `runM68kHle(rom, core, options)`; адаптеры `createM68kHleCoreFromModule` (TS-модуль) и `createM68kHleCoreFromWasm` (`loadM68kWasmModule`).
+- `--vector` (только с `--run`) — векторная доставка исключений CPU вместо halt по умолчанию; `--no-fallback` (только с `--run`) — отключить запасную динамическую интерпретацию.
+- API: `runM68kHle(rom, core, options)`; адаптеры `createM68kHleCoreFromModule` (TS-модуль) и `createM68kHleCoreFromWasm` (`loadM68kWasmModule`); опции 11.4: `exceptionMode`, `fallback`, `ramCodeRanges`, `captureRamFrames`, `maxExceptionRecords`.
 
 ## Адресное пространство и HLE-устройства
 
@@ -63,11 +64,20 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 - `initialRegisters.sr` с переключением S и `ssp`/`usp` при инициализации переключает активный `a7`; `maxInterruptRecords` усекает `interrupts[]` с `interruptsTruncated` и предупреждением.
 - Линкер (`m68k-linked-program.ts`) считает инструкцию после `STOP` достижимой (возврат по `RTE` из обработчика), поэтому цикл `STOP; BRA` линкуется целиком.
 
-## Ограничения 11.3
+## Исключения и fallback (11.4)
 
-- Векторная доставка исключений самим скомпилированным ядром (`TRAP`, `TRAPV`, `CHK`, `ILLEGAL`, `LINE-A/F`, `DIV0`, address error, привилегии/trace) не реализована: ядро по-прежнему останавливается на этих случаях (`exceptionMode`/fallback — 11.4). Рантайм доставляет только аппаратные прерывания (VDP/таймеры) и обрабатывает `STOP`/`RTE`.
+- `exceptionMode: "halt"` (по умолчанию) останавливает прогон на `trap`/`illegal`/`line-a`/`line-f`/`division-by-zero`. `exceptionMode: "vector"` доставляет 6-байтный кадр (SR + PC) по таблице векторов: `TRAP #n` → `32+n`, `TRAPV` → 7, `CHK` → 6, `ILLEGAL` → 4, `LINE-A` → 10, `LINE-F` → 11, деление на 0 → 5 (+30 тактов к 4 halt-тактам бэкендов = 34); trace (`SR.T`) после не-halt инструкции → 9 (34 такта на шаг, как у `M68kState`); из user-режима стек переключается на SSP, маска прерываний SR сохраняется. Журнал `exceptions[]` (`maxExceptionRecords`, по умолчанию 1000) и `exceptionsTruncated`.
+- `fallback` (по умолчанию true): при `out-of-range`/`indirect-bounds`/`unsupported-opcode` (и записи в диапазоны `ramCodeRanges`) состояние откатывается к началу инструкции и исполняется полным `M68kState` (`m68k-emulator.ts`) на той же HLE-шине; после включения fallback RAM-адреса (`0xE00000..0xFFFFFF`) исполняются динамически, ROM-адреса снова пробуют скомпилированное ядро. Результат содержит `fallback: { enabled, used, instructions, reasons[], triggers, addresses[], ranges[], selfModifiedRam }` и автоматические предупреждения; `fallback: false` возвращает halt-поведение. `ramCodeRanges` — RAM-функции связанного ядра (проверяются и зеркала `0xE00000..`).
+- `captureRamFrames`: для каждого кадра оракула `f` снимается `ramSnapshots[] = { frame: f, hleFrame, size: 65536, sha256, base64 }`, когда `machine.frame >= f + 1`.
+- `captureAudio: true` добавляет `audio: { sampleRate, channels: 2, frames, bytes, sha256 }` (little-endian Int16LE stereo PCM синтезатора).
+- Линкер после `TRAP`/`ILLEGAL`/`LINE-A`/`LINE-F` продолжает обход по fallthrough (как после `STOP`); авто-векторы `TRAP #n` > 31 подключаются через `extraEntryPoints` либо исполняются fallback'ом.
+
+## Ограничения 11.4
+
+- Векторная доставка compiled-ядра покрывает `TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0` и `trace`; `address-error` compiled-ядра всегда останавливает прогон (fallback его не перехватывает), привилегии compiled-ядро не проверяет; динамический `M68kState` (если fallback уже включён другим триггером) реализует `address-error` (14-байтный кадр) и trace полностью.
 - HLE-таймеры — универсальные цикловые источники; отдельные YM2612 Timer A/B остаются внутренней sample-based моделью `GenesisSound` и не поднимают линию IRQ 68k (на железе они идут в Z80).
 - Такты инструкций, H/V-тайминги VDP и sample-based звук приближённые; нет растровых эффектов на субстрочной точности, PCM-захват только при `captureAudio`.
 - Контроллеры — сырые байты (без сериализации 3/6-кнопочного протокола TH/TH-пульсаций), сохранения/регионы/6-button — этап 12.3.
-- HLE-рантайм исполняет только статически декодированный IR-код; самомодифицирующийся код, RAM-код без оверлея/обнаружения и неподдерживаемые кодировки — ограничения 11.2/11.4.
+- Запасная интерпретация отслеживает самомодификацию RAM-кода только при переданных `ramCodeRanges`; нулевое первое слово RAM-кода и неподдерживаемые кодировки не декодируются статически, но исполняются динамически.
+- Дифференциальная эквивалентность (`equivalence`), формат отчёта и ограничения — `knowledge/m68k-equivalence.md`.
 - Артефакт «точное ядро» в Base Pack и карта реализаций диспетчера — этап 11.5.

@@ -47,6 +47,7 @@
 - **Dev-only эталон и дифференциальный стенд**
   - [`oracle`](#oracle) — Dev-only headless-эталон Genesis Plus GX (WASM, некоммерческая лицензия, в продукт не входит)
   - [`diff-bench`](#diff-bench) — Дифференциальный стенд «наш эмулятор vs эталон»: кадры, RAM-diff, PCM-diff с выравниванием, кэш трасс
+  - [`equivalence`](#equivalence) — Дифференциальная эквивалентность рекомпилированного ядра на HLE против оракула на скриптах и fuzz-сценариях
   - [`corpus`](#corpus) — Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры
 - **Прочее**
   - [`search-knowledge`](#search-knowledge) — Поиск по базе знаний knowledge/ (детерминированный RAG, без LLM и ROM)
@@ -419,7 +420,7 @@ node dist/index.js full-reverse "./workspace/roms/dune/Dune - The Battle for Arr
 ### recompile
 
 ```bash
-node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal]
+node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal] [--vector] [--no-fallback]
 ```
 
 AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
@@ -430,9 +431,9 @@ AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефак
 
 Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).
 
-`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`.
+`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, `HLE fallback: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. `--vector` — векторная доставка исключений CPU по таблице векторов (TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0/trace) вместо halt; `--no-fallback` отключает запасную динамическую интерпретацию нестатических случаев (RAM-код/неизвестные адреса/самомодификация); оба только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`, `knowledge/m68k-equivalence.md`.
 
-Ограничения 11.2/11.3: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); в скомпилированном ядре TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 и address-error пока останавливают прогон (векторная доставка исключений ядра — следующий шаг/fallback), а HLE-рантайм доставляет прерывания и будит STOP; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`.
+Ограничения 11.4: при `exceptionMode: "halt"` (по умолчанию) TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 по-прежнему останавливают прогон, а address-error/привилегии/trace compiled-ядра не доставляются векторами (динамический fallback использует полный `M68kState` и умеет address-error/trace); fallback включается автоматически при `out-of-range`/`indirect-bounds`/`unsupported-opcode` и записи в известный RAM-код, помечает адреса/диапазоны/причины и предупреждает; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`, `knowledge/m68k-equivalence.md`.
 
 Примеры:
 
@@ -442,6 +443,7 @@ node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arraki
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x200 100 --output extracted/dune/core
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --max-functions 512
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --run 2 --region ntsc
+node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --run 2 --vector
 ```
 
 ## Авторазбор без конфига
@@ -681,6 +683,25 @@ node dist/index.js diff-bench <rom-path> [frames] [--input <file>] [--snapshot a
 ```bash
 node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --snapshot 0,59 --output extracted/dune/diff-bench.json
 node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 120 --input workspace/scripts/input.json --no-cache --output extracted/dune/diff-bench-120.json
+```
+
+### equivalence
+
+```bash
+node dist/index.js equivalence <rom-path> [frames] [--input <file>]... [--no-fuzz | --fuzz n] [--seed n] [--snapshot a,b] [--region ntsc|pal] [--max-steps n] [--no-audio] [--output <path>]
+```
+
+Дифференциальная эквивалентность рекомпилированного ядра на HLE против оракула на скриптах и fuzz-сценариях
+
+Линкует ROM (`compileLinkedCore`), загружает WASM-ядро и для каждого сценария исполняет его на HLE-модели Genesis (`exceptionMode: "vector"`, fallback включён) параллельно с оракулом Genesis Plus GX на тех же кадрах/вводе: сценарий `idle`, `--input`-скрипты RetroPad (до 16, JSON того же формата, что у `oracle`/`diff-bench`) и детерминированные fuzz-сценарии (по умолчанию 2, `--fuzz n` 1..32, `--seed 0..4294967295`, `--no-fuzz`). Сравнивает SHA-256 кадров VDP, RAM-снимки (`--snapshot a,b` в кадровой нумерации оракула; HLE-снимок берётся после кадра oracleFrame+1), аудио-отпечатки (`--no-audio` отключает захват) и фиксирует доставленные исключения/fallback.
+
+Пишет версионируемый отчёт `m68k-equivalence` v1 (zod-валидация, `contentHash`, `summary` с долями совпадения кадров/RAM, вердикты `equivalent`/`partial`/`divergent`, `mismatches` с причинами) только в `workspace/extracted/` (по умолчанию `workspace/extracted/<slug>/analysis/equivalence.json`); ROM/`--input` — только из `workspace/`. Код 0 при любом вердикте, 1 — ошибка опций/путей/недоступный оракул. Подробности — `knowledge/m68k-equivalence.md`.
+
+Примеры:
+
+```bash
+node dist/index.js equivalence "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 30 --snapshot 0,29 --output extracted/dune/equivalence.json
+node dist/index.js equivalence "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --input workspace/scripts/input.json --fuzz 4 --seed 7 --no-audio
 ```
 
 ### corpus

@@ -1619,8 +1619,10 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
           if (inst.isCall) fallthrough();
           continue;
         }
-        if (inst.kind === "stop") {
-          // STOP возобновляется по прерыванию с адреса следующей инструкции (этап 11.3).
+        if (inst.kind === "stop" || inst.kind === "trap" || inst.kind === "illegal" || inst.kind === "exception") {
+          // STOP возвращается по прерыванию с адреса следующей инструкции (11.3).
+          // TRAP/ILLEGAL/LINE-A/F: обработчик исключения возвращает управление по RTE на следующую
+          // инструкцию (TRAP) либо после сдвига PC обработчиком (ILLEGAL/LINE-A/F, 11.4).
           fallthrough();
           continue;
         }
@@ -1628,9 +1630,6 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
           inst.kind === "rts" ||
           inst.kind === "rte" ||
           inst.kind === "rtr" ||
-          inst.kind === "trap" ||
-          inst.kind === "illegal" ||
-          inst.kind === "exception" ||
           inst.kind === "unsupported"
         ) {
           continue;
