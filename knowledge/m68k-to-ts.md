@@ -283,4 +283,4 @@ length/source/destination, регистры `0x80..0x9F`) полезно све�
    проверка фрагментов TS и синтаксиса через `typescript.transpileModule`).
 3. Для новых режимов адресации расширьте `parseM68kOperand` и `eaExpression`;
    при изменении формата вывода r2 добавьте пример в тесты парсера.
-4. Обновите `knowledge/m68k-to-ts.md` и, при необходимости, `AGENTS.md`.
+4. Обновите `knowledge/m68k-to-ts.md` (и таблицу `knowledge/README.md`, если добавлен новый файл); описания этапов в `AGENTS.md`/`README.md` не ведутся.

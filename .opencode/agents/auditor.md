@@ -6,7 +6,7 @@ permissions:
     resource: "*"
     effect: deny
   - action: edit
-    resource: "docs/review-*.md"
+    resource: "docs/process/audit-*.md"
     effect: allow
   - action: shell
     resource: "*"
@@ -29,12 +29,12 @@ permissions:
 
 ## Протокол
 
-1. Прочитай README.md, ROADMAP.md, AGENTS.md, package.json, tsconfig.json, Dockerfile, docker-compose.yml.
-2. Прочитай src/core/_, src/tools/_, src/agents/_, src/types/_, tests/_, knowledge/_.
-3. Оценивай в рамках философии проекта: конвейер извлечения знаний, НЕ эмулятор и НЕ полная трансляция ROM. Не предлагай «переписать всё с нуля».
+1. Прочитай README.md, ROADMAP.md, docs/history.md, docs/architecture.md, docs/cli.md, AGENTS.md, package.json, tsconfig.json, Dockerfile, docker-compose.yml.
+2. Прочитай packages/*/src, services/{extractor,studio,builder}/src, src/, tests/, knowledge/, workspace/games-configs/.
+3. Оценивай в рамках философии проекта: конвейер извлечения знаний и сборка браузерного ремейка, а не продукт-эмулятор. Встроенный эмулятор/оракул — инструменты валидации в Extractor. Не предлагай «переписать всё с нуля».
 4. Проверяй заявления по коду, а не по зачёркиваниям в ROADMAP.
 5. Прогони npm test и npm run typecheck, учти результат.
-6. Код не меняй. Единственный файл, который создаёшь — docs/audit-opencode-{timestamp}.md.
+6. Код не меняй. Единственный файл, который создаёшь — docs/process/audit-opencode-{timestamp}.md.
 7. Проверяй так же юридические моменты, что б в репозиторий не просачивались авторские права
 
 ## Структура отчёта (markdown)

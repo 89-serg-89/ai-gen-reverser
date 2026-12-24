@@ -1,0 +1,85 @@
+# Архитектура
+
+Документ описывает устройство монорепозитория, контракты Base Pack / Project и границы сервисов. Технические форматы и ограничения подсистем — в [knowledge/README.md](../knowledge/README.md), команды — в [cli.md](cli.md), план развития — в [ROADMAP.md](../ROADMAP.md), история выполненных этапов — в [history.md](history.md).
+
+## Поток данных
+
+```text
+ROM (.gen) ──► Extractor ──► Base Pack (неизменяемая база) ──► Studio/Project (слои правок) ──► Builder (Base + Project) ──► Remake Pack + статический рантайм
+                (только здесь     remake/base/base.json +             remake/project.json              remake/pack.json +            extracted/<game>/remake/web/
+                 есть ROM)        remake/base/assets/...             + remake/assets/...               remake/assets/...            (index.html, runtime.js, build.json)
+```
+
+- **Extractor** (`services/extractor`) — единственный сервис, знающий про ROM, radare2, LLM и встроенный эмулятор: инструменты извлечения, агенты, оракул и трассы, авторазбор без конфига (`code-map`, `data-map`, `extract-vdp-assets`).
+- **Studio** (`services/studio`) — просмотрщик ассетов, игровые адаптеры (`games/`), `StudioProjectSession` (слои Project поверх неизменяемой Base Pack), регрессии/аудит (`validation.ts`). Не импортирует Extractor и не содержит ROM-полей.
+- **Builder** (`services/builder`) — экспорт Remake Pack, сборка «Base + Project» (`assembleRemakePack`), статическая Vite-сборка браузерного рантайма.
+- **Runtime** (`packages/runtime`) — общий браузерный движок без Node-зависимостей: рендер Canvas 2D, звук (детерминированный синтезатор YM2612/SN76489/DAC + `AudioEngine`), ввод, `GameRuntime`, хуки. M68k-логику не исполняет (`getLogicState()` → `null`).
+- **SDK** (`packages/sdk`) — `createModHost`: чтение сущностей/событий/ассетов, безопасная регистрация хуков.
+
+## Монорепозиторий и границы
+
+npm workspaces (`packages/*`, `services/*`). Направленный граф импортов:
+
+```text
+contracts ← runtime ← sdk
+extractor → { contracts, runtime }
+studio    → { contracts, runtime, sdk }
+builder   → { contracts, runtime, sdk, studio }
+```
+
+| Пакет / сервис | Назначение | Ключевые модули |
+| --- | --- | --- |
+| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `project`, `mods`, `content-hash` |
+| `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop` | `core/audio-synth`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
+| `packages/sdk` (`@ai-gen-reverser/sdk`) | SDK модификаций v0 | `mod-host` |
+| `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор: агенты, инструменты, декодеры, VDP/звук/эмулятор, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` |
+| `services/studio` (`@ai-gen-reverser/studio`) | игры, проекты, просмотрщик, регрессии | `games/*`, `project-session`, `validation`, `server`, `pages`, `types` |
+| `services/builder` (`@ai-gen-reverser/builder`) | экспорт и сборка | `remake-export`, `remake-assemble`, `remake-build`, `remake-mods-bundle` |
+
+Корневой `src/index.ts` — CLI-композиция (может импортировать всё). Сборка — `tsc -b tsconfig.json` (project references), импорты между пакетами только через `@ai-gen-reverser/<pkg>/<file>.js`, внутри пакета — относительные с `.js`. Жёсткие границы (граф импортов, отсутствие Node-builtins в браузерных пакетах, владение файлами) проверяет `tests/boundaries.test.ts` (`npm run check:boundaries`); сценарии Studio — `tests/separation.test.ts`.
+
+## Base Pack v2
+
+`packages/contracts/src/base-pack.ts`, `content-hash.ts`; тесты — `tests/base-pack.test.ts`.
+
+- `BasePack` (`schemaVersion: 2`): `game`, `title?`, `contentHash`, вложенный `remake` (текущий Remake Pack), `assets[]` со стабильными ID, `core` (точное ядро: режим/артефакт/функции/память), `openLogic` (переписанная читаемая логика), `markup` (`entities/functions/bindings/hooks`), `traces[]` (эталонные трассы/отпечатки), `quality` (паспорт качества A/B/C/D: метрики, возможности, проверки, пробелы) и `warnings`.
+- Стабильные ID (`<kind>:<value>`, например `rom:0x000EC0`, `scene:title`, `asset:level:...`) и `contentHash` (канонический JSON + SHA-256) обязательны для элементов и верхнего уровня. `sealBasePack` пересчитывает хеши, `validateBasePack`/`parseBasePack` проверяют схему, ссылки, уникальность ID и целостность хешей.
+- `buildBasePackFromRemakePack(remake, options?)` строит Base Pack из текущего Remake Pack: ID/хеши ассетов, разметка и открытая логика из `logic.functions`, базовая оценка паспорта качества. ROM/`romPath` в Base Pack не попадают.
+
+## Project: слои правок поверх Base
+
+`packages/contracts/src/project.ts`; тесты — `tests/project.test.ts`.
+
+- `Project` (`schemaVersion: 1`): `id`, `name`, `game`, `version` (semver), `base` (привязка к `contentHash`/`game` Base Pack), `provenance` (`source: manual|extractor|llm|import|template|sdk`), `layers[]`, `conflictPolicy` (`onConflict: error|first-wins|last-wins` + явные `resolutions`) и `contentHash`. ROM-полей нет.
+- Слои: `assets`, `data`, `bindings`, `hooks`, `overrides`, `patches`, `new`. У каждого `id`, `kind`, `name`, `version`, `enabled`, `order`, `provenance`, `contentHash` и типизированные `changes[]` с `targetId` — стабильным ID базы, а не позицией в массиве. `assets` — `replace/remove`; `data` — `set/patch/delete`; `bindings` — `set/remove`; `hooks` — `set/remove`; `overrides` — `replace` (код/ассет + контракт `inputs`/`outputs`/`preservesMemory`); `patches` — TS/diff/text-патч; `new` — создание новых элементов.
+- `sortProjectLayers` / `resolveProjectPlan`: порядок `assets → data → bindings → hooks → overrides → patches → new`, внутри вида — `order`, затем `id`; `enabled: false` исключаются. Конфликт — пересечение активных слоёв по `(kind, targetId)` (включая дубли нового ID); разрешается явным `resolutions`, иначе политикой. `error` оставляет конфликт неразрешённым (`ok: false`), `first-wins`/`last-wins` выбирают слой по порядку применения.
+- `StudioProjectSession` (`services/studio/src/project-session.ts`): неизменяемая deep-freeze Base Pack + `addLayer`/`updateLayer`/`removeLayer`/`setConflictPolicy`/`plan`/`rebase`, пересчёт `contentHash`; `rebaseProjectToBase` — перебазирование при изменении базы.
+
+## Сборка «Base + Project»
+
+- `assembleRemakePack({ base, project?, baseDirAbs })` (`services/builder/src/remake-assemble.ts`) проверяет совместимость Project с базой, применяет план слоёв к `base.remake` и байтам базовых ассетов; неразрешённые конфликты, неизвестные цели/ассеты и удаление ссылаемого ассета — ошибка. Возвращает `{ pack, files, plan, report }`.
+- `exportRemakePack` (`services/builder/src/remake-export.ts`) пишет неизменяемую базу `remake/base/base.json` + `remake/base/assets/...`, затем применяет Project (явный `--project` или дефолтный `remake/project.json`, создаваемый при первом экспорте и автоматически перебазируемый при изменении базы) и пишет итоговые `remake/pack.json` + `remake/assets/...`. Переизвлечение не уничтожает правки; несовместимый явный проект отклоняется.
+- `buildRemakeWeb` (`services/builder/src/remake-build.ts`) собирает самодостаточный `extracted/<game>/remake/web/{index.html,runtime.js,build.json}`: Vite IIFE-бандл со встроенными паком и ассетами (data URL), детерминированный вывод, проверки путей/symlink, без ROM/Node/сети. `build.json` (`schemaVersion: 1`) содержит `packSha256`, `embedded`, `index`/`runtime` и секции `base`/`project`.
+- Тесты: `tests/base-project-assembly.test.ts`, `tests/base-project-export.test.ts`, `tests/remake-build.test.ts`.
+
+## SDK v0 и хуки
+
+- `packages/contracts/src/mods.ts` — белый список точек хуков `MOD_HOOK_REGISTRY`/`MOD_HOOK_POINTS`: `input:before`, `frame:before`, `frame:after`, `entity:spawn`, `entity:damage:before/after`, `entity:defeated`, `phase:enter`. Виды `before`/`after`; `replace` зарезервирован и запрещён. Схемы `remakeModHookSchema`/`remakeModsSchema`, секция `RemakePack.mods?: { hooks, warnings }` (уникальные `id`, `asset` в `assets[]`).
+- `packages/sdk/src/mod-host.ts` — `createModHost({ pack, assets?, handlers? })` → `RemakeModHost`: `entities.all/get/player/byFaction/count` (замороженные снимки), `events.on(type|"*")` с изоляцией ошибок слушателей, `assets.list/has/info/resolve`, `registerHook`/`validateModHookRegistration` (валидация точки/вида/функции, запрет дублей и регистрации во время dispatch, ошибки обработчика отключают только его, порядок детерминирован), автозагрузка `pack.mods.hooks`.
+- Runtime: `packages/runtime/src/remake/game-hooks.ts` — типы снимков/payload'ов и `GameHookDispatcher`; `GameRuntime` принимает `{ hooks }`, вызывает точки в объявленных местах и предоставляет управляемые мутации (`setInputMask`, `updateEntity`, `setEntityStat`, `setVariable`, `setAmount`) без произвольного доступа к внутренностям движка.
+- Сборка: `assembleRemakePack` переносит применённые hooks в `pack.mods.hooks`; `createRemakeModsVitePlugin` (`services/builder/src/remake-mods-bundle.ts`) генерирует `virtual:remake-mods` и компилирует каждый `handler`/`asset` в отдельный виртуальный TS-модуль `virtual:remake-hook-<n>` (без `eval`, совместимо с CSP `script-src 'self'`). Плагин подключён в `buildRemakeWeb`, `scripts/build-web.mjs` и `tests/helpers/headless-remake.ts`.
+- Код хука — доверенный TS-код проекта, исполняется с правами страницы (песочницы нет); безопасность ограничена белым списком точек, валидацией регистрации/мутаций и изоляцией ошибок. Тесты — `tests/sdk-v0.test.ts`.
+
+## Dev-only оракул и трассы
+
+- **Оракул** — внешний dev-инструмент Genesis Plus GX (libretro core в WASM, некоммерческая лицензия), пакет `romdev-core-gpgx@0.15.3`. **Не входит** в `package.json`/`package-lock.json`/`Dockerfile`/CI-установку/продукт/Remake Pack/Base Pack/браузерную сборку; ставится локально в gitignored `workspace/oracle/` (`npm run oracle:install`) или подключается через `ORACLE_PACKAGE_PATH`. Пин версии/хешей/лицензии — `services/extractor/src/oracle/oracle-spec.ts`; импортируется динамически только из `services/extractor/src/oracle/`. Границы закреплены `tests/boundaries.test.ts`.
+- **Трассы:** `HardwareTrace` (`core/hardware-trace.ts`, `schemaVersion: 1`) — версионируемый формат дельт VDP/звука, ввода, снимков RAM и покрытия кода; интегрирован в `runM68kEmulator`/`EmulatorStateTool` и оракул (`--trace`). Дифференциальный стенд — `oracle/differential-bench.ts` (кэш эталонных трасс в gitignored `workspace/traces/`), корпусный прогон — `oracle/corpus.ts`. Это dev/диагностические артефакты в `workspace/extracted/` и `workspace/traces/`, они не коммитятся и в продукт не входят.
+- Документация: `knowledge/oracle.md`, `knowledge/hardware-trace.md`, `knowledge/differential-bench.md`, `knowledge/corpus.md`.
+
+## Инварианты и безопасность
+
+- Внешние процессы — только `execFile` с argv, никогда `exec` со строкой; `r2` — только для файлов `workspace/` (command-policy).
+- Инструменты и CLI пишут только в `workspace/extracted/` (кэш трасс — в `workspace/traces/`) через path-guard + проверку symlink; входные ROM/скрипты — только из `workspace/`.
+- Веб-сервер Studio отдаёт файлы только из `workspace/extracted/` с защитой от traversal/symlink, экранированием HTML и отдельной CSP для статического рантайма `/remake/<game>/`.
+- ROM, байты реальных ассетов, `workspace/extracted/`, `workspace/oracle/`, `workspace/traces/`, `workspace/test-suites/` не коммитятся; golden-векторы — только метаданные (длины/SHA-256).
+- Числа, адреса и отчёты — детерминированный рендер, не LLM; ответы LLM валидируются zod.

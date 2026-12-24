@@ -37,6 +37,8 @@
     "play": "npm run build && node dist/index.js play",
     "oracle": "node dist/index.js oracle",
     "oracle:install": "npm run build && node scripts/fetch-oracle.mjs",
+    "docs:cli": "npm run build && node scripts/gen-cli-doc.mjs",
+    "docs:check": "npm run build && node scripts/gen-cli-doc.mjs --check",
     "fetch:m68000-tests": "node scripts/fetch-m68000-vectors.mjs",
     "build:web": "npm run build && node scripts/build-web.mjs",
     "test": "vitest run",

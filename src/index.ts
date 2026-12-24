@@ -61,6 +61,7 @@ import { runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.j
 import { parseHardwareTraceJson, stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
 import * as crypto from "crypto";
 import type { VdpRegion } from "@ai-gen-reverser/extractor/core/vdp.js";
+import { renderAdvancedHelp, renderBasicHelp } from "./cli-commands.js";
 
 config();
 
@@ -102,108 +103,7 @@ const KNOWN_COMMANDS = new Set([
 ]);
 
 function printUsage(advanced = false): void {
-  if (advanced) {
-    console.log(`
-AI Genesis Reverser - Advanced commands
-
-Usage:
-  node dist/index.js inspect <rom-path>
-  node dist/index.js extract-graphics <rom-path>
-  node dist/index.js extract-sprites <rom-path> [sprite-name]
-    (Этап 7.2: спрайты graphics.sprites из конфига → PNG-атлас + JSON в extracted/<game>/graphics/sprites/)
-  node dist/index.js extract-levels <rom-path> [level-name]
-    (Этап 7.3: тайловые уровни levels из конфига → JSON + PNG-превью в extracted/<game>/levels/)
-  node dist/index.js extract-palette <rom-path> [address colorCount] [outputPath]
-    (без address — segments из graphics.titleScreen.paletteSegments в games-configs/<game>.json)
-  node dist/index.js extract-sounds <rom-path>
-    (Этап 4.1: детекция Z80-драйвера GEMS/SMPS/custom)
-  node dist/index.js extract-midi <rom-path> [track-name] [output-path]
-    (Этап 4.2: MIDI из sounds.music.<track-name> конфига; по умолчанию mainTheme -> main_theme.mid)
-  node dist/index.js extract-music <rom-path> [track-name]
-    (Этап 4.3: SoundHunterAgent — все треки sounds.music или LLM-поиск банка/трека)
-  node dist/index.js extract-audio <rom-path> [track-or-sfx-name]
-    (Этап 7.4: FM/PSG/PCM-патчи + SFX/60Hz-треки → SoundBank JSON и WAV-рендер в extracted/<game>/sounds/)
-  node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
-    (Этап 5.1: детерминированный M68k → TypeScript для функции по адресу)
-  node dist/index.js analyze-logic <rom-path> [function-name]
-    (Этап 5.2: TeamLead + LogicAnalyzerAgent — ключевые функции из logic.functions / LLM / сигнатур ROM; Этап 7.5: пишет logic/program.json)
-  node dist/index.js analyze-gameplay <rom-path>
-    (Этап 7.5: GameplayAnalyzerAgent — сущности/статы/таблицы/начальное состояние из gameplay/logic.data → extracted/<game>/gameplay/gameplay.json)
-  node dist/index.js extract-data-table <rom-path> [table-name]
-    (Этап 7.5: DataTableTool — таблицы logic.data.tables из ROM → extracted/<game>/logic/data_tables.json)
-  node dist/index.js full-reverse <rom-path>
-    (Этап 5.3: инспекция + графика + звук + логика → extracted/<game>/report.md и manifest.json)
-  node dist/index.js extract-all <rom-path>
-    (вся распаковка одной командой: full-reverse + спрайты graphics.sprites + уровни levels + gameplay + экспорт Remake Pack)
-  node dist/index.js search-knowledge <query...>
-    (Этап 6.2: поиск по базе знаний knowledge/ — RAG без LLM, ROM не требуется)
-  node dist/index.js oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--trace] [--output path] [--input file]
-    (Этап 9.1/9.5: dev-only headless-эталон Genesis Plus GX (WASM, не входит в продукт): кадры/звук/RAM/VRAM + HardwareTrace)
-  node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
-    (Этап 6.3: запуск M68k-эмулятора на N инструкций для проверки гипотез; по умолчанию reset PC, 1000 шагов)
-  node dist/index.js hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]
-    (Этап 9.5: версионируемый HardwareTrace — дельты VDP/звука, ввод, снимки RAM, покрытие кода)
-  node dist/index.js diff-bench <rom-path> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir path] [--max-steps n] [--output path]
-    (Этап 9.6: дифференциальный стенд «наш эмулятор vs эталон» — первый расходящийся кадр, RAM-diff, звуковой diff; кэш эталонных трасс в workspace/traces/)
-  node dist/index.js corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom path] [--manifest file] [--oracle] [--no-cache] [--cache-dir path] [--output path] [--artifacts dir] [--trace] [--oracle-frames]
-    (Этап 9.7: корпусный прогон ROM — старт/меню/геймплей, отчёт rom-corpus, опционально оракул, трассы и эталонные кадры в workspace/extracted/)
-  node dist/index.js code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]
-    (Этап 10.1: карта кода/данных без конфига — обход от векторов, JSR/JMP, jump-таблиц, fuzz-покрытие, границы функций, вызовы и кандидаты имён)
-  node dist/index.js data-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-tables n] [--max-texts n] [--max-rules n] [--min-text-length n] [--region ntsc|pal]
-    (Этап 10.3: таблицы данных/тексты/правила из закономерностей чтения памяти с evidence по каждому кандидату)
-  node dist/index.js extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace file] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]
-    (Этап 10.2: графика/спрайты/анимации/уровни/сцены из VDP-трассы — отчёт vdp-assets и PNG в extracted/<game>/vdp/)
-  node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
-    (Этап 9.3: прогон ROM на N кадров и растеризация кадра VDP из состояния → PNG в extracted/)
-  node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
-    (Этап 9.4: прогон ROM через Z80/YM2612/SN76489/DAC и сохранение PCM WAV в extracted/)
-  node dist/index.js web [port] [host]
-    (менеджер распакованных игр: workspace/extracted — игры, отчёты, PNG, палитры, MIDI, логика; по умолчанию 127.0.0.1:3000)
-  node dist/index.js remake [game]
-    (Этап 7.1: экспорт Remake Pack из уже извлечённых ассетов → extracted/<game>/remake/pack.json; ROM и LLM не требуются)
-  node dist/index.js export-remake-pack [game]
-    (Этап 7.8: алиас remake — только экспорт Remake Pack без сборки рантайма)
-  node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]
-    (Этап 7.8: экспорт пака + статическая сборка extracted/<game>/remake/web/{index.html,runtime.js,build.json}; --serve — локальный предпросмотр)
-  node dist/index.js play [game] [--no-open]
-    (сборка статического браузерного рантайма dist/web и запуск в браузере; pack экспортируется автоматически)
-
-Examples:
-  node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
-  node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
-  node dist/index.js analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-`);
-    return;
-  }
-
-  console.log(`
-AI Genesis Reverser - Sega Genesis ROM → браузерный ремейк
-
-Основные команды:
-  node dist/index.js extract-all <rom-path>
-    Распаковать игру: графика, звук, логика, спрайты, уровни, gameplay → Remake Pack
-  node dist/index.js build-remake [game] [--serve] [--port <port>] [--host <host>]
-    Собрать браузерный ремейк в extracted/<game>/remake/web/; --serve — собрать и открыть предпросмотр через менеджер
-  node dist/index.js web [port] [host]
-    Менеджер распакованных игр (по умолчанию http://127.0.0.1:3000)
-  node dist/index.js play [game] [--no-open]
-    Собрать и открыть ремейк напрямую в браузере (без менеджера)
-
-Как запустить игру через менеджер:
-  1. extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-  2. build-remake dune
-  3. web
-  4. Открыть http://127.0.0.1:3000 → карточка игры → «Ремейк»
-
-Все остальные команды (inspect, extract-*, analyze-*, full-reverse, remake, emulate, search-knowledge):
-  node dist/index.js help --advanced
-`);
+  console.log(advanced ? renderAdvancedHelp() : renderBasicHelp());
 }
 
 function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]; reason?: string } {

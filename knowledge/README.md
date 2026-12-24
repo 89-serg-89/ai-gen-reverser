@@ -1,0 +1,24 @@
+# База знаний `knowledge/`
+
+Тематическая документация по железу Sega Genesis и форматам проекта. Используется людьми и RAG-поиском агентов (`search_knowledge`, CLI `search-knowledge`): индексируются все `.md`-файлы каталога.
+
+| Файл | О чём |
+| --- | --- |
+| [genesis-memory-map.md](genesis-memory-map.md) | Карта памяти Sega Genesis: адресное пространство 68k, VDP, звук, контроллеры |
+| [m68k-instructions.md](m68k-instructions.md) | Краткий справочник по инструкциям Motorola 68000 |
+| [m68k-to-ts.md](m68k-to-ts.md) | Детерминированный перевод M68k → TypeScript (`m68k.ts`, `LogicConverterTool`), поддерживаемые инструкции и ограничения |
+| [logic-patterns.md](logic-patterns.md) | Шаблоны игровой логики Genesis, сигнатуры функций, конфиг `logic.functions`, контракт `LogicAnalyzerAgent`/`TeamLeadAgent` |
+| [sound-drivers.md](sound-drivers.md) | Звуковые драйверы (GEMS/SMPS/custom), Z80-образ, музыкальные банки Dune, патчи/DAC, формат SoundBank |
+| [compression-algorithms.md](compression-algorithms.md) | Декодеры Kosinski, Nemesis, Enigma: форматы потоков, golden-векторы, ограничения |
+| [vdp-registers.md](vdp-registers.md) | Регистры VDP, SAT/спрайты, палитровые линии, спрайт-атлас, тайлмапы, скролл, палитровые циклы, HUD, уровни и коллизии |
+| [browser-remake.md](browser-remake.md) | Remake Pack и браузерный рантайм: контракт пака, экспорт, спрайты/уровни/звук/логика, `GameRuntime`, SDK/хуки, валидация, сборка для публикации (Этапы 7.1–7.8, 8.x) |
+| [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, параметры и ограничения |
+| [oracle.md](oracle.md) | Dev-only headless-эталон Genesis Plus GX: пин версии/хешей, лицензия и границы, `runOracle`, CLI `oracle` |
+| [hardware-trace.md](hardware-trace.md) | Версионируемый формат `HardwareTrace` (дельты VDP/звука, ввод, снимки RAM, покрытие кода) |
+| [differential-bench.md](differential-bench.md) | Дифференциальный стенд «наш эмулятор vs эталон», отчёт `differential-bench` v1 и кэш эталонных трасс |
+| [corpus.md](corpus.md) | Корпусный прогон ROM: синтетика, manifest, классификация `starts/menu/gameplay/failed`, артефакты |
+| [code-map.md](code-map.md) | Карта кода/данных без конфига (`code-map` v1): векторы, вызовы, jump-таблицы, fuzz-покрытие, кандидаты имён |
+| [vdp-assets.md](vdp-assets.md) | Графика/спрайты/анимации/уровни/сцены из VDP-трасс (`vdp-assets` v1), ограничения эвристик |
+| [data-map.md](data-map.md) | Таблицы данных/ASCII-тексты/правила из статических ссылок и трасс чтений ROM (`data-map` v1) |
+
+См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).

@@ -1,0 +1,627 @@
+# CLI — справочник команд
+
+<!-- СГЕНЕРИРОВАННЫЙ ФАЙЛ: не редактируй вручную. Источник — `src/cli-commands.ts`; обнови его и запусти `npm run docs:cli`. Проверка актуальности — `npm run docs:check`. -->
+
+Все команды запускаются через `node dist/index.js <command>` (в Docker: `docker-compose run --rm ai-reverser <command>`). После изменения кода нужен `npm run build` (или `docker-compose build`). Короткая справка: `node dist/index.js help`, расширенная: `node dist/index.js help --advanced`.
+
+Обозначения путей: `<rom-path>` — ROM из `workspace/roms/...`; входные файлы (`--input`, `--manifest`, `--trace`) читаются только из `workspace/`; выходные файлы и каталоги (`output-path`, `--output`, `--artifacts`, `--cache-dir` для кэша трасс) — только внутри `workspace/extracted/` (кэш трасс — внутри `workspace/traces/`). LLM нужен только для LLM-fallback веток (`extract-graphics` без конфига, `extract-music` без `sounds.music`, `analyze-logic` без `logic.functions`); для детерминированных команд достаточно `OPENAI_API_KEY` не задавать.
+
+## Содержание
+
+- **Быстрый старт: распаковка и ремейк**
+  - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + спрайты + уровни + gameplay + Remake Pack
+  - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
+  - [`web`](#web) — Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)
+  - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
+  - [`remake`](#remake) — Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)
+  - [`export-remake-pack`](#export-remake-pack) — Алиас remake — только экспорт Remake Pack без сборки рантайма
+- **ROM: графика, звук, спрайты, уровни**
+  - [`inspect`](#inspect) — Разбор заголовка Sega ROM и отчёт header.md
+  - [`extract-graphics`](#extract-graphics) — Графика заглавного экрана: graphics.titleScreen из конфига (или LLM-fallback) → palette.json + title_screen.png
+  - [`extract-palette`](#extract-palette) — Палитра из graphics.titleScreen.paletteSegments (без address) или точечно по адресу в ROM
+  - [`extract-sprites`](#extract-sprites) — Спрайты из graphics.sprites конфига (SAT/definitions, тайлы, палитры, анимации) → PNG-атлас + JSON
+  - [`extract-levels`](#extract-levels) — Тайловые уровни из levels конфига (plane-тайлмапы, метатайлы, коллизии, палитровые циклы, HUD) → JSON + PNG-превью
+  - [`extract-sounds`](#extract-sounds) — Детекция Z80-звукового драйвера (GEMS/SMPS/custom) → sounds/driver.json
+  - [`extract-midi`](#extract-midi) — MIDI одного трека из sounds.music.<track-name> конфига (по умолчанию mainTheme → main_theme.mid)
+  - [`extract-music`](#extract-music) — SoundHunterAgent: все треки sounds.music (или один) в MIDI; без конфига — LLM-поиск банка/трека
+  - [`extract-audio`](#extract-audio) — FM/PSG/PCM-патчи, треки sounds.music и SFX/60Hz-треки sounds.sfx → sound_bank.json + WAV-рендер
+- **Логика и данные игры**
+  - [`analyze-function`](#analyze-function) — Детерминированный перевод функции M68k → TypeScript (r2 + LogicConverterTool)
+  - [`analyze-logic`](#analyze-logic) — TeamLeadAgent + LogicAnalyzerAgent: ключевые функции из logic.functions / LLM / сигнатур ROM → TS + logic/program.json
+  - [`analyze-gameplay`](#analyze-gameplay) — GameplayAnalyzerAgent: сущности/статы/таблицы/начальное состояние/entry points → gameplay/gameplay.json
+  - [`extract-data-table`](#extract-data-table) — DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json
+  - [`full-reverse`](#full-reverse) — Инспекция + графика + звук + логика → manifest.json и report.md
+- **Авторазбор без конфига**
+  - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
+  - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
+  - [`extract-vdp-assets`](#extract-vdp-assets) — Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия
+- **Эмулятор, VDP и трассы**
+  - [`render-vdp`](#render-vdp) — Прогон ROM на N кадрах и растеризация кадра VDP из состояния → PNG
+  - [`render-audio`](#render-audio) — Прогон ROM через Z80/YM2612/SN76489/DAC и захват PCM → WAV
+  - [`emulate`](#emulate) — Запуск встроенного M68k-эмулятора (с VDP и звуком) на N инструкций
+  - [`hardware-trace`](#hardware-trace) — Прогон ROM и сохранение версионируемого HardwareTrace (дельты VDP/звука, ввод, снимки RAM, покрытие кода)
+- **Dev-only эталон и дифференциальный стенд**
+  - [`oracle`](#oracle) — Dev-only headless-эталон Genesis Plus GX (WASM, некоммерческая лицензия, в продукт не входит)
+  - [`diff-bench`](#diff-bench) — Дифференциальный стенд «наш эмулятор vs эталон»: кадры, RAM-diff, PCM-diff с выравниванием, кэш трасс
+  - [`corpus`](#corpus) — Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры
+- **Прочее**
+  - [`search-knowledge`](#search-knowledge) — Поиск по базе знаний knowledge/ (детерминированный RAG, без LLM и ROM)
+
+## Быстрый старт: распаковка и ремейк
+
+### extract-all
+
+```bash
+node dist/index.js extract-all <rom-path>
+```
+
+Вся распаковка игры одной командой: full-reverse + спрайты + уровни + gameplay + Remake Pack
+
+Последовательно запускает `full-reverse` (инспекция, графика, звук, логика), `extract-sprites` для всех `graphics.sprites` конфига, `extract-levels` при наличии секции `levels`, `analyze-gameplay` при наличии `gameplay`/`logic.data` и экспорт Remake Pack (`remake`). Ошибки отдельных секций не прерывают остальные, но команда завершается кодом 1.
+
+Результат: `workspace/extracted/<game>/{header.md,report.md,manifest.json,graphics/...,levels/...,sounds/...,logic/...,gameplay/...,remake/pack.json}`. Для Dune — `workspace/extracted/dune/`. `extract-audio` (SoundBank и WAV) и `analyze-gameplay` при наличии конфига не входят в `full-reverse`, но `analyze-gameplay` вызывается при заданных `gameplay`/`logic.data`; `extract-audio` запускай отдельно.
+
+Примеры:
+
+```bash
+node dist/index.js extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### build-remake
+
+```bash
+node dist/index.js build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]
+```
+
+Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
+
+Собирает «Base + Project», встраивает пак и ассеты (data URL) в самодостаточные `remake/web/{index.html, runtime.js, build.json}` — запускается без Node, сервера, ROM и сети. `--project <path>` — явный файл проекта (по умолчанию `remake/project.json`). `--serve` поднимает локальный предпросмотр через web-сервер (URL `/remake/<game>/`).
+
+`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` и `runtime`.
+
+Примеры:
+
+```bash
+node dist/index.js build-remake dune
+node dist/index.js build-remake dune --serve --port 3000 --host 127.0.0.1
+node dist/index.js build-remake dune --project workspace/extracted/dune/remake/project.json
+```
+
+### web
+
+```bash
+node dist/index.js web [port] [host]
+```
+
+Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)
+
+Локальный HTTP-сервер (`node:http`) только для чтения `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы и раздача готовой сборки `/remake/<game>/`. ROM и LLM не требуются; клиентского JS у просмотрщика нет.
+
+Для доступа с хоста из Docker: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
+
+Примеры:
+
+```bash
+node dist/index.js web
+node dist/index.js web 8080 0.0.0.0
+```
+
+### play
+
+```bash
+node dist/index.js play [game] [--no-open]
+```
+
+Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
+
+Экспортирует актуальный Remake Pack, собирает `dist/web/{index.html,runtime.js}` через `scripts/build-web.mjs` и открывает страницу в браузере. `--no-open` или `REMAKE_NO_OPEN=1` — только собрать и напечатать путь. Без `game` выбирается единственная извлечённая игра с `manifest.json`.
+
+`dist/web/index.html?demo=1` проигрывает скриптованный демо-реплей (title → menu → mission → победа).
+
+Примеры:
+
+```bash
+node dist/index.js play
+node dist/index.js play dune --no-open
+```
+
+### remake
+
+```bash
+node dist/index.js remake [game] [--project <path>]
+```
+
+Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)
+
+ROM, r2 и LLM не требуются. Собирает неизменяемую Base Pack v2 в `remake/base/base.json` + `remake/base/assets/...`, применяет Project (явный `--project` или дефолтный `remake/project.json`, создаваемый при первом экспорте и автоматически перебазируемый при изменении базы) и пишет итоговые `remake/pack.json` + `remake/assets/...`. `romPath` в пак не попадает; отсутствующие/небезопасные ассеты дают `warnings` и деградацию.
+
+Примеры:
+
+```bash
+node dist/index.js remake dune
+```
+
+### export-remake-pack
+
+```bash
+node dist/index.js export-remake-pack [game] [--project <path>]
+```
+
+Алиас remake — только экспорт Remake Pack без сборки рантайма
+
+Полностью совпадает с `remake`.
+
+## ROM: графика, звук, спрайты, уровни
+
+### inspect
+
+```bash
+node dist/index.js inspect <rom-path>
+```
+
+Разбор заголовка Sega ROM и отчёт header.md
+
+Детерминированно парсит заголовок ROM (название, copyright, контрольная сумма, адреса ROM/RAM, регион), сопоставляет `workspace/games-configs/<game>.json` по `romFile` и пишет `workspace/extracted/<game>/header.md`. LLM не требуется.
+
+Примеры:
+
+```bash
+node dist/index.js inspect "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### extract-graphics
+
+```bash
+node dist/index.js extract-graphics <rom-path>
+```
+
+Графика заглавного экрана: graphics.titleScreen из конфига (или LLM-fallback) → palette.json + title_screen.png
+
+Пайплайн `RomInspectorAgent` → `AssetHunterAgent` → `PaletteExtractorTool` + `TileDecoderTool`. Использует `graphics.titleScreen` конфига игры (тайлы, плоскости, палитровые сегменты, `viewport`); поддерживаются форматы `none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`. Без секции в конфиге и без LLM — ошибка с подсказкой.
+
+Результат: `workspace/extracted/<game>/graphics/{title_screen.png, palette.json}`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### extract-palette
+
+```bash
+node dist/index.js extract-palette <rom-path> [address colorCount] [output-path]
+```
+
+Палитра из graphics.titleScreen.paletteSegments (без address) или точечно по адресу в ROM
+
+Без `address` извлекает все линии из `graphics.titleScreen.paletteSegments` конфига игры (поддерживаются `paletteCount` или `colorCount` в сегменте, но не оба). С `address` — точечный режим: сырая CRAM-палитра по смещению в ROM, `colorCount` по умолчанию 16.
+
+Результат: JSON с `palettes[].colors[]` (`cram`/`rgb`/`hex`); `output-path` — только внутри `workspace/extracted/`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-palette "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x0A6D98 16
+```
+
+### extract-sprites
+
+```bash
+node dist/index.js extract-sprites <rom-path> [sprite-name]
+```
+
+Спрайты из graphics.sprites конфига (SAT/definitions, тайлы, палитры, анимации) → PNG-атлас + JSON
+
+Валидирует `graphics.sprites` (тайлы, палитровые сегменты, источник `sat` с обходом link-цепочки или `definitions`, анимации, origin/hitbox); без имени извлекает все спрайты. Композиция column-major 4bpp-тайлов с палитровыми линиями, flips и прозрачным цветом 0.
+
+Результат: `workspace/extracted/<game>/graphics/sprites/<name>.png` + `<name>.json` (`spriteAtlasSchema`: frames, animations, origin, hitbox).
+
+Примеры:
+
+```bash
+node dist/index.js extract-sprites "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-sprites "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" player
+```
+
+### extract-levels
+
+```bash
+node dist/index.js extract-levels <rom-path> [level-name]
+```
+
+Тайловые уровни из levels конфига (plane-тайлмапы, метатайлы, коллизии, палитровые циклы, HUD) → JSON + PNG-превью
+
+Плоскости всеми форматами (`none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`), метатайлы, слои `background`/`foreground`/`hud`, скролл/параллакс, палитровые циклы, карта коллизий, HUD/шрифт и `spawn`.
+
+Результат: `workspace/extracted/<game>/levels/<name>.json` + `<name>.png` (превью из стартовой камеры).
+
+Примеры:
+
+```bash
+node dist/index.js extract-levels "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-levels "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mission1
+```
+
+### extract-sounds
+
+```bash
+node dist/index.js extract-sounds <rom-path>
+```
+
+Детекция Z80-звукового драйвера (GEMS/SMPS/custom) → sounds/driver.json
+
+Ищет Z80-образ в ROM по классической сигнатуре (`DI; IM 1; LD SP; JP`), 68k-копировщику в Z80 RAM и 68k-паттернам; учитывает `sounds.z80Driver`/`soundDriver` конфига (при конфликте со структурой ROM — `confidence: "low"` и `hintConflict: true`). Поддерживается сжатый Kosinski драйвер (`compression: "kosinski"`: `image.size` — распакованный образ, `image.romSize` — поток в ROM).
+
+При `driver: "unknown"` команда завершается кодом 1.
+
+Примеры:
+
+```bash
+node dist/index.js extract-sounds "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### extract-midi
+
+```bash
+node dist/index.js extract-midi <rom-path> [track-name] [output-path]
+```
+
+MIDI одного трека из sounds.music.<track-name> конфига (по умолчанию mainTheme → main_theme.mid)
+
+Парсит музыкальный банк Dune GEMS-формата (`bankAddress`, `songId`, `durationTicks`) и пишет SMF format 1: PPQ 480, темповая карта, program change, velocity, note on/off, циклы. Треки с 60Hz effect-clock (`0x6d`) не поддерживаются; YM2612-патчи в MIDI не разворачиваются.
+
+Результат: `workspace/extracted/<game>/sounds/<track>.mid` (по умолчанию `main_theme.mid`).
+
+Примеры:
+
+```bash
+node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme extracted/dune/sounds/custom.mid
+```
+
+### extract-music
+
+```bash
+node dist/index.js extract-music <rom-path> [track-name]
+```
+
+SoundHunterAgent: все треки sounds.music (или один) в MIDI; без конфига — LLM-поиск банка/трека
+
+При наличии `sounds.music` в конфиге детерминированно конвертирует все треки (или указанный `trackKey`), валидируя схему; при ошибке на любом треке частичные файлы не остаются. Без секции и с настроенным LLM ищет банк/трек через `BaseAgent` с проверкой ответа реальной конверсией (до 2 попыток). SFX/PCM и 60Hz-треки не извлекает.
+
+Результат: `workspace/extracted/<game>/sounds/<snake_case>.mid`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme
+```
+
+### extract-audio
+
+```bash
+node dist/index.js extract-audio <rom-path> [track-or-sfx]
+```
+
+FM/PSG/PCM-патчи, треки sounds.music и SFX/60Hz-треки sounds.sfx → sound_bank.json + WAV-рендер
+
+Разбирает GEMS-таблицы патчей (`sounds.patches`), PSG-огибающие и DAC-сэмплы, собирает единый `SoundBank` v2 (`sounds.music`/`sounds.sfx`) и рендерит выбранный трек/все треки в WAV 44100 Гц через детерминированный синтезатор `AudioEngine` (`YM2612` 4-op FM + `SN76489` PSG + DAC).
+
+Результат: `workspace/extracted/<game>/sounds/sound_bank.json` и `sounds/rendered/<key>.wav`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-audio "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-audio "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" title
+```
+
+## Логика и данные игры
+
+### analyze-function
+
+```bash
+node dist/index.js analyze-function <rom-path> <address> [instructionCount] [output-path]
+```
+
+Детерминированный перевод функции M68k → TypeScript (r2 + LogicConverterTool)
+
+Адрес — hex-строка (`0x4000`) или число; `instructionCount` — 1..1000 (по умолчанию 100); `output-path` — только внутри `workspace/extracted/`. Дизассемблирует функцию через radare2 и переводит в валидный TS-модуль с `M68kMemory`, регистрами, флагами и state machine по адресам инструкций. Неподдерживаемые инструкции остаются `// TODO(unsupported)` с предупреждениями.
+
+Результат: `workspace/extracted/<game>/logic/sub_<addr>.ts` (без `output-path` — только печать TS).
+
+Примеры:
+
+```bash
+node dist/index.js analyze-function "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 50
+```
+
+### analyze-logic
+
+```bash
+node dist/index.js analyze-logic <rom-path> [function-name]
+```
+
+TeamLeadAgent + LogicAnalyzerAgent: ключевые функции из logic.functions / LLM / сигнатур ROM → TS + logic/program.json
+
+Один раз строит план (конфиг `logic.functions`, LLM-поиск или детерминированный скан сигнатур ROM), затем конвертирует выбранные функции, строит межфункциональный граф вызовов и возвращает `callGraph`. Для Dune — функции из `logic.functions` конфига.
+
+Результат: `workspace/extracted/<game>/logic/<snake_name>.ts` и `logic/program.json` (окна кода `codeHex`, `unresolvedTargets`, `warnings`).
+
+Примеры:
+
+```bash
+node dist/index.js analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js analyze-logic "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" readInput
+```
+
+### analyze-gameplay
+
+```bash
+node dist/index.js analyze-gameplay <rom-path>
+```
+
+GameplayAnalyzerAgent: сущности/статы/таблицы/начальное состояние/entry points → gameplay/gameplay.json
+
+Детерминированно собирает данные из секций `gameplay` и `logic.data` конфига игры (`workspace/games-configs/<game>.json`, zod-валидация): сущности/фракции/статы, начальные размещения и переменные, таблицы, константы, точки входа, правила и предупреждения.
+
+Результат: `workspace/extracted/<game>/gameplay/gameplay.json`.
+
+Примеры:
+
+```bash
+node dist/index.js analyze-gameplay "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### extract-data-table
+
+```bash
+node dist/index.js extract-data-table <rom-path> [table-name]
+```
+
+DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json
+
+Поля `u8/i8/u16/i16/u32/i32`, `entrySize`, `count`; проверка выхода за границы ROM. Без имени извлекает все таблицы секции `logic.data.tables`.
+
+Результат: `workspace/extracted/<game>/logic/data_tables.json`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-data-table "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### full-reverse
+
+```bash
+node dist/index.js full-reverse <rom-path>
+```
+
+Инспекция + графика + звук + логика → manifest.json и report.md
+
+`FullReverseAgent`: независимо выполняет секции графики (`AssetHunterAgent`), звука (детекция драйвера + `SoundHunterAgent`) и логики (`TeamLeadAgent`); ошибка любой секции не прерывает остальные, попадает в `warnings`/`error` и делает `manifest.ok = false` (код 1).
+
+Результат: `workspace/extracted/<game>/manifest.json` и детерминированный `report.md` (Summary, Graphics, Sound, Logic + Call graph, Assets, Warnings).
+
+Примеры:
+
+```bash
+node dist/index.js full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+## Авторазбор без конфига
+
+### code-map
+
+```bash
+node dist/index.js code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]
+```
+
+Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
+
+Обходит ROM от векторов 68000, разрешает прямые и косвенные вызовы/переходы, jump-таблицы, собирает ссылки на данные и кандидатов имён с evidence. Детерминированные fuzz-входы через `runM68kEmulator` (`collectCodeCoverage`) расширяют покрытие и открывают динамические точки входа; `--no-fuzz` отключает fuzz (несовместим с `--iterations/--frames/--seed/--max-steps/--region`).
+
+Результат: JSON-отчёт `code-map` v1, по умолчанию `workspace/extracted/<slug>/analysis/code_map.json`. Подробности — `knowledge/code-map.md`.
+
+Примеры:
+
+```bash
+node dist/index.js code-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js code-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --no-fuzz
+```
+
+### data-map
+
+```bash
+node dist/index.js data-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-tables n] [--max-texts n] [--max-rules n] [--min-text-length n] [--region ntsc|pal]
+```
+
+Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
+
+Комбинирует статические ссылки/индексные обращения из `code-map` и трассу чтений ROM встроенного эмулятора (`memoryTrace.addressRanges`/`includeInstructionAddress`) на fuzz-входах. Кандидаты: `tables[]` (`elementSize`/`elementCount`/`recordStride`/`role`/`references`), `texts[]` (static/runtime/table-pointer ссылки), `rules[]` (немедленные константы инструкций в memory-context, `occurrences[]`) — с evidence и confidence.
+
+Результат: JSON-отчёт `data-map` v1, по умолчанию `workspace/extracted/<slug>/analysis/data_map.json`. Подробности — `knowledge/data-map.md`.
+
+Примеры:
+
+```bash
+node dist/index.js data-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### extract-vdp-assets
+
+```bash
+node dist/index.js extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace <file>] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]
+```
+
+Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия
+
+По умолчанию прогоняет ROM встроенным эмулятором и восстанавливает VDP по `HardwareTrace` (нужны регистры VDP и данные VRAM-дельт); `--trace <file>` берёт готовую трассу (только из `workspace/`, сверяет размер/SHA-256 ROM; несовместим с `--frames`/`--max-steps`). Сегментирует сцены по сигнатуре nametable-ов/режима, собирает палитры, тайлсет, уровни, спрайт-кадры и циклы анимаций.
+
+Результат: JSON-отчёт `vdp-assets` v1 и PNG (`scenes/scene_NNN.png`, `sprites/sheet.png`) в `workspace/extracted/<game>/vdp/` (по умолчанию). Подробности — `knowledge/vdp-assets.md`.
+
+Примеры:
+
+```bash
+node dist/index.js extract-vdp-assets "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js extract-vdp-assets "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/vdp --frames 120
+```
+
+## Эмулятор, VDP и трассы
+
+### render-vdp
+
+```bash
+node dist/index.js render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]
+```
+
+Прогон ROM на N кадрах и растеризация кадра VDP из состояния → PNG
+
+Запускает `runM68kEmulator` с VDP (`vdpRegion`, `captureVdpFrames: [frames - 1]`), печатает сводку (регион/разрешение/display/статус, DMA, счётчики VBlank/HBlank) и сохраняет кадр PNG только в `workspace/extracted/`.
+
+Примеры:
+
+```bash
+node dist/index.js render-vdp "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 extracted/dune/vdp/frame_59.png
+node dist/index.js render-vdp "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 30 --region pal
+```
+
+### render-audio
+
+```bash
+node dist/index.js render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]
+```
+
+Прогон ROM через Z80/YM2612/SN76489/DAC и захват PCM → WAV
+
+Захват stereo PCM 44.1 кГц (настраиваемая частота `--sample-rate`, 1000..192000), AC high-pass ~14 Гц; печатает сводку (Z80 steps, YM2612/PSG writes, nonzero/peak/rms). WAV сохраняется только внутри `workspace/extracted/`.
+
+Примеры:
+
+```bash
+node dist/index.js render-audio "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 120 extracted/dune/audio/first_120.wav
+node dist/index.js render-audio "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --sample-rate 22050 --region pal
+```
+
+### emulate
+
+```bash
+node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
+```
+
+Запуск встроенного M68k-эмулятора (с VDP и звуком) на N инструкций
+
+Без `address` старт берётся из reset PC (вектор `0x4`); `maxSteps` по умолчанию 1000 (1..100000). Эмулятор поддерживает полный MC68000 (`exceptionMode: "vector"`), VDP (9.3) и звук Z80/YM2612/SN76489/DAC (9.4); финальные регистры/флаги, `stopReason`, trace, записи RAM и I/O-обращения.
+
+Расширенные возможности (`exceptionMode`, `interrupts`, `maxFrames`/`cyclesPerFrame`, `inputFrames`, `snapshots`, `entryPoints`, `memoryTrace`, `captureVdpFrames`, `captureAudio`, `hardwareTrace`) доступны через `EmulatorStateTool`/`emulate_m68k` и API; `output-path` — только в `workspace/extracted/`.
+
+Примеры:
+
+```bash
+node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200
+node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200 extracted/dune/logic/emulator_state.json
+```
+
+### hardware-trace
+
+```bash
+node dist/index.js hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]
+```
+
+Прогон ROM и сохранение версионируемого HardwareTrace (дельты VDP/звука, ввод, снимки RAM, покрытие кода)
+
+Пишет JSON `HardwareTrace` v1 (`workspace/extracted/<game>/...`, `output-path` только внутри `workspace/extracted/`): дельты регистров/VRAM/CRAM/VSRAM, DMA и прерываний, изменения звука и PCM-чанки кадров, ввод, снимки RAM (`--snapshot a,b`, `--no-ram-data` отключает байты, `--vdp-data` включает данные VRAM-дельт). `--steps n` — лимит шагов эмулятора.
+
+Формат и ограничения — `knowledge/hardware-trace.md`.
+
+Примеры:
+
+```bash
+node dist/index.js hardware-trace "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 extracted/dune/hardware-trace.json --region ntsc --snapshot 0,59 --vdp-data
+```
+
+## Dev-only эталон и дифференциальный стенд
+
+### oracle
+
+```bash
+node dist/index.js oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--trace] [--output <path>] [--input <file>]
+```
+
+Dev-only headless-эталон Genesis Plus GX (WASM, некоммерческая лицензия, в продукт не входит)
+
+`--status` проверяет пин версии/хешей и печатает лицензию/статус установленного пакета (`Pin: ok` или код 1). Запуск даёт детерминированные SHA-256 кадров, PNG (`--capture a,b`), снимки RAM/VRAM/state (`--snapshot a,b`, `--memory`), хеш/WAV аудио (`--wav`), `--trace` добавляет `hardwareTrace` (VRAM-дельты, звук/PCM, ввод, RAM; без регистров VDP/Z80/YM/PSG и покрытия кода).
+
+Оракул ставится отдельно (`npm run oracle:install` → gitignored `workspace/oracle/`, либо `ORACLE_PACKAGE_PATH`); ROM/`--input` читаются только из `workspace/`, `--output` — только в `workspace/extracted/`. API: `runOracle`. Подробности — `knowledge/oracle.md`.
+
+Примеры:
+
+```bash
+node dist/index.js oracle --status
+node dist/index.js oracle "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --trace --output extracted/dune/oracle-trace.json
+```
+
+### diff-bench
+
+```bash
+node dist/index.js diff-bench <rom-path> [frames] [--input <file>] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir <path>] [--max-steps n] [--output <path>]
+```
+
+Дифференциальный стенд «наш эмулятор vs эталон»: кадры, RAM-diff, PCM-diff с выравниванием, кэш трасс
+
+Прогоняет один ROM/ввод через оракул и `runM68kEmulator` (`exceptionMode: "vector"`), формирует отчёт `differential-bench` v1: первый расходящийся кадр, RAM-diff по снимкам (`--snapshot`, нумерация oracleFrame+1), PCM-метрики и поиск лага в окне ±2048 сэмплов, статус кэша. `--max-steps` 1..50000000.
+
+Кэш эталонных трасс — `workspace/traces/oracle-cache/<sha256>.json` (gitignored; `--cache-dir`/`cacheDir` только внутри `workspace/traces/`); `--no-cache` отключает чтение и запись. ROM/`--input` только из `workspace/`, `--output` только в `workspace/extracted/`. Код 0 даже при расхождениях (диагностика), 1 — при ошибке/недоступном оракуле. Подробности — `knowledge/differential-bench.md`.
+
+Примеры:
+
+```bash
+node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 60 --snapshot 0,59 --output extracted/dune/diff-bench.json
+node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 120 --input workspace/scripts/input.json --no-cache --output extracted/dune/diff-bench-120.json
+```
+
+### corpus
+
+```bash
+node dist/index.js corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--oracle] [--no-cache] [--cache-dir <path>] [--output <path>] [--artifacts <dir>] [--trace] [--oracle-frames]
+```
+
+Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры
+
+По умолчанию гоняет встроенную синтетику (4 ROM: `boot-only`/`menu-only`/`menu-gameplay`/`fatal-stop`); `--include-local` сканирует `workspace/roms/**/*.{gen,bin,md,smd}`; `--manifest`/`--rom` только внутри `workspace/`. Каждая запись прогоняется через `runM68kEmulator` с покадровыми VDP-кадрами и классифицируется эвристикой: `starts` (CPU дошёл до кадра без фатальной остановки), `menu` (стабильный видимый экран или смена кадра после ввода), `gameplay` (устойчивая динамика после меню в окне события ввода).
+
+`--oracle` сравнивает с оракулом (`runDifferentialBench`, требует установленного оракула); `--artifacts <dir>` (только внутри `workspace/extracted/`) сохраняет PNG кадров-вех, `--trace` — `HardwareTrace` (`emulator-trace.json`/`oracle-trace.json`), `--oracle-frames` — отдельный прогон оракула с эталонными кадрами. `--output` — только в `workspace/extracted/`. Код 0 при любых стадиях, 1 — ошибки опций/путей/оракула. Подробности — `knowledge/corpus.md`.
+
+Примеры:
+
+```bash
+node dist/index.js corpus --frames 24 --output extracted/corpus/synthetic.json
+node dist/index.js corpus --no-synthetic --include-local --frames 60 --oracle --artifacts extracted/corpus/local --trace --oracle-frames --output extracted/corpus/local-report.json
+```
+
+## Прочее
+
+### search-knowledge
+
+```bash
+node dist/index.js search-knowledge <query...>
+```
+
+Поиск по базе знаний knowledge/ (детерминированный RAG, без LLM и ROM)
+
+Лексический BM25-подобный поиск по секциям Markdown (`services/extractor/src/core/knowledge.ts`); печатает `path — heading (score)` и отформатированный текст. Этот же поиск доступен агентам как инструмент `search_knowledge`.
+
+Примеры:
+
+```bash
+node dist/index.js search-knowledge GEMS music bank
+```
+
+## См. также
+
+- [README.md](../README.md) — обзор и быстрый старт.
+- [docs/architecture.md](architecture.md) — монорепозиторий, Base Pack/Project, SDK, оракул.
+- [knowledge/README.md](../knowledge/README.md) — тематическая документация по форматам и подсистемам.

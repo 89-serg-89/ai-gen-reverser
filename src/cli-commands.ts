@@ -1,0 +1,504 @@
+/**
+ * Единый источник описаний CLI-команд: используется для `help`/`help --advanced`
+ * (src/index.ts) и для генерации docs/cli.md (scripts/gen-cli-doc.mjs).
+ * При добавлении команды в KNOWN_COMMANDS добавь её и сюда, затем `npm run docs:cli`.
+ */
+
+export type CliGroupId = "start" | "rom" | "logic" | "analysis" | "emulator" | "oracle" | "dev";
+
+export interface CliCommandDoc {
+  name: string;
+  /** Строка использования после `node dist/index.js`. */
+  usage: string;
+  /** Краткое описание для `help --advanced` и таблиц. */
+  summary: string;
+  group: CliGroupId;
+  /** Абзацы Markdown для docs/cli.md (подробности, результаты, ограничения). */
+  details: string[];
+  /** Примеры команд (без префикса `node dist/index.js`). */
+  examples?: string[];
+}
+
+export const CLI_GROUP_LABELS: Record<CliGroupId, string> = {
+  start: "Быстрый старт: распаковка и ремейк",
+  rom: "ROM: графика, звук, спрайты, уровни",
+  logic: "Логика и данные игры",
+  analysis: "Авторазбор без конфига",
+  emulator: "Эмулятор, VDP и трассы",
+  oracle: "Dev-only эталон и дифференциальный стенд",
+  dev: "Прочее",
+};
+
+const ROM_EXAMPLE = '"./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"';
+
+export const CLI_COMMANDS: readonly CliCommandDoc[] = [
+  // ── start ───────────────────────────────────────────────────────────────
+  {
+    name: "extract-all",
+    usage: "extract-all <rom-path>",
+    summary: "Вся распаковка игры одной командой: full-reverse + спрайты + уровни + gameplay + Remake Pack",
+    group: "start",
+    details: [
+      "Последовательно запускает `full-reverse` (инспекция, графика, звук, логика), `extract-sprites` для всех `graphics.sprites` конфига, `extract-levels` при наличии секции `levels`, `analyze-gameplay` при наличии `gameplay`/`logic.data` и экспорт Remake Pack (`remake`). Ошибки отдельных секций не прерывают остальные, но команда завершается кодом 1.",
+      "Результат: `workspace/extracted/<game>/{header.md,report.md,manifest.json,graphics/...,levels/...,sounds/...,logic/...,gameplay/...,remake/pack.json}`. Для Dune — `workspace/extracted/dune/`. `extract-audio` (SoundBank и WAV) и `analyze-gameplay` при наличии конфига не входят в `full-reverse`, но `analyze-gameplay` вызывается при заданных `gameplay`/`logic.data`; `extract-audio` запускай отдельно.",
+    ],
+    examples: [`extract-all ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "build-remake",
+    usage: "build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]",
+    summary: "Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/",
+    group: "start",
+    details: [
+      "Собирает «Base + Project», встраивает пак и ассеты (data URL) в самодостаточные `remake/web/{index.html, runtime.js, build.json}` — запускается без Node, сервера, ROM и сети. `--project <path>` — явный файл проекта (по умолчанию `remake/project.json`). `--serve` поднимает локальный предпросмотр через web-сервер (URL `/remake/<game>/`).",
+      "`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` и `runtime`.",
+    ],
+    examples: [
+      "build-remake dune",
+      "build-remake dune --serve --port 3000 --host 127.0.0.1",
+      "build-remake dune --project workspace/extracted/dune/remake/project.json",
+    ],
+  },
+  {
+    name: "web",
+    usage: "web [port] [host]",
+    summary: "Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)",
+    group: "start",
+    details: [
+      "Локальный HTTP-сервер (`node:http`) только для чтения `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы и раздача готовой сборки `/remake/<game>/`. ROM и LLM не требуются; клиентского JS у просмотрщика нет.",
+      "Для доступа с хоста из Docker: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.",
+    ],
+    examples: ["web", "web 8080 0.0.0.0"],
+  },
+  {
+    name: "play",
+    usage: "play [game] [--no-open]",
+    summary: "Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)",
+    group: "start",
+    details: [
+      "Экспортирует актуальный Remake Pack, собирает `dist/web/{index.html,runtime.js}` через `scripts/build-web.mjs` и открывает страницу в браузере. `--no-open` или `REMAKE_NO_OPEN=1` — только собрать и напечатать путь. Без `game` выбирается единственная извлечённая игра с `manifest.json`.",
+      "`dist/web/index.html?demo=1` проигрывает скриптованный демо-реплей (title → menu → mission → победа).",
+    ],
+    examples: ["play", "play dune --no-open"],
+  },
+  {
+    name: "remake",
+    usage: "remake [game] [--project <path>]",
+    summary: "Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)",
+    group: "start",
+    details: [
+      "ROM, r2 и LLM не требуются. Собирает неизменяемую Base Pack v2 в `remake/base/base.json` + `remake/base/assets/...`, применяет Project (явный `--project` или дефолтный `remake/project.json`, создаваемый при первом экспорте и автоматически перебазируемый при изменении базы) и пишет итоговые `remake/pack.json` + `remake/assets/...`. `romPath` в пак не попадает; отсутствующие/небезопасные ассеты дают `warnings` и деградацию.",
+    ],
+    examples: ["remake dune"],
+  },
+  {
+    name: "export-remake-pack",
+    usage: "export-remake-pack [game] [--project <path>]",
+    summary: "Алиас remake — только экспорт Remake Pack без сборки рантайма",
+    group: "start",
+    details: ["Полностью совпадает с `remake`."],
+  },
+
+  // ── rom ────────────────────────────────────────────────────────────────
+  {
+    name: "inspect",
+    usage: "inspect <rom-path>",
+    summary: "Разбор заголовка Sega ROM и отчёт header.md",
+    group: "rom",
+    details: [
+      "Детерминированно парсит заголовок ROM (название, copyright, контрольная сумма, адреса ROM/RAM, регион), сопоставляет `workspace/games-configs/<game>.json` по `romFile` и пишет `workspace/extracted/<game>/header.md`. LLM не требуется.",
+    ],
+    examples: [`inspect ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "extract-graphics",
+    usage: "extract-graphics <rom-path>",
+    summary: "Графика заглавного экрана: graphics.titleScreen из конфига (или LLM-fallback) → palette.json + title_screen.png",
+    group: "rom",
+    details: [
+      "Пайплайн `RomInspectorAgent` → `AssetHunterAgent` → `PaletteExtractorTool` + `TileDecoderTool`. Использует `graphics.titleScreen` конфига игры (тайлы, плоскости, палитровые сегменты, `viewport`); поддерживаются форматы `none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`. Без секции в конфиге и без LLM — ошибка с подсказкой.",
+      "Результат: `workspace/extracted/<game>/graphics/{title_screen.png, palette.json}`.",
+    ],
+    examples: [`extract-graphics ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "extract-palette",
+    usage: "extract-palette <rom-path> [address colorCount] [output-path]",
+    summary: "Палитра из graphics.titleScreen.paletteSegments (без address) или точечно по адресу в ROM",
+    group: "rom",
+    details: [
+      "Без `address` извлекает все линии из `graphics.titleScreen.paletteSegments` конфига игры (поддерживаются `paletteCount` или `colorCount` в сегменте, но не оба). С `address` — точечный режим: сырая CRAM-палитра по смещению в ROM, `colorCount` по умолчанию 16.",
+      "Результат: JSON с `palettes[].colors[]` (`cram`/`rgb`/`hex`); `output-path` — только внутри `workspace/extracted/`.",
+    ],
+    examples: [`extract-palette ${ROM_EXAMPLE}`, `extract-palette ${ROM_EXAMPLE} 0x0A6D98 16`],
+  },
+  {
+    name: "extract-sprites",
+    usage: "extract-sprites <rom-path> [sprite-name]",
+    summary: "Спрайты из graphics.sprites конфига (SAT/definitions, тайлы, палитры, анимации) → PNG-атлас + JSON",
+    group: "rom",
+    details: [
+      "Валидирует `graphics.sprites` (тайлы, палитровые сегменты, источник `sat` с обходом link-цепочки или `definitions`, анимации, origin/hitbox); без имени извлекает все спрайты. Композиция column-major 4bpp-тайлов с палитровыми линиями, flips и прозрачным цветом 0.",
+      "Результат: `workspace/extracted/<game>/graphics/sprites/<name>.png` + `<name>.json` (`spriteAtlasSchema`: frames, animations, origin, hitbox).",
+    ],
+    examples: [`extract-sprites ${ROM_EXAMPLE}`, `extract-sprites ${ROM_EXAMPLE} player`],
+  },
+  {
+    name: "extract-levels",
+    usage: "extract-levels <rom-path> [level-name]",
+    summary: "Тайловые уровни из levels конфига (plane-тайлмапы, метатайлы, коллизии, палитровые циклы, HUD) → JSON + PNG-превью",
+    group: "rom",
+    details: [
+      "Плоскости всеми форматами (`none`, `dune-lzss`, `dune-lzss-list`, `kosinski`, `nemesis`, `enigma`), метатайлы, слои `background`/`foreground`/`hud`, скролл/параллакс, палитровые циклы, карта коллизий, HUD/шрифт и `spawn`.",
+      "Результат: `workspace/extracted/<game>/levels/<name>.json` + `<name>.png` (превью из стартовой камеры).",
+    ],
+    examples: [`extract-levels ${ROM_EXAMPLE}`, `extract-levels ${ROM_EXAMPLE} mission1`],
+  },
+  {
+    name: "extract-sounds",
+    usage: "extract-sounds <rom-path>",
+    summary: "Детекция Z80-звукового драйвера (GEMS/SMPS/custom) → sounds/driver.json",
+    group: "rom",
+    details: [
+      "Ищет Z80-образ в ROM по классической сигнатуре (`DI; IM 1; LD SP; JP`), 68k-копировщику в Z80 RAM и 68k-паттернам; учитывает `sounds.z80Driver`/`soundDriver` конфига (при конфликте со структурой ROM — `confidence: \"low\"` и `hintConflict: true`). Поддерживается сжатый Kosinski драйвер (`compression: \"kosinski\"`: `image.size` — распакованный образ, `image.romSize` — поток в ROM).",
+      "При `driver: \"unknown\"` команда завершается кодом 1.",
+    ],
+    examples: [`extract-sounds ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "extract-midi",
+    usage: "extract-midi <rom-path> [track-name] [output-path]",
+    summary: "MIDI одного трека из sounds.music.<track-name> конфига (по умолчанию mainTheme → main_theme.mid)",
+    group: "rom",
+    details: [
+      "Парсит музыкальный банк Dune GEMS-формата (`bankAddress`, `songId`, `durationTicks`) и пишет SMF format 1: PPQ 480, темповая карта, program change, velocity, note on/off, циклы. Треки с 60Hz effect-clock (`0x6d`) не поддерживаются; YM2612-патчи в MIDI не разворачиваются.",
+      "Результат: `workspace/extracted/<game>/sounds/<track>.mid` (по умолчанию `main_theme.mid`).",
+    ],
+    examples: [`extract-midi ${ROM_EXAMPLE}`, `extract-midi ${ROM_EXAMPLE} mainTheme extracted/dune/sounds/custom.mid`],
+  },
+  {
+    name: "extract-music",
+    usage: "extract-music <rom-path> [track-name]",
+    summary: "SoundHunterAgent: все треки sounds.music (или один) в MIDI; без конфига — LLM-поиск банка/трека",
+    group: "rom",
+    details: [
+      "При наличии `sounds.music` в конфиге детерминированно конвертирует все треки (или указанный `trackKey`), валидируя схему; при ошибке на любом треке частичные файлы не остаются. Без секции и с настроенным LLM ищет банк/трек через `BaseAgent` с проверкой ответа реальной конверсией (до 2 попыток). SFX/PCM и 60Hz-треки не извлекает.",
+      "Результат: `workspace/extracted/<game>/sounds/<snake_case>.mid`.",
+    ],
+    examples: [`extract-music ${ROM_EXAMPLE}`, `extract-music ${ROM_EXAMPLE} mainTheme`],
+  },
+  {
+    name: "extract-audio",
+    usage: "extract-audio <rom-path> [track-or-sfx]",
+    summary: "FM/PSG/PCM-патчи, треки sounds.music и SFX/60Hz-треки sounds.sfx → sound_bank.json + WAV-рендер",
+    group: "rom",
+    details: [
+      "Разбирает GEMS-таблицы патчей (`sounds.patches`), PSG-огибающие и DAC-сэмплы, собирает единый `SoundBank` v2 (`sounds.music`/`sounds.sfx`) и рендерит выбранный трек/все треки в WAV 44100 Гц через детерминированный синтезатор `AudioEngine` (`YM2612` 4-op FM + `SN76489` PSG + DAC).",
+      "Результат: `workspace/extracted/<game>/sounds/sound_bank.json` и `sounds/rendered/<key>.wav`.",
+    ],
+    examples: [`extract-audio ${ROM_EXAMPLE}`, `extract-audio ${ROM_EXAMPLE} title`],
+  },
+
+  // ── logic ──────────────────────────────────────────────────────────────
+  {
+    name: "analyze-function",
+    usage: "analyze-function <rom-path> <address> [instructionCount] [output-path]",
+    summary: "Детерминированный перевод функции M68k → TypeScript (r2 + LogicConverterTool)",
+    group: "logic",
+    details: [
+      "Адрес — hex-строка (`0x4000`) или число; `instructionCount` — 1..1000 (по умолчанию 100); `output-path` — только внутри `workspace/extracted/`. Дизассемблирует функцию через radare2 и переводит в валидный TS-модуль с `M68kMemory`, регистрами, флагами и state machine по адресам инструкций. Неподдерживаемые инструкции остаются `// TODO(unsupported)` с предупреждениями.",
+      "Результат: `workspace/extracted/<game>/logic/sub_<addr>.ts` (без `output-path` — только печать TS).",
+    ],
+    examples: [`analyze-function ${ROM_EXAMPLE} 0x4000 50`],
+  },
+  {
+    name: "analyze-logic",
+    usage: "analyze-logic <rom-path> [function-name]",
+    summary: "TeamLeadAgent + LogicAnalyzerAgent: ключевые функции из logic.functions / LLM / сигнатур ROM → TS + logic/program.json",
+    group: "logic",
+    details: [
+      "Один раз строит план (конфиг `logic.functions`, LLM-поиск или детерминированный скан сигнатур ROM), затем конвертирует выбранные функции, строит межфункциональный граф вызовов и возвращает `callGraph`. Для Dune — функции из `logic.functions` конфига.",
+      "Результат: `workspace/extracted/<game>/logic/<snake_name>.ts` и `logic/program.json` (окна кода `codeHex`, `unresolvedTargets`, `warnings`).",
+    ],
+    examples: [`analyze-logic ${ROM_EXAMPLE}`, `analyze-logic ${ROM_EXAMPLE} readInput`],
+  },
+  {
+    name: "analyze-gameplay",
+    usage: "analyze-gameplay <rom-path>",
+    summary: "GameplayAnalyzerAgent: сущности/статы/таблицы/начальное состояние/entry points → gameplay/gameplay.json",
+    group: "logic",
+    details: [
+      "Детерминированно собирает данные из секций `gameplay` и `logic.data` конфига игры (`workspace/games-configs/<game>.json`, zod-валидация): сущности/фракции/статы, начальные размещения и переменные, таблицы, константы, точки входа, правила и предупреждения.",
+      "Результат: `workspace/extracted/<game>/gameplay/gameplay.json`.",
+    ],
+    examples: [`analyze-gameplay ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "extract-data-table",
+    usage: "extract-data-table <rom-path> [table-name]",
+    summary: "DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json",
+    group: "logic",
+    details: [
+      "Поля `u8/i8/u16/i16/u32/i32`, `entrySize`, `count`; проверка выхода за границы ROM. Без имени извлекает все таблицы секции `logic.data.tables`.",
+      "Результат: `workspace/extracted/<game>/logic/data_tables.json`.",
+    ],
+    examples: [`extract-data-table ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "full-reverse",
+    usage: "full-reverse <rom-path>",
+    summary: "Инспекция + графика + звук + логика → manifest.json и report.md",
+    group: "logic",
+    details: [
+      "`FullReverseAgent`: независимо выполняет секции графики (`AssetHunterAgent`), звука (детекция драйвера + `SoundHunterAgent`) и логики (`TeamLeadAgent`); ошибка любой секции не прерывает остальные, попадает в `warnings`/`error` и делает `manifest.ok = false` (код 1).",
+      "Результат: `workspace/extracted/<game>/manifest.json` и детерминированный `report.md` (Summary, Graphics, Sound, Logic + Call graph, Assets, Warnings).",
+    ],
+    examples: [`full-reverse ${ROM_EXAMPLE}`],
+  },
+
+  // ── analysis ───────────────────────────────────────────────────────────
+  {
+    name: "code-map",
+    usage: "code-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-functions n] [--region ntsc|pal]",
+    summary: "Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие",
+    group: "analysis",
+    details: [
+      "Обходит ROM от векторов 68000, разрешает прямые и косвенные вызовы/переходы, jump-таблицы, собирает ссылки на данные и кандидатов имён с evidence. Детерминированные fuzz-входы через `runM68kEmulator` (`collectCodeCoverage`) расширяют покрытие и открывают динамические точки входа; `--no-fuzz` отключает fuzz (несовместим с `--iterations/--frames/--seed/--max-steps/--region`).",
+      "Результат: JSON-отчёт `code-map` v1, по умолчанию `workspace/extracted/<slug>/analysis/code_map.json`. Подробности — `knowledge/code-map.md`.",
+    ],
+    examples: [`code-map ${ROM_EXAMPLE}`, `code-map ${ROM_EXAMPLE} --no-fuzz`],
+  },
+  {
+    name: "data-map",
+    usage: "data-map <rom-path> [output-path] [--no-fuzz] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-tables n] [--max-texts n] [--max-rules n] [--min-text-length n] [--region ntsc|pal]",
+    summary: "Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM",
+    group: "analysis",
+    details: [
+      "Комбинирует статические ссылки/индексные обращения из `code-map` и трассу чтений ROM встроенного эмулятора (`memoryTrace.addressRanges`/`includeInstructionAddress`) на fuzz-входах. Кандидаты: `tables[]` (`elementSize`/`elementCount`/`recordStride`/`role`/`references`), `texts[]` (static/runtime/table-pointer ссылки), `rules[]` (немедленные константы инструкций в memory-context, `occurrences[]`) — с evidence и confidence.",
+      "Результат: JSON-отчёт `data-map` v1, по умолчанию `workspace/extracted/<slug>/analysis/data_map.json`. Подробности — `knowledge/data-map.md`.",
+    ],
+    examples: [`data-map ${ROM_EXAMPLE}`],
+  },
+  {
+    name: "extract-vdp-assets",
+    usage: "extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace <file>] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]",
+    summary: "Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия",
+    group: "analysis",
+    details: [
+      "По умолчанию прогоняет ROM встроенным эмулятором и восстанавливает VDP по `HardwareTrace` (нужны регистры VDP и данные VRAM-дельт); `--trace <file>` берёт готовую трассу (только из `workspace/`, сверяет размер/SHA-256 ROM; несовместим с `--frames`/`--max-steps`). Сегментирует сцены по сигнатуре nametable-ов/режима, собирает палитры, тайлсет, уровни, спрайт-кадры и циклы анимаций.",
+      "Результат: JSON-отчёт `vdp-assets` v1 и PNG (`scenes/scene_NNN.png`, `sprites/sheet.png`) в `workspace/extracted/<game>/vdp/` (по умолчанию). Подробности — `knowledge/vdp-assets.md`.",
+    ],
+    examples: [`extract-vdp-assets ${ROM_EXAMPLE}`, `extract-vdp-assets ${ROM_EXAMPLE} extracted/dune/vdp --frames 120`],
+  },
+
+  // ── emulator ───────────────────────────────────────────────────────────
+  {
+    name: "render-vdp",
+    usage: "render-vdp <rom-path> [frames] [output-path] [--region ntsc|pal]",
+    summary: "Прогон ROM на N кадрах и растеризация кадра VDP из состояния → PNG",
+    group: "emulator",
+    details: [
+      "Запускает `runM68kEmulator` с VDP (`vdpRegion`, `captureVdpFrames: [frames - 1]`), печатает сводку (регион/разрешение/display/статус, DMA, счётчики VBlank/HBlank) и сохраняет кадр PNG только в `workspace/extracted/`.",
+    ],
+    examples: [`render-vdp ${ROM_EXAMPLE} 60 extracted/dune/vdp/frame_59.png`, `render-vdp ${ROM_EXAMPLE} 30 --region pal`],
+  },
+  {
+    name: "render-audio",
+    usage: "render-audio <rom-path> [frames] [output-path] [--region ntsc|pal] [--sample-rate hz]",
+    summary: "Прогон ROM через Z80/YM2612/SN76489/DAC и захват PCM → WAV",
+    group: "emulator",
+    details: [
+      "Захват stereo PCM 44.1 кГц (настраиваемая частота `--sample-rate`, 1000..192000), AC high-pass ~14 Гц; печатает сводку (Z80 steps, YM2612/PSG writes, nonzero/peak/rms). WAV сохраняется только внутри `workspace/extracted/`.",
+    ],
+    examples: [`render-audio ${ROM_EXAMPLE} 120 extracted/dune/audio/first_120.wav`, `render-audio ${ROM_EXAMPLE} 60 --sample-rate 22050 --region pal`],
+  },
+  {
+    name: "emulate",
+    usage: "emulate <rom-path> [address] [maxSteps] [output-path]",
+    summary: "Запуск встроенного M68k-эмулятора (с VDP и звуком) на N инструкций",
+    group: "emulator",
+    details: [
+      "Без `address` старт берётся из reset PC (вектор `0x4`); `maxSteps` по умолчанию 1000 (1..100000). Эмулятор поддерживает полный MC68000 (`exceptionMode: \"vector\"`), VDP (9.3) и звук Z80/YM2612/SN76489/DAC (9.4); финальные регистры/флаги, `stopReason`, trace, записи RAM и I/O-обращения.",
+      "Расширенные возможности (`exceptionMode`, `interrupts`, `maxFrames`/`cyclesPerFrame`, `inputFrames`, `snapshots`, `entryPoints`, `memoryTrace`, `captureVdpFrames`, `captureAudio`, `hardwareTrace`) доступны через `EmulatorStateTool`/`emulate_m68k` и API; `output-path` — только в `workspace/extracted/`.",
+    ],
+    examples: [`emulate ${ROM_EXAMPLE} 0x4000 200`, `emulate ${ROM_EXAMPLE} 0x4000 200 extracted/dune/logic/emulator_state.json`],
+  },
+  {
+    name: "hardware-trace",
+    usage: "hardware-trace <rom-path> [frames] [output-path] [--region ntsc|pal] [--steps n] [--snapshot a,b] [--vdp-data] [--no-ram-data]",
+    summary: "Прогон ROM и сохранение версионируемого HardwareTrace (дельты VDP/звука, ввод, снимки RAM, покрытие кода)",
+    group: "emulator",
+    details: [
+      "Пишет JSON `HardwareTrace` v1 (`workspace/extracted/<game>/...`, `output-path` только внутри `workspace/extracted/`): дельты регистров/VRAM/CRAM/VSRAM, DMA и прерываний, изменения звука и PCM-чанки кадров, ввод, снимки RAM (`--snapshot a,b`, `--no-ram-data` отключает байты, `--vdp-data` включает данные VRAM-дельт). `--steps n` — лимит шагов эмулятора.",
+      "Формат и ограничения — `knowledge/hardware-trace.md`.",
+    ],
+    examples: [`hardware-trace ${ROM_EXAMPLE} 60 extracted/dune/hardware-trace.json --region ntsc --snapshot 0,59 --vdp-data`],
+  },
+
+  // ── oracle ─────────────────────────────────────────────────────────────
+  {
+    name: "oracle",
+    usage: "oracle --status | <rom-path> [frames] [--capture a,b] [--snapshot a,b] [--memory] [--wav] [--trace] [--output <path>] [--input <file>]",
+    summary: "Dev-only headless-эталон Genesis Plus GX (WASM, некоммерческая лицензия, в продукт не входит)",
+    group: "oracle",
+    details: [
+      "`--status` проверяет пин версии/хешей и печатает лицензию/статус установленного пакета (`Pin: ok` или код 1). Запуск даёт детерминированные SHA-256 кадров, PNG (`--capture a,b`), снимки RAM/VRAM/state (`--snapshot a,b`, `--memory`), хеш/WAV аудио (`--wav`), `--trace` добавляет `hardwareTrace` (VRAM-дельты, звук/PCM, ввод, RAM; без регистров VDP/Z80/YM/PSG и покрытия кода).",
+      "Оракул ставится отдельно (`npm run oracle:install` → gitignored `workspace/oracle/`, либо `ORACLE_PACKAGE_PATH`); ROM/`--input` читаются только из `workspace/`, `--output` — только в `workspace/extracted/`. API: `runOracle`. Подробности — `knowledge/oracle.md`.",
+    ],
+    examples: ["oracle --status", `oracle ${ROM_EXAMPLE} 60 --trace --output extracted/dune/oracle-trace.json`],
+  },
+  {
+    name: "diff-bench",
+    usage: "diff-bench <rom-path> [frames] [--input <file>] [--snapshot a,b] [--region ntsc|pal] [--no-cache] [--cache-dir <path>] [--max-steps n] [--output <path>]",
+    summary: "Дифференциальный стенд «наш эмулятор vs эталон»: кадры, RAM-diff, PCM-diff с выравниванием, кэш трасс",
+    group: "oracle",
+    details: [
+      "Прогоняет один ROM/ввод через оракул и `runM68kEmulator` (`exceptionMode: \"vector\"`), формирует отчёт `differential-bench` v1: первый расходящийся кадр, RAM-diff по снимкам (`--snapshot`, нумерация oracleFrame+1), PCM-метрики и поиск лага в окне ±2048 сэмплов, статус кэша. `--max-steps` 1..50000000.",
+      "Кэш эталонных трасс — `workspace/traces/oracle-cache/<sha256>.json` (gitignored; `--cache-dir`/`cacheDir` только внутри `workspace/traces/`); `--no-cache` отключает чтение и запись. ROM/`--input` только из `workspace/`, `--output` только в `workspace/extracted/`. Код 0 даже при расхождениях (диагностика), 1 — при ошибке/недоступном оракуле. Подробности — `knowledge/differential-bench.md`.",
+    ],
+    examples: [
+      `diff-bench ${ROM_EXAMPLE} 60 --snapshot 0,59 --output extracted/dune/diff-bench.json`,
+      `diff-bench ${ROM_EXAMPLE} 120 --input workspace/scripts/input.json --no-cache --output extracted/dune/diff-bench-120.json`,
+    ],
+  },
+  {
+    name: "corpus",
+    usage: "corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--oracle] [--no-cache] [--cache-dir <path>] [--output <path>] [--artifacts <dir>] [--trace] [--oracle-frames]",
+    summary: "Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры",
+    group: "oracle",
+    details: [
+      "По умолчанию гоняет встроенную синтетику (4 ROM: `boot-only`/`menu-only`/`menu-gameplay`/`fatal-stop`); `--include-local` сканирует `workspace/roms/**/*.{gen,bin,md,smd}`; `--manifest`/`--rom` только внутри `workspace/`. Каждая запись прогоняется через `runM68kEmulator` с покадровыми VDP-кадрами и классифицируется эвристикой: `starts` (CPU дошёл до кадра без фатальной остановки), `menu` (стабильный видимый экран или смена кадра после ввода), `gameplay` (устойчивая динамика после меню в окне события ввода).",
+      "`--oracle` сравнивает с оракулом (`runDifferentialBench`, требует установленного оракула); `--artifacts <dir>` (только внутри `workspace/extracted/`) сохраняет PNG кадров-вех, `--trace` — `HardwareTrace` (`emulator-trace.json`/`oracle-trace.json`), `--oracle-frames` — отдельный прогон оракула с эталонными кадрами. `--output` — только в `workspace/extracted/`. Код 0 при любых стадиях, 1 — ошибки опций/путей/оракула. Подробности — `knowledge/corpus.md`.",
+    ],
+    examples: [
+      "corpus --frames 24 --output extracted/corpus/synthetic.json",
+      "corpus --no-synthetic --include-local --frames 60 --oracle --artifacts extracted/corpus/local --trace --oracle-frames --output extracted/corpus/local-report.json",
+    ],
+  },
+
+  // ── dev ────────────────────────────────────────────────────────────────
+  {
+    name: "search-knowledge",
+    usage: "search-knowledge <query...>",
+    summary: "Поиск по базе знаний knowledge/ (детерминированный RAG, без LLM и ROM)",
+    group: "dev",
+    details: [
+      "Лексический BM25-подобный поиск по секциям Markdown (`services/extractor/src/core/knowledge.ts`); печатает `path — heading (score)` и отформатированный текст. Этот же поиск доступен агентам как инструмент `search_knowledge`.",
+    ],
+    examples: ["search-knowledge GEMS music bank"],
+  },
+];
+
+export const CLI_MAIN_COMMAND_NAMES = ["extract-all", "build-remake", "web", "play"] as const;
+
+function getCommand(name: string): CliCommandDoc {
+  const found = CLI_COMMANDS.find((item) => item.name === name);
+  if (!found) throw new Error(`Unknown CLI command metadata: ${name}`);
+  return found;
+}
+
+export function renderBasicHelp(): string {
+  const lines: string[] = [];
+  lines.push("AI Genesis Reverser - Sega Genesis ROM → браузерный ремейк");
+  lines.push("");
+  lines.push("Основные команды:");
+  for (const name of CLI_MAIN_COMMAND_NAMES) {
+    const cmd = getCommand(name);
+    lines.push(`  node dist/index.js ${cmd.usage}`);
+    lines.push(`    ${cmd.summary}`);
+  }
+  lines.push("");
+  lines.push("Как запустить игру через менеджер:");
+  lines.push(`  1. ${getCommand("extract-all").usage}`);
+  lines.push("  2. build-remake dune");
+  lines.push("  3. web");
+  lines.push("  4. Открыть http://127.0.0.1:3000 → карточка игры → «Ремейк»");
+  lines.push("");
+  lines.push("Все остальные команды (inspect, extract-*, analyze-*, full-reverse, remake, emulate, search-knowledge):");
+  lines.push("  node dist/index.js help --advanced");
+  lines.push("Полная справка: docs/cli.md (генерируется из src/cli-commands.ts).");
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function renderAdvancedHelp(): string {
+  const lines: string[] = [];
+  lines.push("AI Genesis Reverser - Advanced commands");
+  lines.push("");
+  lines.push("Usage:");
+  for (const cmd of CLI_COMMANDS) {
+    lines.push(`  node dist/index.js ${cmd.usage}`);
+    lines.push(`    (${cmd.summary})`);
+  }
+  lines.push("");
+  lines.push("Examples:");
+  for (const cmd of CLI_COMMANDS) {
+    for (const example of cmd.examples ?? []) {
+      lines.push(`  node dist/index.js ${example}`);
+    }
+  }
+  lines.push("");
+  lines.push("Полная справка по командам и опциям: docs/cli.md");
+  lines.push("");
+  return lines.join("\n");
+}
+
+/** Markdown-справка docs/cli.md (генерируется scripts/gen-cli-doc.mjs). */
+export function renderCliMarkdown(): string {
+  const out: string[] = [];
+  out.push("# CLI — справочник команд");
+  out.push("");
+  out.push("<!-- СГЕНЕРИРОВАННЫЙ ФАЙЛ: не редактируй вручную. Источник — `src/cli-commands.ts`; обнови его и запусти `npm run docs:cli`. Проверка актуальности — `npm run docs:check`. -->");
+  out.push("");
+  out.push("Все команды запускаются через `node dist/index.js <command>` (в Docker: `docker-compose run --rm ai-reverser <command>`). После изменения кода нужен `npm run build` (или `docker-compose build`). Короткая справка: `node dist/index.js help`, расширенная: `node dist/index.js help --advanced`.");
+  out.push("");
+  out.push("Обозначения путей: `<rom-path>` — ROM из `workspace/roms/...`; входные файлы (`--input`, `--manifest`, `--trace`) читаются только из `workspace/`; выходные файлы и каталоги (`output-path`, `--output`, `--artifacts`, `--cache-dir` для кэша трасс) — только внутри `workspace/extracted/` (кэш трасс — внутри `workspace/traces/`). LLM нужен только для LLM-fallback веток (`extract-graphics` без конфига, `extract-music` без `sounds.music`, `analyze-logic` без `logic.functions`); для детерминированных команд достаточно `OPENAI_API_KEY` не задавать.");
+  out.push("");
+  out.push("## Содержание");
+  out.push("");
+  const groups: CliGroupId[] = ["start", "rom", "logic", "analysis", "emulator", "oracle", "dev"];
+  for (const group of groups) {
+    const cmds = CLI_COMMANDS.filter((cmd) => cmd.group === group);
+    if (cmds.length === 0) continue;
+    out.push(`- **${CLI_GROUP_LABELS[group]}**`);
+    for (const cmd of cmds) {
+      out.push(`  - [\`${cmd.name}\`](#${cmd.name}) — ${cmd.summary}`);
+    }
+  }
+  out.push("");
+  for (const group of groups) {
+    const cmds = CLI_COMMANDS.filter((cmd) => cmd.group === group);
+    if (cmds.length === 0) continue;
+    out.push(`## ${CLI_GROUP_LABELS[group]}`);
+    out.push("");
+    for (const cmd of cmds) {
+      out.push(`### ${cmd.name}`);
+      out.push("");
+      out.push("```bash");
+      out.push(`node dist/index.js ${cmd.usage}`);
+      out.push("```");
+      out.push("");
+      out.push(cmd.summary);
+      out.push("");
+      for (const paragraph of cmd.details) {
+        out.push(paragraph);
+        out.push("");
+      }
+      if (cmd.examples && cmd.examples.length > 0) {
+        out.push("Примеры:");
+        out.push("");
+        out.push("```bash");
+        for (const example of cmd.examples) out.push(`node dist/index.js ${example}`);
+        out.push("```");
+        out.push("");
+      }
+    }
+  }
+  out.push("## См. также");
+  out.push("");
+  out.push("- [README.md](../README.md) — обзор и быстрый старт.");
+  out.push("- [docs/architecture.md](architecture.md) — монорепозиторий, Base Pack/Project, SDK, оракул.");
+  out.push("- [knowledge/README.md](../knowledge/README.md) — тематическая документация по форматам и подсистемам.");
+  out.push("");
+  return out.join("\n");
+}
