@@ -295,6 +295,23 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "autoconfig",
+    usage: "autoconfig <rom-path> [output-path] [--manual <config-path>] [--id <id>] [--name <name>] [--no-fuzz] [--iterations n] [--fuzz-frames n] [--seed n] [--fuzz-max-steps n] [--frames n] [--region ntsc|pal] [--max-functions n] [--max-tables n] [--max-texts n] [--max-rules n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sound-trace] [--sound-frames n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--vdp-max-steps n] [--max-diff-entries n]",
+    summary: "Автогенерация autoconfig с evidence/confidence из code-map/data-map/sound-map/vdp-assets и diff с ручным конфигом игры",
+    group: "analysis",
+    details: [
+      "Запускает существующие авторазборщики без `games-configs`: `code-map`, `data-map`, `sound-map` (по умолчанию без трассы Z80/PCM, `maxSongs=256`) и `extract-vdp-assets`, затем собирает черновик конфига `draft` (id/name, soundDriver, sounds.z80Driver/music/sfx/patchTables, logic.functions, простые logic.data.tables, graphics.vdp) и плоский список `evidence[] { path, confidence, evidence[] }` по каждому сгенерированному полю. Секции `sections[]` показывают статусы `derived`/`partial`/`not-derived` (gameplay, knownCompression, ручные graphics-адреса не выводятся).",
+      "Fuzz для `code-map`/`data-map` по умолчанию облегчённый (2 итерации × 4 кадра); `--no-fuzz` отключает его и несовместим с `--iterations/--fuzz-frames/--seed/--fuzz-max-steps`. `--frames` — кадры VDP-трассы (по умолчанию 120), `--region` применяется ко всем анализаторам. `--sound-frames/--sample-rate/--max-trace-addresses` требуют `--sound-trace` (трасса Z80/PCM); `--no-trace` оставляет звук статическим (по умолчанию) и несовместим с трассовыми опциями.",
+      "`--manual <config-path>` (JSON внутри `workspace/`) добавляет `diff` с ручным конфигом: поля id/name/soundDriver/z80Driver, песни по bank+songId, таблицы патчей по kind+address, функции и таблицы данных по адресу; ручные секции, не выводимые автоматически (`graphics.titleScreen`, `gameplay`, `remake`, ...), перечисляются в `manualOnlySections`. Адреса сравниваются нормализованно (hex/число).",
+      "Результат: JSON-отчёт `autoconfig` v1, по умолчанию `workspace/extracted/<slug>/analysis/autoconfig.json`. Подробности — `knowledge/autoconfig.md`.",
+    ],
+    examples: [
+      `autoconfig ${ROM_EXAMPLE}`,
+      `autoconfig ${ROM_EXAMPLE} extracted/dune/analysis/autoconfig.json --id dune --manual workspace/games-configs/dune.json --no-fuzz --frames 2`,
+      `autoconfig ${ROM_EXAMPLE} --sound-trace --sound-frames 2`,
+    ],
+  },
+  {
     name: "extract-vdp-assets",
     usage: "extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace <file>] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]",
     summary: "Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия",

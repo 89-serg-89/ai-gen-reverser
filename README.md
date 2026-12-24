@@ -14,7 +14,7 @@
 - **Мы не переписываем весь ROM в TypeScript.** Цель текущего конвейера — извлечение знаний и ассетов: графика, звук, уровни, данные, читаемые TS-функции, а затем версионируемый Remake Pack для браузерного рантайма. Полная рекомпиляция — в планах [ROADMAP.md](ROADMAP.md) (этап 11).
 - **Extract once → Remake Pack → Runtime.** Node/Docker/LLM-инструменты пишут `workspace/extracted/<game>/remake/pack.json` и ассеты; браузерный рантайм читает только пак и не знает про ROM, r2 и LLM.
 - **Детерминизм вместо LLM там, где важны числа и адреса.** LLM — только имена, аннотации и гипотезы; отчёты, адреса и поведение рендерятся и проверяются кодом, ответы LLM валидируются zod.
-- **Масштабируемость через конфиги.** Специфика игры (адреса, драйвер, форматы сжатия) вынесена в `workspace/games-configs/<game>.json`; без конфига работают авторазборщики (`code-map`, `data-map`, `sound-map`, `extract-vdp-assets`).
+- **Масштабируемость через конфиги.** Специфика игры (адреса, драйвер, форматы сжатия) вынесена в `workspace/games-configs/<game>.json`; без конфига работают авторазборщики (`code-map`, `data-map`, `sound-map`, `extract-vdp-assets`), а `autoconfig` собирает из них черновик конфига с evidence/confidence и умеет сравниваться с ручным конфигом.
 
 ```text
 ┌─────────────┐   ┌────────────────────────┐   ┌──────────────────────┐
@@ -112,7 +112,7 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Всё сразу | `full-reverse` / `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика + спрайты/уровни/gameplay, `remake/pack.json` (SoundBank — отдельно `extract-audio`) |
 | Ремейк | `remake`, `build-remake [--project]`, `play` | Base Pack + Project → `remake/{base,pack.json,assets,web}` |
 | Просмотр | `web [port] [host]` | менеджер игр и просмотрщик ассетов, раздача `/remake/<game>/` |
-| Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы |
+| Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом |
 | Валидация | `emulate`, `render-vdp`, `render-audio`, `hardware-trace` | состояние эмулятора, PNG кадра VDP, WAV PCM, `HardwareTrace` v1 |
 | Dev-only эталон | `oracle`, `diff-bench`, `corpus` | сверка с Genesis Plus GX, дифференциальный отчёт, корпусный прогон |
 
@@ -138,7 +138,7 @@ workspace/extracted/dune/
 ├── logic/
 │   ├── <name>.ts, program.json, data_tables.json
 ├── gameplay/gameplay.json
-├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map)
+├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig)
 └── remake/
     ├── base/base.json + base/assets/   # неизменяемая Base Pack v2
     ├── project.json                    # слои правок Project (создаётся при первом экспорте)
@@ -155,7 +155,7 @@ workspace/extracted/dune/
 - [docs/README.md](docs/README.md) — карта документации; [docs/architecture.md](docs/architecture.md) — монорепозиторий и границы сервисов, Base Pack v2, Project и слои, SDK v0 и хуки, dev-only оракул.
 - [docs/cli.md](docs/cli.md) — справочник всех CLI-команд (генерируется из `src/cli-commands.ts`: `npm run docs:cli`).
 - [knowledge/README.md](knowledge/README.md) — база знаний по железу Genesis, форматам сжатия, звуку, эмулятору, оракулу и авторазбору.
-- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–16, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–10.4.
+- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–16, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–10.5.
 - [AGENTS.md](AGENTS.md) — команды, конвенции и процесс для AI-агентов; [docs/process/](docs/process/) — исторические логи ревью и аудита этапов.
 - [LICENCE](LICENCE) — MIT.
 

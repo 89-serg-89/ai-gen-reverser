@@ -55,6 +55,7 @@ import {
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
+import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser/extractor/core/vdp-assets.js";
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
@@ -94,6 +95,7 @@ const KNOWN_COMMANDS = new Set([
   "code-map",
   "data-map",
   "sound-map",
+  "autoconfig",
   "extract-vdp-assets",
   "render-vdp",
   "render-audio",
@@ -934,6 +936,262 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Sound map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "autoconfig") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let manualPath: string | undefined;
+      let id: string | undefined;
+      let name: string | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let regionSet = false;
+      let noFuzz = false;
+      let soundTrace = false;
+      let noTrace = false;
+      let frames: number | undefined;
+      let soundFrames: number | undefined;
+      let iterations: number | undefined;
+      let fuzzFrames: number | undefined;
+      let seed: number | undefined;
+      let fuzzMaxSteps: number | undefined;
+      let maxFunctions: number | undefined;
+      let maxTables: number | undefined;
+      let maxTexts: number | undefined;
+      let maxRules: number | undefined;
+      let maxSongs: number | undefined;
+      let maxPatchTables: number | undefined;
+      let musicTicks: number | undefined;
+      let sfxTicks: number | undefined;
+      let sampleRate: number | undefined;
+      let maxTraceAddresses: number | undefined;
+      let maxScenes: number | undefined;
+      let maxSpriteFrames: number | undefined;
+      let maxAnimations: number | undefined;
+      let maxLevels: number | undefined;
+      let maxAnimationFrames: number | undefined;
+      let sheetWidth: number | undefined;
+      let vdpMaxSteps: number | undefined;
+      let maxDiffEntries: number | undefined;
+      const valueOptions = new Set([
+        "--manual",
+        "--id",
+        "--name",
+        "--region",
+        "--frames",
+        "--sound-frames",
+        "--iterations",
+        "--fuzz-frames",
+        "--seed",
+        "--fuzz-max-steps",
+        "--max-functions",
+        "--max-tables",
+        "--max-texts",
+        "--max-rules",
+        "--max-songs",
+        "--max-patch-tables",
+        "--music-ticks",
+        "--sfx-ticks",
+        "--sample-rate",
+        "--max-trace-addresses",
+        "--max-scenes",
+        "--max-sprite-frames",
+        "--max-animations",
+        "--max-levels",
+        "--max-animation-frames",
+        "--sheet-width",
+        "--vdp-max-steps",
+        "--max-diff-entries",
+      ]);
+      const stringOptions = new Set(["--manual", "--id", "--name", "--region"]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-fuzz") {
+          noFuzz = true;
+        } else if (arg === "--sound-trace") {
+          soundTrace = true;
+        } else if (arg === "--no-trace") {
+          noTrace = true;
+        } else if (valueOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--manual") manualPath = trimmed;
+          else if (arg === "--id") id = trimmed;
+          else if (arg === "--name") name = trimmed;
+          else if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+            regionSet = true;
+          } else {
+            if (!stringOptions.has(arg) && !/^\d+$/.test(trimmed)) {
+              throw new Error(`${arg} must be a non-negative integer`);
+            }
+            const parsed = Number(trimmed);
+            if (arg === "--frames") frames = parsed;
+            else if (arg === "--sound-frames") soundFrames = parsed;
+            else if (arg === "--iterations") iterations = parsed;
+            else if (arg === "--fuzz-frames") fuzzFrames = parsed;
+            else if (arg === "--seed") seed = parsed;
+            else if (arg === "--fuzz-max-steps") fuzzMaxSteps = parsed;
+            else if (arg === "--max-functions") maxFunctions = parsed;
+            else if (arg === "--max-tables") maxTables = parsed;
+            else if (arg === "--max-texts") maxTexts = parsed;
+            else if (arg === "--max-rules") maxRules = parsed;
+            else if (arg === "--max-songs") maxSongs = parsed;
+            else if (arg === "--max-patch-tables") maxPatchTables = parsed;
+            else if (arg === "--music-ticks") musicTicks = parsed;
+            else if (arg === "--sfx-ticks") sfxTicks = parsed;
+            else if (arg === "--sample-rate") sampleRate = parsed;
+            else if (arg === "--max-trace-addresses") maxTraceAddresses = parsed;
+            else if (arg === "--max-scenes") maxScenes = parsed;
+            else if (arg === "--max-sprite-frames") maxSpriteFrames = parsed;
+            else if (arg === "--max-animations") maxAnimations = parsed;
+            else if (arg === "--max-levels") maxLevels = parsed;
+            else if (arg === "--max-animation-frames") maxAnimationFrames = parsed;
+            else if (arg === "--sheet-width") sheetWidth = parsed;
+            else if (arg === "--vdp-max-steps") vdpMaxSteps = parsed;
+            else if (arg === "--max-diff-entries") maxDiffEntries = parsed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (soundTrace && noTrace) throw new Error("--sound-trace cannot be combined with --no-trace");
+      const hasFuzzOnlyOption =
+        iterations !== undefined ||
+        fuzzFrames !== undefined ||
+        seed !== undefined ||
+        fuzzMaxSteps !== undefined;
+      if (noFuzz && hasFuzzOnlyOption) {
+        throw new Error(
+          "--no-fuzz cannot be combined with fuzz options (--iterations/--fuzz-frames/--seed/--fuzz-max-steps)",
+        );
+      }
+      const traceOnly =
+        soundFrames !== undefined || sampleRate !== undefined || maxTraceAddresses !== undefined;
+      if (!soundTrace && traceOnly) {
+        throw new Error(
+          "--sound-frames/--sample-rate/--max-trace-addresses require --sound-trace",
+        );
+      }
+      if (noTrace && traceOnly) {
+        throw new Error("--no-trace cannot be combined with --sound-frames/--sample-rate/--max-trace-addresses");
+      }
+      const resolvedRegion = regionSet ? region : undefined;
+      const fuzzOptions = noFuzz
+        ? undefined
+        : {
+            ...(iterations !== undefined ? { iterations } : { iterations: 2 }),
+            ...(fuzzFrames !== undefined ? { frames: fuzzFrames } : { frames: 4 }),
+            ...(seed !== undefined ? { seed } : {}),
+            ...(fuzzMaxSteps !== undefined ? { maxStepsPerRun: fuzzMaxSteps } : {}),
+            ...(resolvedRegion !== undefined ? { region: resolvedRegion } : {}),
+          };
+      let manualConfig: unknown;
+      if (manualPath !== undefined) {
+        const absManual = await resolveExistingInsideWorkspace(manualPath, "manual config path");
+        try {
+          manualConfig = JSON.parse(fs.readFileSync(absManual, "utf8")) as unknown;
+        } catch (error) {
+          throw new Error(
+            `manual config JSON parse failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "analysis", "autoconfig.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+
+      const report = analyzeRomAutoConfig(rom, {
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(manualConfig !== undefined ? { manualConfig } : {}),
+        codeMap: {
+          ...(maxFunctions !== undefined ? { maxFunctions } : {}),
+          fuzz: noFuzz ? false : fuzzOptions,
+        },
+        dataMap: {
+          ...(maxTables !== undefined ? { maxTables } : {}),
+          ...(maxTexts !== undefined ? { maxTexts } : {}),
+          ...(maxRules !== undefined ? { maxRules } : {}),
+          fuzz: noFuzz ? false : fuzzOptions,
+        },
+        soundMap: {
+          ...(resolvedRegion !== undefined ? { region: resolvedRegion } : {}),
+          ...(soundTrace ? { trace: true } : {}),
+          ...(soundFrames !== undefined ? { frames: soundFrames } : {}),
+          ...(maxSongs !== undefined ? { maxSongs } : {}),
+          ...(maxPatchTables !== undefined ? { maxPatchTables } : {}),
+          ...(musicTicks !== undefined ? { musicDurationTicks: musicTicks } : {}),
+          ...(sfxTicks !== undefined ? { sfxDurationTicks: sfxTicks } : {}),
+          ...(sampleRate !== undefined ? { audioSampleRate: sampleRate } : {}),
+          ...(maxTraceAddresses !== undefined ? { maxTraceAddresses } : {}),
+        },
+        vdpAssets: {
+          ...(frames !== undefined ? { frames } : {}),
+          ...(resolvedRegion !== undefined ? { region: resolvedRegion } : {}),
+          ...(maxScenes !== undefined ? { maxScenes } : {}),
+          ...(maxSpriteFrames !== undefined ? { maxSpriteFrames } : {}),
+          ...(maxAnimations !== undefined ? { maxAnimations } : {}),
+          ...(maxLevels !== undefined ? { maxLevels } : {}),
+          ...(maxAnimationFrames !== undefined ? { maxAnimationFrames } : {}),
+          ...(sheetWidth !== undefined ? { sheetWidth } : {}),
+          ...(vdpMaxSteps !== undefined ? { maxSteps: vdpMaxSteps } : {}),
+        },
+        limits: {
+          ...(maxFunctions !== undefined ? { maxDraftFunctions: maxFunctions } : {}),
+          ...(maxDiffEntries !== undefined ? { maxDiffEntries } : {}),
+        },
+      });
+
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+
+      console.log(`Auto config saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(`Identity: ${report.draft.id} — ${report.draft.name} (confidence ${report.confidence})`);
+      console.log(
+        `Driver: ${report.sources.soundMap.driver.driver} (${report.sources.soundMap.driver.confidence})${
+          report.sources.soundMap.driver.romAddress ? `, image ${report.sources.soundMap.driver.romAddress}` : ""
+        }`,
+      );
+      console.log(
+        `Generated: functions ${report.summary.generatedFunctions}, tables ${report.summary.generatedTables}, songs ${report.summary.generatedSongs}, patch tables ${report.summary.generatedPatchTables}, VDP scenes ${report.summary.vdpScenes}/sprites ${report.summary.vdpSprites}/animations ${report.summary.vdpAnimations}/levels ${report.summary.vdpLevels}`,
+      );
+      console.log(
+        `Evidence: ${report.evidence.length} field(s), sections derived ${report.summary.derivedSections}/partial ${report.summary.partialSections}/not-derived ${report.summary.notDerivedSections}`,
+      );
+      if (report.diff) {
+        const d = report.diff.summary;
+        console.log(
+          `Diff: fields match ${d.matchedFields}/mismatch ${d.mismatchedFields}/auto-only ${d.autoOnlyFields}/manual-only ${d.manualOnlyFields}; entries match ${d.matchedEntries}/mismatch ${d.mismatchedEntries}/auto-only ${d.autoOnlyEntries}/manual-only ${d.manualOnlyEntries}; ratio ${d.matchRatio}`,
+        );
+        if (report.diff.manualOnlySections.length > 0) {
+          console.log(
+            `Diff manual-only sections: ${report.diff.manualOnlySections.map((gap) => gap.path).join(", ")}`,
+          );
+        }
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Auto config failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

@@ -21,5 +21,6 @@
 | [vdp-assets.md](vdp-assets.md) | Графика/спрайты/анимации/уровни/сцены из VDP-трасс (`vdp-assets` v1), ограничения эвристик |
 | [data-map.md](data-map.md) | Таблицы данных/ASCII-тексты/правила из статических ссылок и трасс чтений ROM (`data-map` v1) |
 | [sound-map.md](sound-map.md) | Звук из трасс: Z80 ROM-окно, PCM трассы, GEMS-песни/таблицы патчей через существующие парсеры (`sound-map` v1) |
+| [autoconfig.md](autoconfig.md) | Автогенерация `autoconfig` v1 с evidence/confidence из `code-map`/`data-map`/`sound-map`/`vdp-assets`; diff с ручным конфигом игры |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).
