@@ -20,7 +20,9 @@ const markdown = renderCliMarkdown();
 
 if (checkOnly) {
   const existing = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, "utf8") : "";
-  if (existing !== markdown) {
+  // Normalize CRLF so the check is independent of Windows checkout settings.
+  const existingNormalized = existing.replace(/\r\n/g, "\n");
+  if (existingNormalized !== markdown) {
     console.error(
       `${path.relative(repoRoot, outputPath)} is out of date. Run "npm run docs:cli" and commit the result.`,
     );
