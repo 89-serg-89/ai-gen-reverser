@@ -373,13 +373,14 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     return fs.readFileSync(realAbs);
   };
   for (const baseAsset of base.assets as BasePackAsset[]) {
-    const buffer = readBaseAsset(baseAsset.path);
     const existing = pack.assets.find((asset) => asset.path === baseAsset.path);
     if (!existing) {
-      throw new RemakeAssemblyError(
-        `Base asset '${baseAsset.path}' is not present in base.remake.assets[]`,
-      );
+      // Этап 11.5: ассеты только Base Pack (например, артефакт точного ядра) проверяем на
+      // наличие/безопасность, но в итоговый Remake Pack v1 не переносим.
+      readBaseAsset(baseAsset.path);
+      continue;
     }
+    const buffer = readBaseAsset(baseAsset.path);
     assetList.push({
       id: baseAsset.id,
       asset: {

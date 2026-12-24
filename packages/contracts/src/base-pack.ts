@@ -382,15 +382,20 @@ const basePackBaseSchema = z
       }
     });
 
-    // Точное ядро: каждая функция должна быть в карте разметки с реализацией native/override.
+    // Точное ядро: каждая функция должна быть в карте разметки с реализацией для диспетчера
+    // (native — код ядра, open — переписанный TS, override — правка проекта).
     pack.core.functions.forEach((fn, index) => {
       const markupFn = functionById.get(fn.id);
       if (!markupFn) {
         add(`core.functions[${index}].id`, `function '${fn.id}' is not declared in markup.functions[]`);
-      } else if (markupFn.implementation !== "native" && markupFn.implementation !== "override") {
+      } else if (
+        markupFn.implementation !== "native" &&
+        markupFn.implementation !== "open" &&
+        markupFn.implementation !== "override"
+      ) {
         add(
           `core.functions[${index}].id`,
-          `function '${fn.id}' has implementation '${markupFn.implementation}', expected 'native' or 'override'`,
+          `function '${fn.id}' has implementation '${markupFn.implementation}', expected 'native', 'open' or 'override'`,
         );
       }
     });
@@ -690,6 +695,17 @@ export interface BuildBasePackOptions {
   traces?: unknown;
   quality?: unknown;
   warnings?: string[];
+  /** Доп. ассеты базы, не входящие в remake.assets (например, локальный артефакт точного ядра). */
+  extraAssets?: unknown;
+}
+
+function normalizeOptionalAddress(value: unknown): unknown {
+  if (typeof value !== "string" && typeof value !== "number") return value;
+  try {
+    return normalizeRomAddress(value);
+  } catch {
+    return value;
+  }
 }
 
 function slugSegment(value: string, fallback: string): string {
@@ -717,6 +733,7 @@ export function buildBasePackFromRemakePack(
   }));
 
   const usedFunctionIds = new Set<string>();
+  const usedStableFunctionIds = new Set<string>();
   const markupFunctions: Array<Record<string, unknown>> = [];
   const openLogicFunctions: Array<Record<string, unknown>> = [];
   for (const [index, fn] of remake.logic.functions.entries()) {
@@ -729,6 +746,7 @@ export function buildBasePackFromRemakePack(
     usedFunctionIds.add(slug);
     const functionId = makeStableId("function", slug);
     const openLogicId = makeStableId("open", slug);
+    usedStableFunctionIds.add(functionId);
     markupFunctions.push({
       id: functionId,
       key: slug,
@@ -753,6 +771,103 @@ export function buildBasePackFromRemakePack(
       verifiedAgainstCore: false,
     });
   }
+
+  // Этап 11.5: точное ядро → карта функций с реализациями для диспетчера.
+  // Функция core, совпавшая по адресу входа с открытой логикой, сохраняет ID/имя
+  // открытой функции (реализация open остаётся выбором диспетчера); остальные
+  // скомпилированные функции получают запись native в markup.functions.
+  let coreValue: unknown = options.core ?? { mode: "none", functions: [], warnings: [] };
+  if (isRecord(coreValue) && Array.isArray(coreValue.functions)) {
+    const existingByAddress = new Map<string, Record<string, unknown>>();
+    for (const fn of markupFunctions) {
+      const addr = normalizeOptionalAddress(fn.address);
+      if (typeof addr === "string" && !existingByAddress.has(addr)) existingByAddress.set(addr, fn);
+    }
+    const coreFunctions: unknown[] = [];
+    for (const entry of coreValue.functions) {
+      if (!isRecord(entry)) {
+        coreFunctions.push(entry);
+        continue;
+      }
+      const rawAddress = entry.address ?? entry.entryAddress;
+      const address = normalizeOptionalAddress(rawAddress);
+      const endAddress = normalizeOptionalAddress(entry.endAddress);
+      const matched =
+        options.markup === undefined && typeof address === "string"
+          ? existingByAddress.get(address)
+          : undefined;
+      let id: unknown;
+      let name: unknown;
+      if (matched) {
+        id = matched.id;
+        name = matched.name;
+      } else if (options.markup === undefined) {
+        const rawId = typeof entry.id === "string" && isStableId(entry.id) ? entry.id : undefined;
+        if (rawId && !usedStableFunctionIds.has(rawId)) {
+          id = rawId;
+        } else if (typeof address === "string") {
+          const baseId = makeAddressStableId("function", address);
+          let candidate = baseId;
+          let idSuffix = 2;
+          while (usedStableFunctionIds.has(candidate)) candidate = `${baseId}_${idSuffix++}`;
+          id = candidate;
+        } else {
+          id = entry.id;
+        }
+        const baseName =
+          typeof entry.name === "string" && entry.name.length > 0
+            ? entry.name
+            : typeof id === "string"
+              ? id.slice(id.indexOf(":") + 1)
+              : "core_function";
+        name = baseName;
+        if (typeof id === "string") {
+          let keyBase = slugSegment(baseName, "core_function");
+          let key = keyBase;
+          let suffix = 2;
+          while (usedFunctionIds.has(key)) key = `${keyBase}_${suffix++}`;
+          usedFunctionIds.add(key);
+          usedStableFunctionIds.add(id);
+          markupFunctions.push({
+            id,
+            key,
+            name: baseName,
+            address,
+            ...(endAddress !== undefined ? { endAddress } : {}),
+            implementation: "native",
+            signatures: [],
+          });
+          if (typeof address === "string") existingByAddress.set(address, markupFunctions[markupFunctions.length - 1]!);
+        }
+      } else {
+        id = entry.id;
+        name = entry.name;
+      }
+      if (typeof id === "string") usedStableFunctionIds.add(id);
+      coreFunctions.push({
+        id,
+        name,
+        address,
+        ...(endAddress !== undefined ? { endAddress } : {}),
+        implementation: typeof entry.implementation === "string" ? entry.implementation : "native",
+        ...(typeof entry.artifact === "string" ? { artifact: entry.artifact } : {}),
+      });
+    }
+    coreValue = { ...coreValue, functions: coreFunctions };
+  }
+  const extraAssetInputs = Array.isArray(options.extraAssets) ? options.extraAssets : [];
+  const extraAssets: unknown[] = extraAssetInputs.map((asset) => {
+    if (!isRecord(asset) || typeof asset.path !== "string") return asset;
+    const kind = typeof asset.kind === "string" ? asset.kind : "other";
+    const id =
+      typeof asset.id === "string"
+        ? asset.id
+        : stableAssetId({ kind, path: asset.path });
+    return { ...asset, id };
+  });
+  const allAssets: unknown[] = [...assets, ...extraAssets];
+  const coreFunctionCount =
+    isRecord(coreValue) && Array.isArray(coreValue.functions) ? coreValue.functions.length : 0;
 
   const defaultQuality = () => {
     const hasScenes = remake.scenes.length > 0;
@@ -779,6 +894,7 @@ export function buildBasePackFromRemakePack(
         sprites: remake.sprites.length,
         functions: remake.logic.functions.length,
         assets: assets.length,
+        ...(coreFunctionCount > 0 ? { coreFunctions: coreFunctionCount } : {}),
       },
       capabilities: {
         boot: hasScenes,
@@ -787,6 +903,7 @@ export function buildBasePackFromRemakePack(
         level: remake.scenes.some((scene) => scene.kind === "level") || remake.levels.length > 0,
         audio: remake.audio.tracks.length > 0 || remake.audio.sfx.length > 0,
         logic: remake.logic.functions.length > 0 || remake.logic.program !== undefined,
+        ...(coreFunctionCount > 0 ? { exactCore: true } : {}),
         moddable: true,
       },
       checks,
@@ -816,8 +933,8 @@ export function buildBasePackFromRemakePack(
     game: remake.game,
     ...(remake.title !== undefined ? { title: remake.title } : {}),
     remake,
-    assets,
-    core: options.core ?? { mode: "none", functions: [], warnings: [] },
+    assets: allAssets,
+    core: coreValue,
     openLogic,
     markup,
     traces: options.traces ?? [],
@@ -825,4 +942,51 @@ export function buildBasePackFromRemakePack(
     warnings: [...remake.warnings, ...(options.warnings ?? [])],
   };
   return sealBasePack(input);
+}
+
+/** Запись карты функций Base Pack для диспетчера: выбранная реализация + ссылки на неё. */
+export interface BasePackDispatchFunction {
+  id: string;
+  key: string;
+  name: string;
+  address: string;
+  endAddress?: string;
+  implementation: BasePackFunction["implementation"];
+  openLogicId?: string;
+  openLogicAsset?: string;
+  /** Реализация функции в точном ядре (если функция есть в core.functions). */
+  coreImplementation?: BasePackCoreFunction["implementation"];
+  coreArtifact?: string;
+}
+
+/**
+ * Строит детерминированную карту функций с реализациями для диспетчера:
+ * порядок — по адресу (hex), затем по стабильному ID; ссылки на open-логику и точное ядро разрешены.
+ */
+export function resolveBasePackFunctionMap(input: BasePack | unknown): BasePackDispatchFunction[] {
+  const pack = parseBasePack(input);
+  const openById = new Map(pack.openLogic.functions.map((fn) => [fn.id, fn]));
+  const coreById = new Map(pack.core.functions.map((fn) => [fn.id, fn]));
+  return pack.markup.functions
+    .map((fn): BasePackDispatchFunction => {
+      const open = fn.openLogicId !== undefined ? openById.get(fn.openLogicId) : undefined;
+      const core = coreById.get(fn.id);
+      return {
+        id: fn.id,
+        key: fn.key,
+        name: fn.name,
+        address: fn.address,
+        ...(fn.endAddress !== undefined ? { endAddress: fn.endAddress } : {}),
+        implementation: fn.implementation,
+        ...(fn.openLogicId !== undefined ? { openLogicId: fn.openLogicId } : {}),
+        ...(open !== undefined ? { openLogicAsset: open.asset } : {}),
+        ...(core !== undefined ? { coreImplementation: core.implementation } : {}),
+        ...(core?.artifact !== undefined
+          ? { coreArtifact: core.artifact }
+          : pack.core.artifact !== undefined && core !== undefined
+            ? { coreArtifact: pack.core.artifact }
+            : {}),
+      };
+    })
+    .sort((a, b) => compareHexAddress(a.address, b.address) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

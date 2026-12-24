@@ -41,6 +41,7 @@ const assetKindSchema = z.enum([
   "level",
   "audio",
   "gameplay",
+  "core",
   "other",
 ]);
 

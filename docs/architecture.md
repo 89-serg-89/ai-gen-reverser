@@ -29,7 +29,7 @@ builder   → { contracts, runtime, sdk, studio }
 
 | Пакет / сервис | Назначение | Ключевые модули |
 | --- | --- | --- |
-| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `project`, `mods`, `content-hash` |
+| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash` |
 | `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop` | `core/audio-synth`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
 | `packages/sdk` (`@ai-gen-reverser/sdk`) | SDK модификаций v0 | `mod-host` |
 | `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор: агенты, инструменты, декодеры, VDP/звук/эмулятор, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` |
@@ -45,6 +45,7 @@ builder   → { contracts, runtime, sdk, studio }
 - `BasePack` (`schemaVersion: 2`): `game`, `title?`, `contentHash`, вложенный `remake` (текущий Remake Pack), `assets[]` со стабильными ID, `core` (точное ядро: режим/артефакт/функции/память), `openLogic` (переписанная читаемая логика), `markup` (`entities/functions/bindings/hooks`), `traces[]` (эталонные трассы/отпечатки), `quality` (паспорт качества A/B/C/D: метрики, возможности, проверки, пробелы) и `warnings`.
 - Стабильные ID (`<kind>:<value>`, например `rom:0x000EC0`, `scene:title`, `asset:level:...`) и `contentHash` (канонический JSON + SHA-256) обязательны для элементов и верхнего уровня. `sealBasePack` пересчитывает хеши, `validateBasePack`/`parseBasePack` проверяют схему, ссылки, уникальность ID и целостность хешей.
 - `buildBasePackFromRemakePack(remake, options?)` строит Base Pack из текущего Remake Pack: ID/хеши ассетов, разметка и открытая логика из `logic.functions`, базовая оценка паспорта качества. ROM/`romPath` в Base Pack не попадают.
+- Этап 11.5: точное ядро — артефакт `exact-core` v1 (`packages/contracts/src/exact-core.ts`, генерация `services/extractor/src/core/exact-core.ts`) переносится `exportRemakePack` из `extracted/<game>/core/` в `remake/base/assets/core/` как base-only ассеты (`kind: "core"`, без `remake.assets` и итогового `RemakePack`; локально, не в git). `core` получает `mode: "recompiled"`, `artifact`, `functions[]`; `markup.functions` — карта реализаций (`native`/`open`/`override`) для диспетчера (`resolveBasePackFunctionMap`): функции ядра, совпавшие по адресу с открытой логикой, сохраняют `open`, остальные — `native`. `assembleRemakePack` проверяет base-only файлы, но не переносит их в пак. Подробности — `knowledge/exact-core-base-pack.md`.
 
 ## Project: слои правок поверх Base
 

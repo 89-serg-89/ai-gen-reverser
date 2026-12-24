@@ -16,6 +16,7 @@ export * from "./core/llm-provider.js";
 export * from "./core/logic.js";
 export * from "./core/m68k.js";
 export * from "./core/m68k-emulator.js";
+export * from "./core/exact-core.js";
 export * from "./core/vdp.js";
 export * from "./core/z80.js";
 export * from "./core/ym2612.js";

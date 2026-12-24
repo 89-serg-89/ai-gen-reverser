@@ -80,6 +80,7 @@ import {
   type NativeCoreFunctionRequest,
 } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
 import { compileLinkedCore, type LinkedCoreCompileResult } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import { buildExactCoreArtifact } from "@ai-gen-reverser/extractor/core/exact-core.js";
 import { loadM68kWasmModule } from "@ai-gen-reverser/extractor/core/m68k-wasm-backend.js";
 import { createM68kHleCoreFromWasm, runM68kHle } from "@ai-gen-reverser/extractor/core/m68k-hle-runtime.js";
 import { type M68kLinkProgramOptions } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
@@ -205,6 +206,10 @@ async function writeLinkedCoreAot(
   }
   const manifestPath = path.join(realDir, "linked-core.json");
   fs.writeFileSync(manifestPath, result.manifestJson, "utf8");
+  // Этап 11.5: компактный артефакт точного ядра с картой функций (берётся в Base Pack).
+  const exactCore = buildExactCoreArtifact(result);
+  const exactCorePath = path.join(realDir, "exact-core.json");
+  fs.writeFileSync(exactCorePath, exactCore.manifestJson, "utf8");
   const counts = result.manifest.counts;
   console.log(
     `Linked core (${context}): ${counts.functions} function(s), ${counts.instructions} instruction(s), ${counts.jumpTables} jump table(s), ${counts.indirectSites} indirect site(s), ${counts.dataSegments} data segment(s), ${counts.ramFunctions} RAM function(s)`,

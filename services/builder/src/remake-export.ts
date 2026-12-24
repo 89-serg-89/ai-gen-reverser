@@ -8,8 +8,14 @@ import { z } from "zod";
 import type { GameConfig } from "@ai-gen-reverser/contracts/types.js";
 import {
   buildBasePackFromRemakePack,
+  normalizeRomAddress,
   type BasePack,
 } from "@ai-gen-reverser/contracts/base-pack.js";
+import {
+  isSafeExactCoreFilePath,
+  parseExactCoreArtifactJson,
+  type ExactCoreFileRef,
+} from "@ai-gen-reverser/contracts/exact-core.js";
 import {
   checkProjectBase,
   createProjectForBase,
@@ -955,6 +961,143 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   }
 
+  // Этап 11.5: артефакт «точное ядро» (exact-core v1) из extracted/<game>/core/
+  // переносится в Base Pack локально (под assets/core/), не попадая в git.
+  let baseCoreOption: Record<string, unknown> | undefined;
+  const extraBaseAssets: Array<{
+    path: string;
+    kind: "core";
+    mediaType: "application/json" | "text/plain" | "application/octet-stream";
+    bytes: number;
+    sha256: string;
+  }> = [];
+  const exactCoreSourceAbs = path.join(gameDirAbs, "core", "exact-core.json");
+  if (fs.existsSync(exactCoreSourceAbs)) {
+    try {
+      const exactCoreBuffer = await readExtractedSource(
+        `extracted/${game}/core/exact-core.json`,
+        "core.exactCore",
+      );
+      if (exactCoreBuffer) {
+        const exactCore = parseExactCoreArtifactJson(exactCoreBuffer.toString("utf-8"));
+        const coreDirAbs = path.join(gameDirAbs, "core");
+        const realCoreDir = await resolveRealPath(coreDirAbs);
+        type CoreMediaType = "application/json" | "text/plain" | "application/octet-stream";
+        const fileInputs: Array<{ file: string; mediaType: CoreMediaType }> = [
+          { file: "exact-core.json", mediaType: "application/json" },
+          { file: exactCore.linkedCore.manifest.file, mediaType: "application/json" },
+          { file: exactCore.files.linkedIr.file, mediaType: "application/json" },
+          { file: exactCore.files.typescript.file, mediaType: "text/plain" },
+          { file: exactCore.files.wasm.file, mediaType: "application/octet-stream" },
+        ];
+        const refs = new Map<string, ExactCoreFileRef>([
+          [exactCore.linkedCore.manifest.file, exactCore.linkedCore.manifest],
+          [exactCore.files.linkedIr.file, exactCore.files.linkedIr],
+          [exactCore.files.typescript.file, exactCore.files.typescript],
+          [exactCore.files.wasm.file, exactCore.files.wasm],
+        ]);
+        const filesToWrite = new Map<
+          string,
+          { mediaType: CoreMediaType; buffer: Buffer }
+        >();
+        for (const input of fileInputs) {
+          if (!isSafeExactCoreFilePath(input.file)) {
+            throw new Error(`unsafe core artifact file path '${input.file}'`);
+          }
+          const assetPath = `assets/core/${input.file}`;
+          if (!isSafeRemakeAssetPath(assetPath)) {
+            throw new Error(`unsafe base asset path '${assetPath}'`);
+          }
+          if (filesToWrite.has(assetPath)) {
+            throw new Error(`duplicate core artifact file '${input.file}'`);
+          }
+          let buffer: Buffer;
+          const ref = refs.get(input.file);
+          if (ref === undefined) {
+            buffer = exactCoreBuffer;
+          } else {
+            const sourceAbs = path.resolve(coreDirAbs, ...input.file.split("/"));
+            if (!isInside(coreDirAbs, sourceAbs) || sourceAbs === coreDirAbs) {
+              throw new Error(`core artifact file escapes core directory: ${input.file}`);
+            }
+            if (!fs.existsSync(sourceAbs) || !fs.statSync(sourceAbs).isFile()) {
+              throw new Error(`core artifact file is missing: ${input.file}`);
+            }
+            const realSource = await resolveRealPath(sourceAbs);
+            if (!isInside(realCoreDir, realSource) || realSource === realCoreDir) {
+              throw new Error(`core artifact file escapes core directory via symlink: ${input.file}`);
+            }
+            buffer = fs.readFileSync(realSource);
+            if (buffer.length !== ref.bytes) {
+              throw new Error(
+                `core artifact file '${input.file}' size mismatch (expected ${ref.bytes}, got ${buffer.length})`,
+              );
+            }
+            if (sha256(buffer) !== ref.sha256) {
+              throw new Error(`core artifact file '${input.file}' sha256 mismatch`);
+            }
+          }
+          filesToWrite.set(assetPath, { mediaType: input.mediaType, buffer });
+        }
+        for (const [assetPath, entry] of filesToWrite) {
+          const targetAbs = path.resolve(baseDirAbs, ...assetPath.split("/"));
+          if (!isInside(baseDirAbs, targetAbs)) {
+            throw new Error(`Refusing to write base core artifact outside base dir: ${assetPath}`);
+          }
+          fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+          const safeTarget = await resolveSafeOutputPath(targetAbs);
+          if (!isInside(baseDirAbs, safeTarget)) {
+            throw new Error(`Refusing to write base core artifact outside base dir: ${assetPath}`);
+          }
+          fs.writeFileSync(safeTarget, entry.buffer);
+          extraBaseAssets.push({
+            path: assetPath,
+            kind: "core",
+            mediaType: entry.mediaType,
+            bytes: entry.buffer.length,
+            sha256: sha256(entry.buffer),
+          });
+        }
+        baseCoreOption = {
+          mode: "recompiled",
+          artifact: "assets/core/exact-core.json",
+          functions: exactCore.functions.map((fn) => ({
+            id: fn.id,
+            name: fn.name,
+            address: normalizeRomAddress(fn.entryAddress),
+            endAddress: normalizeRomAddress(fn.endAddress),
+            implementation: fn.implementation,
+          })),
+          memory: { ramBytes: 65536 },
+          warnings: [...exactCore.warnings],
+        };
+      }
+    } catch (error) {
+      // Откатываем уже записанные base-only файлы, чтобы не оставлять мусор без ссылок в base.json.
+      for (const asset of extraBaseAssets) {
+        const targetAbs = path.resolve(baseDirAbs, ...asset.path.split("/"));
+        if (isInside(baseDirAbs, targetAbs)) {
+          try {
+            fs.rmSync(targetAbs, { force: true });
+          } catch {
+            // best-effort очистка
+          }
+        }
+      }
+      try {
+        const coreOutDir = path.join(baseDirAbs, "assets", "core");
+        if (fs.existsSync(coreOutDir)) fs.rmdirSync(coreOutDir);
+      } catch {
+        // каталог может быть непустым/отсутствовать
+      }
+      extraBaseAssets.length = 0;
+      baseCoreOption = undefined;
+      warnings.push(
+        `core.exactCore: invalid exact-core artifact (${error instanceof Error ? error.message : String(error)}); skipped`,
+      );
+    }
+  }
+
   const packInput: RemakePack = {
     schemaVersion: REMAKE_PACK_SCHEMA_VERSION,
     game,
@@ -977,7 +1120,11 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   const extractedPack = parseRemakePack(packInput);
 
   // Этап 8.5: текущий извлечённый Remake Pack становится первым Base Pack v2.
-  const basePack = buildBasePackFromRemakePack(extractedPack);
+  // Этап 11.5: точное ядро и его ассеты добавляются в неизменяемую базу локально.
+  const basePack = buildBasePackFromRemakePack(extractedPack, {
+    ...(baseCoreOption !== undefined ? { core: baseCoreOption } : {}),
+    ...(extraBaseAssets.length > 0 ? { extraAssets: extraBaseAssets } : {}),
+  });
   const safeBasePath = await resolveSafeOutputPath(path.join(baseDirAbs, "base.json"));
   if (!isInside(baseDirAbs, safeBasePath)) {
     throw new Error(`Refusing to write base pack outside base dir: ${basePackRel}`);

@@ -6,6 +6,7 @@ import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import { parseNativeCoreManifestJson } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
 import { parseLinkedCoreManifestJson } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { parseM68kLinkedProgramJson } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
+import { parseExactCoreArtifactJson } from "@ai-gen-reverser/contracts/exact-core.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
@@ -162,6 +163,21 @@ describe("CLI recompile (11.1 AOT)", () => {
     const wasm = fs.readFileSync(path.join(coreDir, manifest.files.wasm.file));
     expect(wasm.length).toBe(manifest.files.wasm.bytes);
     expect(WebAssembly.validate(wasm as unknown as BufferSource)).toBe(true);
+
+    // Этап 11.5: рядом пишется exact-core.json с картой функций и ссылкой на linked-core.
+    const exactCore = parseExactCoreArtifactJson(
+      fs.readFileSync(path.join(coreDir, "exact-core.json"), "utf-8"),
+    );
+    expect(exactCore.linkedCore.contentHash).toBe(manifest.contentHash);
+    expect(exactCore.linkedCore.manifest.bytes).toBe(
+      Buffer.byteLength(fs.readFileSync(path.join(coreDir, "linked-core.json"), "utf-8")),
+    );
+    expect(exactCore.functions).toHaveLength(1);
+    expect(exactCore.functions[0]).toMatchObject({
+      entryAddress: 0x200,
+      implementation: "native",
+    });
+    expect(exactCore.counts).toEqual(manifest.counts);
 
     const withAddress = runCli(["recompile", ws.romPath, "0x200", "--link"]);
     expect(withAddress.status).toBe(1);

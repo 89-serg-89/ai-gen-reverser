@@ -9,7 +9,7 @@
 ## Содержание
 
 - **Быстрый старт: распаковка и ремейк**
-  - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + спрайты + уровни + gameplay + Remake Pack
+  - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
   - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
   - [`web`](#web) — Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
@@ -60,11 +60,11 @@
 node dist/index.js extract-all <rom-path>
 ```
 
-Вся распаковка игры одной командой: full-reverse + спрайты + уровни + gameplay + Remake Pack
+Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
 
-Последовательно запускает `full-reverse` (инспекция, графика, звук, логика), `extract-sprites` для всех `graphics.sprites` конфига, `extract-levels` при наличии секции `levels`, `analyze-gameplay` при наличии `gameplay`/`logic.data` и экспорт Remake Pack (`remake`). Ошибки отдельных секций не прерывают остальные, но команда завершается кодом 1.
+Последовательно запускает `full-reverse` (инспекция, графика, звук, логика), AOT и линковку M68k-ядра (`native-core.json`/`linked-core.json`/`exact-core.json` в `extracted/<game>/core/`), `extract-sprites` для всех `graphics.sprites` конфига, `extract-levels` при наличии секции `levels`, `analyze-gameplay` при наличии `gameplay`/`logic.data` и экспорт Remake Pack (`remake`). `exact-core.json` и файлы ядра переносятся в Base Pack как base-only ассеты `remake/base/assets/core/`. Ошибки отдельных секций не прерывают остальные, но команда завершается кодом 1.
 
-Результат: `workspace/extracted/<game>/{header.md,report.md,manifest.json,graphics/...,levels/...,sounds/...,logic/...,gameplay/...,remake/pack.json}`. Для Dune — `workspace/extracted/dune/`. `extract-audio` (SoundBank и WAV) и `analyze-gameplay` при наличии конфига не входят в `full-reverse`, но `analyze-gameplay` вызывается при заданных `gameplay`/`logic.data`; `extract-audio` запускай отдельно.
+Результат: `workspace/extracted/<game>/{header.md,report.md,manifest.json,graphics/...,levels/...,sounds/...,logic/...,gameplay/...,core/...,remake/pack.json}`. Для Dune — `workspace/extracted/dune/`. `extract-audio` (SoundBank и WAV) и `analyze-gameplay` при наличии конфига не входят в `full-reverse`, но `analyze-gameplay` вызывается при заданных `gameplay`/`logic.data`; `extract-audio` запускай отдельно.
 
 Примеры:
 
@@ -429,7 +429,7 @@ AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефак
 
 `--link` (этап 11.2) линкует всю программу (`m68k-linked-program` v1): обход от reset PC/векторов/точек входа и вызовов, функции ROM и RAM (обнаружение кода в RAM детерминированным прогоном эмулятора или `--no-ram-discovery`), jump-таблицы (2-байтные signed16-relative и 4-байтные absolute32), косвенные JMP/JSR с проверкой границ (`target-set`/`code-bounds`, halt `indirect-bounds` в TS и WASM), статические сегменты данных ROM (байты + SHA-256). Пишет `program.linked.{json,ts,wasm}` и манифест `linked-core.json`; несовместим с address/instruction-count/--from-code-map; `--max-functions` по умолчанию 1024 (1..1024).
 
-Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).
+Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. `--link` также пишет компактный `exact-core.json` с картой скомпилированных функций; `export-remake-pack`/`build-remake`/`extract-all` переносят его и файлы `linked-core` из `extracted/<game>/core/` в `remake/base/assets/core/` как base-only ассеты Base Pack локально (не в git, не в `RemakePack`) и заполняют `core`/`markup.functions` (реализации `native`/`open`/`override` для диспетчера). `extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`.
 
 `--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, `HLE fallback: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. `--vector` — векторная доставка исключений CPU по таблице векторов (TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0/trace) вместо halt; `--no-fallback` отключает запасную динамическую интерпретацию нестатических случаев (RAM-код/неизвестные адреса/самомодификация); оба только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`, `knowledge/m68k-equivalence.md`.
 
