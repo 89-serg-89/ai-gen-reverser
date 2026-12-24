@@ -21,6 +21,121 @@ export interface GenesisSoundOptions {
   captureAudio?: boolean;
   /** Тактовая частота YM2612 (по умолчанию 7 670 453 Гц). */
   ymClockHz?: number;
+  /** Этап 10.4: трассировка чтений ROM через банковое окно Z80 (для sound-map). */
+  soundTrace?: boolean | SoundTraceOptions;
+}
+
+/** Этап 10.4: настройки трассировки обращений Z80 к ROM-окну. */
+export interface SoundTraceOptions {
+  /** Максимум уникальных адресов ROM в трассе (по умолчанию 200000). */
+  maxRomReadAddresses?: number;
+}
+
+/** Этап 10.4: непрерывный диапазон прочитанных Z80 адресов ROM. */
+export interface SoundTraceRomReadRange {
+  start: number;
+  end: number;
+  byteLength: number;
+  distinctAddresses: number;
+  reads: number;
+}
+
+/** Этап 10.4: сводка звуковых обращений из прогона эмулятора. */
+export interface SoundTraceSummary {
+  enabled: true;
+  z80RomReads: number;
+  uniqueRomReadAddresses: number;
+  truncated: boolean;
+  bankWrites: number;
+  z80RamZ80Writes: number;
+  z80Ram68kWrites: number;
+  ymRegisterWrites: number;
+  psgWrites: number;
+  readAddresses: number[];
+  /** Число чтений для каждого элемента `readAddresses` (параллельный массив). */
+  readCounts: number[];
+  romReadRanges: SoundTraceRomReadRange[];
+}
+
+export const DEFAULT_SOUND_TRACE_MAX_ROM_READ_ADDRESSES = 200_000;
+export const MAX_SOUND_TRACE_MAX_ROM_READ_ADDRESSES = 1_000_000;
+
+class SoundTraceCollector {
+  private readonly reads = new Map<number, number>();
+  readonly maxAddresses: number;
+  totalRomReads = 0;
+  truncated = false;
+  bankWrites = 0;
+  z80RamZ80Writes = 0;
+  z80Ram68kWrites = 0;
+
+  constructor(options: SoundTraceOptions | boolean) {
+    const raw =
+      typeof options === "object" && options !== null
+        ? options.maxRomReadAddresses
+        : undefined;
+    const max = raw ?? DEFAULT_SOUND_TRACE_MAX_ROM_READ_ADDRESSES;
+    if (
+      !Number.isInteger(max) ||
+      max < 1 ||
+      max > MAX_SOUND_TRACE_MAX_ROM_READ_ADDRESSES
+    ) {
+      throw new Error(
+        `soundTrace.maxRomReadAddresses must be an integer in 1..${MAX_SOUND_TRACE_MAX_ROM_READ_ADDRESSES}`,
+      );
+    }
+    this.maxAddresses = max;
+  }
+
+  recordRomRead(offset: number): void {
+    this.totalRomReads++;
+    const previous = this.reads.get(offset);
+    if (previous !== undefined) {
+      this.reads.set(offset, previous + 1);
+    } else if (this.reads.size < this.maxAddresses) {
+      this.reads.set(offset, 1);
+    } else {
+      this.truncated = true;
+    }
+  }
+
+  summary(sound: GenesisSound): SoundTraceSummary {
+    const addresses = [...this.reads.keys()].sort((a, b) => a - b);
+    const readCounts = addresses.map((address) => this.reads.get(address) ?? 0);
+    const ranges: SoundTraceRomReadRange[] = [];
+    for (const address of addresses) {
+      const reads = this.reads.get(address) ?? 0;
+      const last = ranges[ranges.length - 1];
+      if (last && address === last.end + 1) {
+        last.end = address;
+        last.byteLength = last.end - last.start + 1;
+        last.distinctAddresses += 1;
+        last.reads += reads;
+      } else {
+        ranges.push({
+          start: address,
+          end: address,
+          byteLength: 1,
+          distinctAddresses: 1,
+          reads,
+        });
+      }
+    }
+    return {
+      enabled: true,
+      z80RomReads: this.totalRomReads,
+      uniqueRomReadAddresses: this.reads.size,
+      truncated: this.truncated,
+      bankWrites: this.bankWrites,
+      z80RamZ80Writes: this.z80RamZ80Writes,
+      z80Ram68kWrites: this.z80Ram68kWrites,
+      ymRegisterWrites: sound.ymRegisterWrites,
+      psgWrites: sound.psgWrites,
+      readAddresses: addresses,
+      readCounts,
+      romReadRanges: ranges,
+    };
+  }
 }
 
 export interface Z80StateSummary {
@@ -112,12 +227,17 @@ export class GenesisSound implements Z80Bus {
   private hpPrevInputRight = 0;
   private hpPrevOutputLeft = 0;
   private hpPrevOutputRight = 0;
+  private readonly soundTrace: SoundTraceCollector | null;
   ymRegisterWrites = 0;
   psgWrites = 0;
   ymReads = 0;
 
   constructor(rom: Uint8Array, options: GenesisSoundOptions = {}) {
     this.rom = rom;
+    this.soundTrace =
+      options.soundTrace !== undefined && options.soundTrace !== false
+        ? new SoundTraceCollector(options.soundTrace)
+        : null;
     const requestedSampleRate = Number.isFinite(options.sampleRate)
       ? Math.floor(options.sampleRate as number)
       : DEFAULT_AUDIO_SAMPLE_RATE;
@@ -170,6 +290,7 @@ export class GenesisSound implements Z80Bus {
       // 32-КБ окно банка; адрес 68k зеркалируется по размеру ROM (1/2/4 МБ).
       let offset = ((this.bank & 0x1ff) << 15) | (a & 0x7fff);
       if (this.rom.length > 0) offset &= this.romMirrorMask;
+      if (this.soundTrace && offset < this.rom.length) this.soundTrace.recordRomRead(offset);
       return offset < this.rom.length ? (this.rom[offset] ?? 0) : 0;
     }
     return 0;
@@ -180,14 +301,17 @@ export class GenesisSound implements Z80Bus {
     const v = value & 0xff;
     if (a < Z80_RAM_SIZE) {
       this.z80Ram[a] = v;
+      if (this.soundTrace) this.soundTrace.z80RamZ80Writes++;
       return;
     }
     if (a === 0x6000) {
       this.bank = (this.bank & 0x100) | v;
+      if (this.soundTrace) this.soundTrace.bankWrites++;
       return;
     }
     if (a === 0x6001) {
       this.bank = (this.bank & 0xff) | ((v & 1) << 8);
+      if (this.soundTrace) this.soundTrace.bankWrites++;
       return;
     }
     if (a >= 0x4000 && a <= 0x4003) {
@@ -292,7 +416,10 @@ export class GenesisSound implements Z80Bus {
     const a = address & 0xffffff;
     const v = value & 0xff;
     if (a >= 0xa00000 && a <= 0xa01fff) {
-      if (this.busGranted) this.z80Ram[a - 0xa00000] = v;
+      if (this.busGranted) {
+        this.z80Ram[a - 0xa00000] = v;
+        if (this.soundTrace) this.soundTrace.z80Ram68kWrites++;
+      }
       return;
     }
     if (a >= 0xa04000 && a <= 0xa04003) {
@@ -306,11 +433,17 @@ export class GenesisSound implements Z80Bus {
       return;
     }
     if (a === 0xa06000) {
-      if (this.busGranted) this.bank = (this.bank & 0x100) | v;
+      if (this.busGranted) {
+        this.bank = (this.bank & 0x100) | v;
+        if (this.soundTrace) this.soundTrace.bankWrites++;
+      }
       return;
     }
     if (a === 0xa06001) {
-      if (this.busGranted) this.bank = (this.bank & 0xff) | ((v & 1) << 8);
+      if (this.busGranted) {
+        this.bank = (this.bank & 0xff) | ((v & 1) << 8);
+        if (this.soundTrace) this.soundTrace.bankWrites++;
+      }
       return;
     }
     if (a === 0xa11100) {
@@ -342,7 +475,10 @@ export class GenesisSound implements Z80Bus {
       return;
     }
     if (a === 0xa06000) {
-      if (this.busGranted) this.bank = v & 0x1ff;
+      if (this.busGranted) {
+        this.bank = v & 0x1ff;
+        if (this.soundTrace) this.soundTrace.bankWrites++;
+      }
       return;
     }
     if (a >= 0xa04000 && a <= 0xa04003) {
@@ -524,6 +660,11 @@ export class GenesisSound implements Z80Bus {
   /** Снимок Z80 RAM в base64 (для includeSoundMemory). */
   getZ80RamBase64(): string {
     return bytesToBase64(this.z80Ram);
+  }
+
+  /** Этап 10.4: сводка трассировки обращений Z80 к ROM (null, если soundTrace выключен). */
+  getSoundTraceSummary(): SoundTraceSummary | null {
+    return this.soundTrace ? this.soundTrace.summary(this) : null;
   }
 
   getWarnings(): string[] {

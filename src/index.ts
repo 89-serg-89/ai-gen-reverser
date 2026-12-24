@@ -54,6 +54,7 @@ import {
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
+import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser/extractor/core/vdp-assets.js";
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
@@ -92,6 +93,7 @@ const KNOWN_COMMANDS = new Set([
   "corpus",
   "code-map",
   "data-map",
+  "sound-map",
   "extract-vdp-assets",
   "render-vdp",
   "render-audio",
@@ -798,6 +800,140 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Data map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "sound-map") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let frames: number | undefined;
+      let maxSteps: number | undefined;
+      let maxSongs: number | undefined;
+      let maxPatchTables: number | undefined;
+      let musicTicks: number | undefined;
+      let sfxTicks: number | undefined;
+      let sampleRate: number | undefined;
+      let maxTraceAddresses: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let noTrace = false;
+      const intOptions = new Set([
+        "--frames",
+        "--max-steps",
+        "--max-songs",
+        "--max-patch-tables",
+        "--music-ticks",
+        "--sfx-ticks",
+        "--sample-rate",
+        "--max-trace-addresses",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-trace") {
+          noTrace = true;
+        } else if (arg === "--region" || intOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") {
+              throw new Error("--region must be 'ntsc' or 'pal'");
+            }
+            region = trimmed;
+          } else {
+            if (!/^\d+$/.test(trimmed)) {
+              throw new Error(`${arg} must be a non-negative integer`);
+            }
+            const parsed = Number(trimmed);
+            if (arg === "--frames") frames = parsed;
+            else if (arg === "--max-steps") maxSteps = parsed;
+            else if (arg === "--max-songs") maxSongs = parsed;
+            else if (arg === "--max-patch-tables") maxPatchTables = parsed;
+            else if (arg === "--music-ticks") musicTicks = parsed;
+            else if (arg === "--sfx-ticks") sfxTicks = parsed;
+            else if (arg === "--sample-rate") sampleRate = parsed;
+            else if (arg === "--max-trace-addresses") maxTraceAddresses = parsed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      const hasTraceOnlyOption =
+        frames !== undefined ||
+        maxSteps !== undefined ||
+        sampleRate !== undefined ||
+        maxTraceAddresses !== undefined ||
+        region !== "ntsc";
+      if (noTrace && hasTraceOnlyOption) {
+        throw new Error(
+          "--no-trace cannot be combined with trace options (--frames/--max-steps/--sample-rate/--max-trace-addresses/--region)",
+        );
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const analysis = analyzeRomSoundMap(rom, {
+        ...(frames !== undefined ? { frames } : {}),
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
+        ...(maxSongs !== undefined ? { maxSongs } : {}),
+        ...(maxPatchTables !== undefined ? { maxPatchTables } : {}),
+        ...(musicTicks !== undefined ? { musicDurationTicks: musicTicks } : {}),
+        ...(sfxTicks !== undefined ? { sfxDurationTicks: sfxTicks } : {}),
+        ...(sampleRate !== undefined ? { audioSampleRate: sampleRate } : {}),
+        ...(maxTraceAddresses !== undefined ? { maxTraceAddresses } : {}),
+        ...(region !== "ntsc" ? { region } : {}),
+        ...(noTrace ? { trace: false } : {}),
+      });
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "sounds", "sound_map.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      for (const artifact of analysis.artifacts) {
+        const target = path.join(path.dirname(absOutput), ...artifact.path.split("/"));
+        const absTarget = await resolveExtractedOutputPath(target);
+        fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+        fs.writeFileSync(absTarget, artifact.bytes);
+      }
+      fs.writeFileSync(absOutput, `${JSON.stringify(analysis.report, null, 2)}\n`, "utf8");
+      const { report } = analysis;
+      console.log(`Sound map saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Driver: ${report.driver.driver} (${report.driver.confidence})${report.driver.hexRomAddress ? `, image ${report.driver.hexRomAddress}` : ""}`,
+      );
+      console.log(
+        `Trace: frames ${report.trace.frames}, stop ${report.trace.stopReason}, Z80 ROM reads ${report.trace.z80RomReads} (${report.trace.uniqueRomReadAddresses} address(es)), YM writes ${report.trace.ymRegisterWrites}, PSG writes ${report.trace.psgWrites}, audio ${report.audio.silent ? "silent" : `peak ${report.audio.peak}`}`,
+      );
+      console.log(
+        `Songs: ${report.summary.songCount} (music ${report.summary.musicSongCount}, sfx ${report.summary.sfxSongCount}), patch tables: ${report.summary.patchTableCount} (FM ${report.summary.fmTableCount}, PSG ${report.summary.psgTableCount}, DAC ${report.summary.dacTableCount}, DAC samples ${report.summary.dacSampleCount})`,
+      );
+      console.log(
+        `Artifacts: ${report.summary.artifactCount} (MIDI ${report.summary.midiArtifactCount}, WAV ${report.summary.wavArtifactCount})`,
+      );
+      for (const song of report.songs) {
+        console.log(
+          `  ${song.id}: ${song.kind}, bank ${song.hexBankAddress}, tracks ${song.trackCount}, notes ${song.noteCount}, ${song.durationTicks} tick(s), confidence ${song.confidence}${song.midiArtifact ? ` -> ${song.midiArtifact}` : ""}`,
+        );
+      }
+      for (const table of report.patchTables) {
+        console.log(
+          `  ${table.id}: ${table.kind}, ${table.recordCount} record(s), confidence ${table.confidence}`,
+        );
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Sound map failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

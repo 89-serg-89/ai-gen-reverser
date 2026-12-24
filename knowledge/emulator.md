@@ -31,6 +31,10 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - `snapshots` — снимки 64KB RAM `[{ atStep?, atFrame?, label? }]` → `snapshots[].ramBase64`;
 - `entryPoints` — адреса/`{ address, name? }` для трассировки попаданий → `entryHits`;
 - `memoryTrace { addresses?, includeReads?, includeWrites?, maxRecords? }` — трассировка чтений/записей памяти CPU;
+- Этап 10.4: `soundTrace?: boolean | { maxRomReadAddresses? }` (1..1000000, по умолчанию 200000) —
+  трассировка чтений ROM через банковое окно Z80 `0x8000-0xFFFF` (с банком/зеркалированием) и
+  счётчиков обращений к Z80 RAM/банку/YM2612/PSG; результат `soundTrace` содержит
+  `readAddresses`/`readCounts`, `romReadRanges[]` и сводные счётчики (`knowledge/sound-map.md`);
 - `outputPath` — сохранить полный JSON-результат только внутри `workspace/extracted/`.
 
 В LLM-discovery (`LogicAnalyzerAgent`) `outputPath` запрещён — эмулятор используется только для проверки.

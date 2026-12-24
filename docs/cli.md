@@ -34,6 +34,7 @@
 - **Авторазбор без конфига**
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
+  - [`sound-map`](#sound-map) — Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
   - [`extract-vdp-assets`](#extract-vdp-assets) — Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия
 - **Эмулятор, VDP и трассы**
   - [`render-vdp`](#render-vdp) — Прогон ROM на N кадрах и растеризация кадра VDP из состояния → PNG
@@ -449,6 +450,27 @@ node dist/index.js data-map <rom-path> [output-path] [--no-fuzz] [--iterations n
 
 ```bash
 node dist/index.js data-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### sound-map
+
+```bash
+node dist/index.js sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]
+```
+
+Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
+
+Прогоняет ROM встроенным эмулятором (`soundTrace`: чтения ROM через банковое окно Z80, `captureAudio`: stereo PCM) и объединяет их со статическими ссылками `code-map`. Среди адресов, прочитанных Z80 или упомянутых 68k-кодом, ищет GEMS-структуры существующими парсерами (`parseGemsSong`/`parseGemsPatchTable`/`parseGemsPsgTable`/`parseGemsDacTable`) и выдаёт `songs[]` (music/sfx, треки, ноты, MIDI-артефакт для не-60Hz песен) и `patchTables[]` (`fm`/`psg`/`dac` с числом записей/сэмплов, evidence, confidence); сырой PCM трассы пишется в `trace_audio.wav`. Драйвер определяется `detectSoundDriver`.
+
+`--no-trace` отключает эмулятор (только статические ссылки `code-map` без PCM/трассы; несовместим с `--frames/--max-steps/--region/--sample-rate/--max-trace-addresses`). По умолчанию `frames=120`, `sample-rate=44100`, `max-songs=64`, `max-patch-tables=64`, `music-ticks=3072`, `sfx-ticks=120`.
+
+Результат: JSON-отчёт `sound-map` v1 + `trace_audio.wav` + `midi/*.mid` в `workspace/extracted/<slug>/sounds/` (по умолчанию). Подробности — `knowledge/sound-map.md`.
+
+Примеры:
+
+```bash
+node dist/index.js sound-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js sound-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/sounds/sound_map.json --frames 300
 ```
 
 ### extract-vdp-assets

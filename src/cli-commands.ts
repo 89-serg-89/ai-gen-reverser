@@ -280,6 +280,21 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     examples: [`data-map ${ROM_EXAMPLE}`],
   },
   {
+    name: "sound-map",
+    usage: "sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]",
+    summary: "Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры",
+    group: "analysis",
+    details: [
+      "Прогоняет ROM встроенным эмулятором (`soundTrace`: чтения ROM через банковое окно Z80, `captureAudio`: stereo PCM) и объединяет их со статическими ссылками `code-map`. Среди адресов, прочитанных Z80 или упомянутых 68k-кодом, ищет GEMS-структуры существующими парсерами (`parseGemsSong`/`parseGemsPatchTable`/`parseGemsPsgTable`/`parseGemsDacTable`) и выдаёт `songs[]` (music/sfx, треки, ноты, MIDI-артефакт для не-60Hz песен) и `patchTables[]` (`fm`/`psg`/`dac` с числом записей/сэмплов, evidence, confidence); сырой PCM трассы пишется в `trace_audio.wav`. Драйвер определяется `detectSoundDriver`.",
+      "`--no-trace` отключает эмулятор (только статические ссылки `code-map` без PCM/трассы; несовместим с `--frames/--max-steps/--region/--sample-rate/--max-trace-addresses`). По умолчанию `frames=120`, `sample-rate=44100`, `max-songs=64`, `max-patch-tables=64`, `music-ticks=3072`, `sfx-ticks=120`.",
+      "Результат: JSON-отчёт `sound-map` v1 + `trace_audio.wav` + `midi/*.mid` в `workspace/extracted/<slug>/sounds/` (по умолчанию). Подробности — `knowledge/sound-map.md`.",
+    ],
+    examples: [
+      `sound-map ${ROM_EXAMPLE}`,
+      `sound-map ${ROM_EXAMPLE} extracted/dune/sounds/sound_map.json --frames 300`,
+    ],
+  },
+  {
     name: "extract-vdp-assets",
     usage: "extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace <file>] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]",
     summary: "Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия",

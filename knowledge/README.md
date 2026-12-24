@@ -12,7 +12,7 @@
 | [compression-algorithms.md](compression-algorithms.md) | Декодеры Kosinski, Nemesis, Enigma: форматы потоков, golden-векторы, ограничения |
 | [vdp-registers.md](vdp-registers.md) | Регистры VDP, SAT/спрайты, палитровые линии, спрайт-атлас, тайлмапы, скролл, палитровые циклы, HUD, уровни и коллизии |
 | [browser-remake.md](browser-remake.md) | Remake Pack и браузерный рантайм: контракт пака, экспорт, спрайты/уровни/звук/логика, `GameRuntime`, SDK/хуки, валидация, сборка для публикации (Этапы 7.1–7.8, 8.x) |
-| [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, параметры и ограничения |
+| [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, `soundTrace`, параметры и ограничения |
 | [oracle.md](oracle.md) | Dev-only headless-эталон Genesis Plus GX: пин версии/хешей, лицензия и границы, `runOracle`, CLI `oracle` |
 | [hardware-trace.md](hardware-trace.md) | Версионируемый формат `HardwareTrace` (дельты VDP/звука, ввод, снимки RAM, покрытие кода) |
 | [differential-bench.md](differential-bench.md) | Дифференциальный стенд «наш эмулятор vs эталон», отчёт `differential-bench` v1 и кэш эталонных трасс |
@@ -20,5 +20,6 @@
 | [code-map.md](code-map.md) | Карта кода/данных без конфига (`code-map` v1): векторы, вызовы, jump-таблицы, fuzz-покрытие, кандидаты имён |
 | [vdp-assets.md](vdp-assets.md) | Графика/спрайты/анимации/уровни/сцены из VDP-трасс (`vdp-assets` v1), ограничения эвристик |
 | [data-map.md](data-map.md) | Таблицы данных/ASCII-тексты/правила из статических ссылок и трасс чтений ROM (`data-map` v1) |
+| [sound-map.md](sound-map.md) | Звук из трасс: Z80 ROM-окно, PCM трассы, GEMS-песни/таблицы патчей через существующие парсеры (`sound-map` v1) |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).

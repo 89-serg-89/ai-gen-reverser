@@ -12,7 +12,7 @@ import {
   type VdpRenderedFrame,
   type VdpStateSummary,
 } from "./vdp.js";
-import { GenesisSound, type SoundStateSummary } from "./genesis-sound.js";
+import { GenesisSound, type SoundStateSummary, type SoundTraceOptions, type SoundTraceSummary } from "./genesis-sound.js";
 import {
   HardwareTraceCollector,
   type HardwareTrace,
@@ -198,6 +198,8 @@ export interface GenesisMemoryOptions {
   captureAudio?: boolean;
   /** Этап 9.4: готовая звуковая подсистема (например, для прямого управления в тестах). */
   sound?: GenesisSound;
+  /** Этап 10.4: трассировка чтений ROM через Z80-окно (soundTrace). */
+  soundTrace?: boolean | SoundTraceOptions;
 }
 
 /** Этап 9.4: захваченный PCM эмулятора (interleaved stereo Int16 LE в base64). */
@@ -260,6 +262,8 @@ export interface EmulatorOptions {
   hardwareTrace?: boolean | HardwareTraceOptions;
   /** Этап 10.1: собрать уникальные исполненные адреса инструкций (для fuzz-расширения карты кода). */
   collectCodeCoverage?: boolean;
+  /** Этап 10.4: трассировка обращений Z80 к ROM (звук из трасс). */
+  soundTrace?: boolean | SoundTraceOptions;
 }
 
 /** Этап 10.1: исполненная инструкция (адрес и число попаданий) для fuzz-покрытия. */
@@ -325,6 +329,8 @@ export interface EmulatorResult {
   hardwareTrace?: HardwareTrace;
   /** Этап 10.1: покрытие исполненных инструкций (только при collectCodeCoverage=true). */
   codeCoverage?: EmulatorCodeCoverage;
+  /** Этап 10.4: трассировка обращений Z80 к ROM (только при soundTrace=true/options). */
+  soundTrace?: SoundTraceSummary;
   warnings: string[];
 }
 
@@ -454,6 +460,7 @@ export class GenesisMemory implements M68kMemoryBus {
       new GenesisSound(rom, {
         ...(options.audioSampleRate !== undefined ? { sampleRate: options.audioSampleRate } : {}),
         captureAudio: options.captureAudio === true,
+        ...(options.soundTrace !== undefined ? { soundTrace: options.soundTrace } : {}),
       });
   }
 
@@ -2874,6 +2881,14 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   ) {
     throw new Error("hardwareTrace must be a boolean or an options object");
   }
+  const rawSoundTrace = options.soundTrace;
+  if (
+    rawSoundTrace !== undefined &&
+    typeof rawSoundTrace !== "boolean" &&
+    (typeof rawSoundTrace !== "object" || rawSoundTrace === null || Array.isArray(rawSoundTrace))
+  ) {
+    throw new Error("soundTrace must be a boolean or an options object");
+  }
   const hardwareTraceEnabled = rawHardwareTrace !== undefined && rawHardwareTrace !== false;
   const hardwareTraceOptions: HardwareTraceOptions =
     rawHardwareTrace !== undefined && typeof rawHardwareTrace === "object" ? rawHardwareTrace : {};
@@ -2883,6 +2898,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     vdpCyclesPerFrame: cyclesPerFrame,
     audioSampleRate,
     captureAudio: options.captureAudio === true || hardwareTraceEnabled,
+    ...(rawSoundTrace !== undefined ? { soundTrace: rawSoundTrace } : {}),
   });
   const exceptionMode = options.exceptionMode ?? "halt";
   const vdpFrames: EmulatorVdpFrame[] = [];
@@ -3238,6 +3254,15 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   }
   warnings.push("Cycle counts are approximate (deterministic estimate, not hardware-accurate)");
 
+  const soundTrace =
+    rawSoundTrace !== undefined && rawSoundTrace !== false
+      ? memory.sound.getSoundTraceSummary() ?? undefined
+      : undefined;
+  if (soundTrace?.truncated) {
+    warnings.push(
+      `soundTrace truncated to ${soundTrace.uniqueRomReadAddresses} unique ROM address(es)`,
+    );
+  }
   let hardwareTrace: HardwareTrace | undefined;
   if (traceCollector) {
     if (traceCollector.lastStep !== state.steps) {
@@ -3319,6 +3344,7 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
           },
         }
       : {}),
+    ...(soundTrace !== undefined ? { soundTrace } : {}),
     ...(options.includeSoundMemory === true
       ? { soundMemory: { z80RamBase64: memory.sound.getZ80RamBase64() } }
       : {}),
