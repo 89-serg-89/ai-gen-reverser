@@ -56,6 +56,12 @@ import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
+import {
+  runCorpusMetrics,
+  stringifyCorpusMetricsReport,
+  type CorpusMetricsEntry,
+  type CorpusMetricsKind,
+} from "@ai-gen-reverser/extractor/core/corpus-metrics.js";
 import { analyzeVdpTraceAssets, extractVdpAssetsFromRom } from "@ai-gen-reverser/extractor/core/vdp-assets.js";
 import { slugifyGameName } from "@ai-gen-reverser/extractor/agents/rom-inspector-agent.js";
 import { PNG } from "pngjs";
@@ -96,6 +102,7 @@ const KNOWN_COMMANDS = new Set([
   "data-map",
   "sound-map",
   "autoconfig",
+  "corpus-metrics",
   "extract-vdp-assets",
   "render-vdp",
   "render-audio",
@@ -570,6 +577,281 @@ async function main(): Promise<void> {
       }
     } catch (error) {
       console.error(`Corpus run failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "corpus-metrics") {
+    try {
+      const args = process.argv.slice(3);
+      let frames: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let includeSynthetic = true;
+      let includeLocal = false;
+      let manifestPath: string | undefined;
+      let outputPath: string | undefined;
+      let noFuzz = false;
+      let iterations: number | undefined;
+      let fuzzFrames: number | undefined;
+      let seed: number | undefined;
+      let fuzzMaxSteps: number | undefined;
+      let soundTrace = false;
+      let soundFrames: number | undefined;
+      let maxSongs: number | undefined;
+      let maxPatchTables: number | undefined;
+      const romArgs: string[] = [];
+      const requireValue = (arg: string, value: string | undefined): string => {
+        if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+        return value.trim();
+      };
+      const parseNonNegativeInt = (arg: string, value: string): number => {
+        if (!/^\d+$/.test(value)) throw new Error(`${arg} must be a non-negative integer`);
+        return Number(value);
+      };
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index]!;
+        if (arg === "--no-synthetic") includeSynthetic = false;
+        else if (arg === "--include-local") includeLocal = true;
+        else if (arg === "--no-fuzz") noFuzz = true;
+        else if (arg === "--sound-trace") soundTrace = true;
+        else if (
+          arg === "--frames" ||
+          arg === "--region" ||
+          arg === "--rom" ||
+          arg === "--manifest" ||
+          arg === "--iterations" ||
+          arg === "--fuzz-frames" ||
+          arg === "--seed" ||
+          arg === "--fuzz-max-steps" ||
+          arg === "--sound-frames" ||
+          arg === "--max-songs" ||
+          arg === "--max-patch-tables" ||
+          arg === "--output"
+        ) {
+          const value = requireValue(arg, args[++index]);
+          if (arg === "--frames") frames = parseNonNegativeInt(arg, value);
+          else if (arg === "--region") {
+            if (value !== "ntsc" && value !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = value;
+          } else if (arg === "--rom") romArgs.push(value);
+          else if (arg === "--manifest") manifestPath = value;
+          else if (arg === "--iterations") iterations = parseNonNegativeInt(arg, value);
+          else if (arg === "--fuzz-frames") fuzzFrames = parseNonNegativeInt(arg, value);
+          else if (arg === "--seed") seed = parseNonNegativeInt(arg, value);
+          else if (arg === "--fuzz-max-steps") fuzzMaxSteps = parseNonNegativeInt(arg, value);
+          else if (arg === "--sound-frames") soundFrames = parseNonNegativeInt(arg, value);
+          else if (arg === "--max-songs") maxSongs = parseNonNegativeInt(arg, value);
+          else if (arg === "--max-patch-tables") maxPatchTables = parseNonNegativeInt(arg, value);
+          else outputPath = value;
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      const hasFuzzOnlyOption =
+        iterations !== undefined || fuzzFrames !== undefined || seed !== undefined || fuzzMaxSteps !== undefined;
+      if (noFuzz && hasFuzzOnlyOption) {
+        throw new Error(
+          "--no-fuzz cannot be combined with fuzz options (--iterations/--fuzz-frames/--seed/--fuzz-max-steps)",
+        );
+      }
+      const traceOnly = soundFrames !== undefined || maxSongs !== undefined || maxPatchTables !== undefined;
+      if (!soundTrace && traceOnly) {
+        throw new Error("--sound-frames/--max-songs/--max-patch-tables require --sound-trace");
+      }
+      const rawOutput = outputPath ?? path.join("extracted", "corpus", "metrics.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("--output must end with .json");
+
+      const entries: CorpusMetricsEntry[] = [];
+      const ids = new Set<string>();
+      const addEntry = (entry: CorpusMetricsEntry): void => {
+        if (ids.has(entry.id)) throw new Error(`duplicate corpus metrics entry id: ${entry.id}`);
+        ids.add(entry.id);
+        entries.push(entry);
+      };
+      const resolveWorkspaceInputPath = async (value: string, label: string): Promise<string> => {
+        if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
+        try {
+          return await resolveExistingInsideWorkspace(value, label);
+        } catch (cwdError) {
+          const workspaceCandidate = path.resolve(getWorkspaceRoot(), value);
+          try {
+            return await resolveExistingInsideWorkspace(workspaceCandidate, label);
+          } catch {
+            throw cwdError;
+          }
+        }
+      };
+      const makeUniqueId = (baseValue: string): string => {
+        const cleaned = baseValue
+          .replace(/[^A-Za-z0-9._-]+/g, "-")
+          .replace(/^[^A-Za-z0-9]+/, "")
+          .replace(/[^A-Za-z0-9]+$/, "");
+        const base = cleaned.length > 0 ? cleaned : "rom";
+        let candidate = base;
+        let suffix = 2;
+        while (ids.has(candidate)) candidate = `${base}-${suffix++}`;
+        return candidate;
+      };
+      if (manifestPath !== undefined) {
+        const absManifest = await resolveWorkspaceInputPath(manifestPath, "--manifest");
+        let parsedManifest: unknown;
+        try {
+          parsedManifest = JSON.parse(fs.readFileSync(absManifest, "utf8"));
+        } catch (error) {
+          throw new Error(`failed to parse --manifest JSON: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const manifest = parseCorpusManifest(parsedManifest);
+        for (const manifestEntry of manifest.entries) {
+          if (ids.has(manifestEntry.id)) throw new Error(`duplicate corpus metrics entry id: ${manifestEntry.id}`);
+          const baseEntry = corpusEntryFromManifest(manifestEntry);
+          if (baseEntry.kind === "synthetic") {
+            addEntry({
+              id: baseEntry.id,
+              ...(baseEntry.title !== undefined ? { title: baseEntry.title } : {}),
+              kind: "synthetic",
+              ...(baseEntry.rom !== undefined ? { rom: baseEntry.rom } : {}),
+            });
+            continue;
+          }
+          const kind = baseEntry.kind as CorpusMetricsKind;
+          try {
+            const absRom = await resolveExistingInsideWorkspace(
+              path.resolve(getWorkspaceRoot(), baseEntry.romPath ?? ""),
+              "ROM path",
+            );
+            const rom = fs.readFileSync(absRom);
+            addEntry({
+              id: baseEntry.id,
+              ...(baseEntry.title !== undefined ? { title: baseEntry.title } : {}),
+              kind,
+              ...(baseEntry.romPath !== undefined ? { romPath: baseEntry.romPath } : {}),
+              rom,
+            });
+          } catch (error) {
+            addEntry({
+              id: baseEntry.id,
+              ...(baseEntry.title !== undefined ? { title: baseEntry.title } : {}),
+              kind,
+              ...(baseEntry.romPath !== undefined ? { romPath: baseEntry.romPath } : {}),
+              loadError: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+      if (includeLocal) {
+        const romExt = /\.(gen|bin|md|smd)$/i;
+        const walk = (dir: string): string[] => {
+          if (!fs.existsSync(dir)) return [];
+          const found: string[] = [];
+          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          for (const child of children) {
+            if (child.name.startsWith(".")) continue;
+            const full = path.join(dir, child.name);
+            if (child.isDirectory()) found.push(...walk(full));
+            else if (child.isFile() && romExt.test(child.name)) found.push(full);
+          }
+          return found;
+        };
+        for (const full of walk(path.join(getWorkspaceRoot(), "roms"))) {
+          const rel = formatWorkspacePath(full);
+          const id = makeUniqueId(`local-${rel.replace(/\.[^.]+$/, "")}`);
+          try {
+            const absRom = await resolveExistingInsideWorkspace(full, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            addEntry({ id, kind: "local", romPath: rel, rom });
+          } catch (error) {
+            addEntry({
+              id,
+              kind: "local",
+              romPath: rel,
+              loadError: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+      for (const romArg of romArgs) {
+        const absRom = await resolveWorkspaceInputPath(romArg, "ROM path");
+        const rel = formatWorkspacePath(absRom);
+        const id = makeUniqueId(`rom-${path.basename(rel).replace(/\.[^.]+$/, "")}`);
+        try {
+          const rom = fs.readFileSync(absRom);
+          addEntry({ id, kind: "local", romPath: rel, rom });
+        } catch (error) {
+          addEntry({
+            id,
+            kind: "local",
+            romPath: rel,
+            loadError: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (includeSynthetic) {
+        // Синтетика здесь только источник ROM-байтов; кадры/ввод записи не используются,
+        // поэтому frames команды (VDP) не передаём (иначе frames=1 падает на menu-gameplay).
+        for (const synthetic of buildSyntheticCorpusEntries()) {
+          addEntry({
+            id: synthetic.id,
+            ...(synthetic.title !== undefined ? { title: synthetic.title } : {}),
+            kind: "synthetic",
+            ...(synthetic.rom !== undefined ? { rom: synthetic.rom } : {}),
+          });
+        }
+      }
+      if (entries.length === 0) throw new Error("no corpus metrics entries selected");
+      const fuzzOptions = noFuzz
+        ? false
+        : {
+            ...(iterations !== undefined ? { iterations } : {}),
+            ...(fuzzFrames !== undefined ? { frames: fuzzFrames } : {}),
+            ...(seed !== undefined ? { seed } : {}),
+            ...(fuzzMaxSteps !== undefined ? { maxStepsPerRun: fuzzMaxSteps } : {}),
+          };
+      const report = await runCorpusMetrics({
+        entries,
+        ...(frames !== undefined ? { frames } : {}),
+        region,
+        fuzz: fuzzOptions,
+        soundTrace,
+        ...(soundFrames !== undefined ? { soundFrames } : {}),
+        ...(maxSongs !== undefined ? { maxSongs } : {}),
+        ...(maxPatchTables !== undefined ? { maxPatchTables } : {}),
+      });
+
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, stringifyCorpusMetricsReport(report), "utf8");
+
+      const s = report.summary;
+      console.log(
+        `Corpus metrics: ${s.total} ROM(s) — analyzed ${s.analyzed}, failed ${s.failed} (synthetic ${s.byKind.synthetic}, homebrew ${s.byKind.homebrew}, local ${s.byKind.local})`,
+      );
+      console.log(
+        `Code: functions ${s.code.functionCount}, instructions ${s.code.instructionCount}, code bytes ${s.code.codeBytes}, fuzz instruction coverage ${(s.code.instructionCoverageRatio * 100).toFixed(1)}%, function coverage ${(s.code.functionCoverageRatio * 100).toFixed(1)}%`,
+      );
+      console.log(
+        `Data: tables ${s.data.tableCount}, texts ${s.data.textCount}, rules ${s.data.ruleCount}, parsed ${s.data.parsedDataBytes}/${s.data.nonCodeBytes} non-code bytes (data share ${(s.data.dataShareRatio * 100).toFixed(1)}%, accounted ${(s.data.accountedByteRatio * 100).toFixed(1)}%)`,
+      );
+      console.log(
+        `Sound: driver known in ${s.sound.driverKnownEntries}/${s.analyzed}, songs ${s.sound.songCount}, patch tables ${s.sound.patchTableCount}; Graphics: scenes ${s.graphics.scenes}, sprites ${s.graphics.spriteFrames}, animations ${s.graphics.animations}, levels ${s.graphics.levels}`,
+      );
+      console.log(
+        `AutoConfig: sections derived ${s.autoconfig.derivedSections}/partial ${s.autoconfig.partialSections}/not-derived ${s.autoconfig.notDerivedSections}`,
+      );
+      console.log(
+        `Gaps: ${s.gaps.uniqueGapCount} unique, total ${s.gaps.totalCount}, entries with gaps ${s.gaps.entriesWithGaps}; top: ${
+          report.gaps
+            .slice(0, 6)
+            .map((gap) => `${gap.code} (${gap.entryCount} ROM, ${gap.count})`)
+            .join(", ") || "none"
+        }`,
+      );
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+      console.log(`Corpus metrics saved: workspace/${formatWorkspacePath(absOutput)}`);
+    } catch (error) {
+      console.error(`Corpus metrics failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

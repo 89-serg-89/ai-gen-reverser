@@ -36,6 +36,7 @@
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
   - [`sound-map`](#sound-map) — Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
   - [`autoconfig`](#autoconfig) — Автогенерация autoconfig с evidence/confidence из code-map/data-map/sound-map/vdp-assets и diff с ручным конфигом игры
+  - [`corpus-metrics`](#corpus-metrics) — Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы
   - [`extract-vdp-assets`](#extract-vdp-assets) — Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия
 - **Эмулятор, VDP и трассы**
   - [`render-vdp`](#render-vdp) — Прогон ROM на N кадрах и растеризация кадра VDP из состояния → PNG
@@ -496,6 +497,29 @@ Fuzz для `code-map`/`data-map` по умолчанию облегчённый
 node dist/index.js autoconfig "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 node dist/index.js autoconfig "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/analysis/autoconfig.json --id dune --manual workspace/games-configs/dune.json --no-fuzz --frames 2
 node dist/index.js autoconfig "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --sound-trace --sound-frames 2
+```
+
+### corpus-metrics
+
+```bash
+node dist/index.js corpus-metrics [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--no-fuzz] [--iterations n] [--fuzz-frames n] [--seed n] [--fuzz-max-steps n] [--sound-trace] [--sound-frames n] [--max-songs n] [--max-patch-tables n] [--output <path>]
+```
+
+Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы
+
+Для каждого ROM корпуса (встроенная синтетика, manifest/`workspace/roms/**` как у `corpus`, `--rom`) запускает `autoconfig` без ручных конфигов и собирает per-ROM метрики: покрытие кода (`functionCount`/`instructionCount`/fuzz-покрытие инструкций и функций/`codeBytes`), долю разобранных данных (`parsedDataBytes` таблиц/текстов `data-map` относительно `nonCodeBytes`, `accountedByteRatio`, `unclassifiedBytes`), звук (`sound-map`), графику (`vdp-assets`) и секции `autoconfig`. Per-entry поля manifest (`frames`/`region`/`input`/`maxSteps`/`compareOracle`) не используются — действуют опции команды.
+
+Пробелы кодифицируются (`code.unresolved-target`, `data.unclassified-bytes`, `data.low-confidence-table`, `sound.driver-unknown`, `graphics.no-scenes`, `autoconfig.section-not-derived.*` и т.п.) и агрегируются по корпусу в `gaps[]` с `count`/`entryCount`/`entries`.
+
+Fuzz `code-map`/`data-map` включён по умолчанию (2 итерации × 4 кадра); `--no-fuzz` отключает его и несовместим с `--iterations/--fuzz-frames/--seed/--fuzz-max-steps`. `--frames` — кадры VDP (по умолчанию 30), `--region` применяется ко всем анализаторам. `--sound-trace` включает трассу Z80/PCM/песни/таблицы; `--sound-frames` (по умолчанию 120), `--max-songs` (256), `--max-patch-tables` (64) требуют `--sound-trace`.
+
+Результат: JSON-отчёт `corpus-metrics` v1, по умолчанию `workspace/extracted/corpus/metrics.json` (только внутри `workspace/extracted/`; `--output` — `.json`); ROM/manifest — только из `workspace/`. Подробности — `knowledge/corpus-metrics.md`.
+
+Примеры:
+
+```bash
+node dist/index.js corpus-metrics --frames 30 --output extracted/corpus/metrics.json
+node dist/index.js corpus-metrics --no-synthetic --rom "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --sound-trace --sound-frames 60
 ```
 
 ### extract-vdp-assets

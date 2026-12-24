@@ -312,6 +312,23 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "corpus-metrics",
+    usage:
+      "corpus-metrics [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--no-fuzz] [--iterations n] [--fuzz-frames n] [--seed n] [--fuzz-max-steps n] [--sound-trace] [--sound-frames n] [--max-songs n] [--max-patch-tables n] [--output <path>]",
+    summary: "Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы",
+    group: "analysis",
+    details: [
+      "Для каждого ROM корпуса (встроенная синтетика, manifest/`workspace/roms/**` как у `corpus`, `--rom`) запускает `autoconfig` без ручных конфигов и собирает per-ROM метрики: покрытие кода (`functionCount`/`instructionCount`/fuzz-покрытие инструкций и функций/`codeBytes`), долю разобранных данных (`parsedDataBytes` таблиц/текстов `data-map` относительно `nonCodeBytes`, `accountedByteRatio`, `unclassifiedBytes`), звук (`sound-map`), графику (`vdp-assets`) и секции `autoconfig`. Per-entry поля manifest (`frames`/`region`/`input`/`maxSteps`/`compareOracle`) не используются — действуют опции команды.",
+      "Пробелы кодифицируются (`code.unresolved-target`, `data.unclassified-bytes`, `data.low-confidence-table`, `sound.driver-unknown`, `graphics.no-scenes`, `autoconfig.section-not-derived.*` и т.п.) и агрегируются по корпусу в `gaps[]` с `count`/`entryCount`/`entries`.",
+      "Fuzz `code-map`/`data-map` включён по умолчанию (2 итерации × 4 кадра); `--no-fuzz` отключает его и несовместим с `--iterations/--fuzz-frames/--seed/--fuzz-max-steps`. `--frames` — кадры VDP (по умолчанию 30), `--region` применяется ко всем анализаторам. `--sound-trace` включает трассу Z80/PCM/песни/таблицы; `--sound-frames` (по умолчанию 120), `--max-songs` (256), `--max-patch-tables` (64) требуют `--sound-trace`.",
+      "Результат: JSON-отчёт `corpus-metrics` v1, по умолчанию `workspace/extracted/corpus/metrics.json` (только внутри `workspace/extracted/`; `--output` — `.json`); ROM/manifest — только из `workspace/`. Подробности — `knowledge/corpus-metrics.md`.",
+    ],
+    examples: [
+      "corpus-metrics --frames 30 --output extracted/corpus/metrics.json",
+      `corpus-metrics --no-synthetic --rom ${ROM_EXAMPLE} --sound-trace --sound-frames 60`,
+    ],
+  },
+  {
     name: "extract-vdp-assets",
     usage: "extract-vdp-assets <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--trace <file>] [--max-scenes n] [--max-sprite-frames n] [--max-animations n] [--max-levels n] [--max-animation-frames n] [--sheet-width n] [--max-steps n]",
     summary: "Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия",

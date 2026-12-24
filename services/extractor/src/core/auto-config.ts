@@ -689,7 +689,15 @@ function functionEvidence(fn: CodeMapReport["functions"][number]): string[] {
   return limitEvidence(lines, 5);
 }
 
-function buildAutoConfigSync(rom: Uint8Array, options: AutoConfigOptions): AutoConfigReport {
+export interface AutoConfigDetailedAnalysis {
+  report: AutoConfigReport;
+  codeMap: CodeMapReport;
+  dataMap: DataMapReport;
+  soundMap: SoundMapReport;
+  vdpAssets: VdpAssetsReport;
+}
+
+function buildAutoConfigSync(rom: Uint8Array, options: AutoConfigOptions): AutoConfigDetailedAnalysis {
   if (!(rom instanceof Uint8Array) || rom.length < 0x200) {
     throw new AutoConfigError("ROM must be at least 0x200 bytes (Genesis header)");
   }
@@ -1118,7 +1126,15 @@ function buildAutoConfigSync(rom: Uint8Array, options: AutoConfigOptions): AutoC
       warnings: [...report.warnings, ...diff.warnings],
     };
   }
-  return report;
+  return { report, codeMap, dataMap, soundMap, vdpAssets };
+}
+
+function validateBuiltAutoConfig(analysis: AutoConfigDetailedAnalysis): AutoConfigDetailedAnalysis {
+  const validation = validateAutoConfigReport(analysis.report);
+  if (!validation.success) {
+    throw new AutoConfigError(`internal autoconfig report validation failed: ${validation.errors.join("; ")}`);
+  }
+  return analysis;
 }
 
 /** Синхронно строит отчёт `autoconfig` v1: черновик конфига + evidence/confidence (+ diff). */
@@ -1126,12 +1142,15 @@ export function analyzeRomAutoConfig(
   rom: Uint8Array,
   options: AutoConfigOptions = {},
 ): AutoConfigReport {
-  const report = buildAutoConfigSync(rom, options);
-  const validation = validateAutoConfigReport(report);
-  if (!validation.success) {
-    throw new AutoConfigError(`internal autoconfig report validation failed: ${validation.errors.join("; ")}`);
-  }
-  return report;
+  return validateBuiltAutoConfig(buildAutoConfigSync(rom, options)).report;
+}
+
+/** То же, что `analyzeRomAutoConfig`, но вместе со всеми вложенными отчётами авторазборщиков (без повторного прогона). */
+export function analyzeRomAutoConfigDetailed(
+  rom: Uint8Array,
+  options: AutoConfigOptions = {},
+): AutoConfigDetailedAnalysis {
+  return validateBuiltAutoConfig(buildAutoConfigSync(rom, options));
 }
 
 // ---------------------------------------------------------------------------
