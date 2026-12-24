@@ -113,7 +113,7 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Ремейк | `remake`, `build-remake [--project]`, `play` | Base Pack + Project → `remake/{base,pack.json,assets,web}` |
 | Просмотр | `web [port] [host]` | менеджер игр и просмотрщик ассетов, раздача `/remake/<game>/` |
 | Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `corpus-metrics` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig`/`corpus-metrics` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом, метрики покрытия/пробелов по корпусу |
-| Точное ядро (AOT) | `recompile <rom> [address] [instruction-count]` | IR + читаемый TS + WASM-модуль (`core/*.core.*`, `native-core.json`) с точной семантикой флагов для окна/функций кода (M68k-ядро для будущего точного рантайма) |
+| Точное ядро (AOT) | `recompile <rom> [address] [instruction-count]`, `recompile <rom> --link` | IR + читаемый TS + WASM-модуль (`core/*.core.*`, `native-core.json`) для окна/функций; `--link` — связанная программа (`program.linked.{json,ts,wasm}`, `linked-core.json`: функции ROM/RAM, jump-таблицы, данные, проверка границ косвенных переходов `indirect-bounds`) |
 | Валидация | `emulate`, `render-vdp`, `render-audio`, `hardware-trace` | состояние эмулятора, PNG кадра VDP, WAV PCM, `HardwareTrace` v1 |
 | Dev-only эталон | `oracle`, `diff-bench`, `corpus` | сверка с Genesis Plus GX, дифференциальный отчёт, корпусный прогон |
 
@@ -141,7 +141,7 @@ workspace/extracted/dune/
 ├── gameplay/gameplay.json
 ├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig)
 ├── corpus/metrics.json       # метрики авторазбора по корпусу (corpus-metrics)
-├── core/                     # AOT M68k-ядро: *.core.{ir.json,ts,wasm} + native-core.json (recompile)
+├── core/                     # AOT M68k-ядро: *.core.{ir.json,ts,wasm} + native-core.json; program.linked.{json,ts,wasm} + linked-core.json (recompile / --link)
 └── remake/
     ├── base/base.json + base/assets/   # неизменяемая Base Pack v2
     ├── project.json                    # слои правок Project (создаётся при первом экспорте)

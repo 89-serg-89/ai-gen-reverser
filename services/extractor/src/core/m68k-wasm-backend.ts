@@ -4,6 +4,8 @@
 // Модуль браузерно-безопасен (без Node-builtins); ABI описан в knowledge/m68k-ir.md.
 
 import {
+  type M68kCoreIndirectCheck,
+  type M68kCoreProgram,
   type M68kIrEa,
   type M68kIrInstruction,
   type M68kIrProgram,
@@ -90,7 +92,13 @@ export const M68K_WASM_STOP_REASONS = [
   "division-by-zero",
   "address-error",
   "out-of-range",
+  "indirect-bounds",
 ] as const;
+
+export interface M68kWasmBackendOptions {
+  /** Проверки границ целей косвенных JMP/JSR (для связанной программы, этап 11.2). */
+  indirectChecks?: readonly M68kCoreIndirectCheck[];
+}
 
 const STOP_RETURNED = 1;
 const STOP_STEP_LIMIT = 2;
@@ -104,6 +112,7 @@ const STOP_UNSUPPORTED = 9;
 const STOP_DIV_ZERO = 10;
 const STOP_ADDRESS_ERROR = 11;
 const STOP_OUT_OF_RANGE = 12;
+const STOP_INDIRECT_BOUNDS = 13;
 
 function encodeUleb(value: number): number[] {
   let v = value >>> 0;
@@ -308,10 +317,15 @@ class WFunc {
 // ---------------------------------------------------------------------------
 
 class WasmCodegen {
+  private readonly indirectChecks: Map<number, M68kCoreIndirectCheck>;
+
   constructor(
     private readonly fb: WFunc,
-    private readonly program: M68kIrProgram,
-  ) {}
+    private readonly program: M68kCoreProgram,
+    indirectChecks: readonly M68kCoreIndirectCheck[] = [],
+  ) {
+    this.indirectChecks = new Map(indirectChecks.map((check) => [check.instructionAddress, check]));
+  }
 
   private local(): number {
     return this.fb.alloc();
@@ -400,6 +414,48 @@ class WasmCodegen {
     this.fb.setGlobal(G_HALTED);
     this.fb.i32Const(0);
     this.fb.ret();
+  }
+
+  /** Проверка границ цели косвенного перехода: при нарушении — halt `indirect-bounds`. */
+  private emitIndirectCheck(target: number, check: M68kCoreIndirectCheck): void {
+    const fb = this.fb;
+    fb.getLocal(target);
+    fb.i32Const(0xffffff);
+    fb.op(OP_I32_AND);
+    fb.setLocal(target);
+    const valid = this.local();
+    fb.i32Const(0);
+    fb.setLocal(valid);
+    if (check.check === "target-set") {
+      for (const address of check.resolvedTargets) {
+        fb.getLocal(target);
+        fb.i32Const(address | 0);
+        fb.op(OP_I32_EQ);
+        fb.if_();
+        fb.i32Const(1);
+        fb.setLocal(valid);
+        fb.end();
+      }
+    } else {
+      for (const bounds of check.bounds) {
+        fb.getLocal(target);
+        fb.i32Const(bounds.startAddress | 0);
+        fb.op(OP_I32_GE_U);
+        fb.getLocal(target);
+        fb.i32Const(bounds.endAddress | 0);
+        fb.op(OP_I32_LT_U);
+        fb.op(OP_I32_AND);
+        fb.if_();
+        fb.i32Const(1);
+        fb.setLocal(valid);
+        fb.end();
+      }
+    }
+    fb.getLocal(valid);
+    fb.op(OP_I32_EQZ);
+    fb.if_();
+    this.emitHalt(STOP_INDIRECT_BOUNDS);
+    fb.end();
   }
 
   private emitAlignCheck(addrLocal: number, size: number): void {
@@ -1694,6 +1750,8 @@ class WasmCodegen {
       }
       case "jump": {
         const target = this.emitAddr(inst.target, 4);
+        const check = this.indirectChecks.get(inst.address);
+        if (check) this.emitIndirectCheck(target, check);
         if (inst.isCall) {
           const addr = this.local();
           const value = this.local();
@@ -2953,9 +3011,9 @@ function buildBcdAddFunction(): WFunc {
   return fb;
 }
 
-function buildRunFunction(program: M68kIrProgram): WFunc {
+function buildRunFunction(program: M68kCoreProgram, options: M68kWasmBackendOptions = {}): WFunc {
   const fb = new WFunc(2); // local 0 maxSteps, local 1 maxCycles
-  const codegen = new WasmCodegen(fb, program);
+  const codegen = new WasmCodegen(fb, program, options.indirectChecks ?? []);
 
   fb.i32Const(0);
   fb.setGlobal(G_STOP);
@@ -3004,6 +3062,12 @@ function buildRunFunction(program: M68kIrProgram): WFunc {
   fb.i32Const(0);
   fb.ret();
   fb.end();
+
+  // pc = pc & 0xffffff (24-битная шина адресов; цели JMP/JSR/ветвей маскируются как в эмуляторе)
+  fb.getGlobal(G_PC);
+  fb.i32Const(0xffffff);
+  fb.op(OP_I32_AND);
+  fb.setGlobal(G_PC);
 
   // steps++
   fb.getGlobal(G_STEPS);
@@ -3063,7 +3127,7 @@ function buildRunFunction(program: M68kIrProgram): WFunc {
 // Сборка бинарного модуля
 // ---------------------------------------------------------------------------
 
-function buildModule(program: M68kIrProgram): Uint8Array {
+function buildModule(program: M68kCoreProgram, options: M68kWasmBackendOptions = {}): Uint8Array {
   const types: number[][] = [
     [0x60, 0x01, I32, 0x01, I32], // 0: (i32)->i32
     [0x60, 0x02, I32, I32, 0x00], // 1: (i32,i32)->()
@@ -3090,7 +3154,7 @@ function buildModule(program: M68kIrProgram): Uint8Array {
     buildShiftFunction(),
     buildBcdSubFunction(),
     buildBcdAddFunction(),
-    buildRunFunction(program),
+    buildRunFunction(program, options),
   ];
 
   const typeSection = section(1, encodeVector(types));
@@ -3127,8 +3191,13 @@ function buildModule(program: M68kIrProgram): Uint8Array {
 }
 
 /** Компилирует M68k IR в бинарный WebAssembly-модуль. */
-export function emitM68kWasm(program: M68kIrProgram): Uint8Array {
-  return buildModule(program);
+export function emitM68kWasm(program: M68kIrProgram, options: M68kWasmBackendOptions = {}): Uint8Array {
+  return emitM68kCoreWasm(program, options);
+}
+
+/** Компилирует общий вид программы (окно IR или связанная программа 11.2) в WASM-модуль. */
+export function emitM68kCoreWasm(program: M68kCoreProgram, options: M68kWasmBackendOptions = {}): Uint8Array {
+  return buildModule(program, options);
 }
 
 export interface M68kLoadedWasmModule {

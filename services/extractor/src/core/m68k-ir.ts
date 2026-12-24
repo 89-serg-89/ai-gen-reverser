@@ -194,6 +194,28 @@ export type M68kIrInstruction = z.output<typeof m68kIrInstructionSchema>;
 export type M68kIrInstructionKind = M68kIrInstruction["kind"];
 export type M68kIrInstructionOf<K extends M68kIrInstructionKind> = Extract<M68kIrInstruction, { kind: K }>;
 
+/** Читатель байтов 24-битного адресного пространства для декодера/линкера. */
+export type M68kIrByteReader = (address: number) => number | undefined;
+
+/** Минимальный общий вид программы для бэкендов TS/WASM (одиночное окно или связанная программа). */
+export interface M68kCoreProgram {
+  schemaVersion: number;
+  format: string;
+  generator: string;
+  generatorVersion: string;
+  entryAddress: number;
+  instructions: M68kIrInstruction[];
+  contentHash: string;
+}
+
+/** Проверка границ цели косвенного JMP/JSR в сгенерированном ядре (этап 11.2). */
+export interface M68kCoreIndirectCheck {
+  instructionAddress: number;
+  check: "target-set" | "code-bounds";
+  bounds: Array<{ startAddress: number; endAddress: number }>;
+  resolvedTargets: number[];
+}
+
 // ---------------------------------------------------------------------------
 // Program
 // ---------------------------------------------------------------------------
@@ -366,13 +388,11 @@ interface DecodeContext {
 }
 
 class IrDecoder {
-  private readonly rom: Uint8Array;
   private startAddress: number;
   private pc: number;
   private opcode = 0;
 
-  constructor(rom: Uint8Array) {
-    this.rom = rom;
+  constructor(private readonly readByte: M68kIrByteReader) {
     this.startAddress = 0;
     this.pc = 0;
   }
@@ -392,10 +412,12 @@ class IrDecoder {
   }
 
   private fetch16(): number {
-    if (this.pc + 2 > this.rom.length) {
+    const hi = this.readByte(this.pc);
+    const lo = this.readByte(this.pc + 1);
+    if (hi === undefined || lo === undefined) {
       throw new IrDecodeFailure(`truncated instruction at ${hex(this.pc)}`);
     }
-    const value = ((this.rom[this.pc] ?? 0) << 8) | (this.rom[this.pc + 1] ?? 0);
+    const value = ((hi & 0xff) << 8) | (lo & 0xff);
     this.pc = (this.pc + 2) >>> 0;
     return value & 0xffff;
   }
@@ -1653,6 +1675,57 @@ function popcount16(value: number): number {
 }
 
 /**
+ * Декодирует одну инструкцию по адресу из произвольного образа памяти (ROM/RAM-оверлей).
+ * Неподдерживаемые/усечённые коды возвращают узел `unsupported` и предупреждение (как в `buildM68kIrProgram`).
+ */
+export function decodeM68kIrInstruction(
+  readByte: M68kIrByteReader,
+  rawAddress: number,
+): { instruction: M68kIrInstruction; warning?: string } {
+  const address = rawAddress >>> 0;
+  const decoder = new IrDecoder(readByte);
+  try {
+    const decoded = decoder.decodeAt(address);
+    const byteLength = Math.max(2, decoder.byteLength);
+    const nextAddress = (address + byteLength) >>> 0;
+    return {
+      instruction: {
+        ...decoded,
+        address,
+        opcode: readOpcodeFromReader(readByte, address),
+        byteLength,
+        nextAddress,
+      } as M68kIrInstruction,
+    };
+  } catch (error) {
+    if (!(error instanceof IrDecodeFailure)) throw error;
+    // Неподдерживаемый/битый код: сохраняем узел и идём дальше по words.
+    const byteLength = Math.max(2, Math.min(decoder.byteLength, 16));
+    const nextAddress = (address + byteLength) >>> 0;
+    const opcode = readOpcodeFromReader(readByte, address);
+    return {
+      instruction: {
+        kind: "unsupported",
+        reason: error.message,
+        address,
+        opcode,
+        mnemonic: "unsupported",
+        text: `unsupported: ${error.message} (opcode ${hex(opcode, 4)})`,
+        size: 2,
+        byteLength,
+        nextAddress,
+        cycles: 0,
+      } as M68kIrInstruction,
+      warning: `${hex(address)}: unsupported instruction (${error.message})`,
+    };
+  }
+}
+
+function readOpcodeFromReader(readByte: M68kIrByteReader, address: number): number {
+  return (((readByte(address) ?? 0) << 8) | (readByte(address + 1) ?? 0)) & 0xffff;
+}
+
+/**
  * Строит IR-программу из ROM-байтов начиная с entryAddress.
  * Инструкции декодируются последовательно (включая неисполняемые адреса окна);
  * недекодируемые/неподдерживаемые коды дают узел `unsupported` + warning.
@@ -1680,7 +1753,8 @@ export function buildM68kIrProgram(rom: Uint8Array, options: BuildM68kIrProgramO
     throw new M68kIrError("maxBytes must be an integer >= 2");
   }
 
-  const decoder = new IrDecoder(rom);
+  const readByte: M68kIrByteReader = (address) =>
+    address >= 0 && address < rom.length ? rom[address] : undefined;
   const instructions: M68kIrInstruction[] = [];
   const warnings: string[] = [];
   let omittedWarnings = 0;
@@ -1700,38 +1774,8 @@ export function buildM68kIrProgram(rom: Uint8Array, options: BuildM68kIrProgramO
       addWarning(`stopped at ${hex(address)}: end of ROM (${rom.length} bytes)`);
       break;
     }
-    let instruction: M68kIrInstruction;
-    try {
-      const decoded = decoder.decodeAt(address);
-      const byteLength = Math.max(2, decoder.byteLength);
-      const nextAddress = (address + byteLength) >>> 0;
-      instruction = {
-        ...decoded,
-        address,
-        opcode: readOpcode(rom, address),
-        byteLength,
-        nextAddress,
-      } as M68kIrInstruction;
-    } catch (error) {
-      if (!(error instanceof IrDecodeFailure)) throw error;
-      // Неподдерживаемый/битый код: сохраняем узел и идём дальше по words.
-      const byteLength = Math.max(2, Math.min(decoder.byteLength, 16));
-      const nextAddress = (address + byteLength) >>> 0;
-      const opcode = readOpcode(rom, address);
-      instruction = {
-        kind: "unsupported",
-        reason: error.message,
-        address,
-        opcode,
-        mnemonic: "unsupported",
-        text: `unsupported: ${error.message} (opcode ${hex(opcode, 4)})`,
-        size: 2,
-        byteLength,
-        nextAddress,
-        cycles: 0,
-      };
-      addWarning(`${hex(address)}: unsupported instruction (${error.message})`);
-    }
+    const { instruction, warning } = decodeM68kIrInstruction(readByte, address);
+    if (warning) addWarning(warning);
     instructions.push(instruction);
     if (instructions.length >= limit) break;
     if (options.stopAtTerminator && isTerminatorInstruction(instruction)) break;
@@ -1753,10 +1797,6 @@ export function buildM68kIrProgram(rom: Uint8Array, options: BuildM68kIrProgramO
   };
   program.contentHash = computeM68kIrHash(program);
   return validateM68kIrProgram(program);
-}
-
-function readOpcode(rom: Uint8Array, address: number): number {
-  return (((rom[address] ?? 0) << 8) | (rom[address + 1] ?? 0)) & 0xffff;
 }
 
 function isTerminatorInstruction(instruction: M68kIrInstruction): boolean {
@@ -1878,6 +1918,22 @@ export function resolveIrDirectTarget(instruction: M68kIrInstruction): number | 
   if (instruction.kind === "branch" || instruction.kind === "dbcc") return instruction.target;
   if (instruction.kind === "jump" && instruction.target.kind === "absl") return instruction.target.address;
   return null;
+}
+
+/** Статическая цель прямого JMP/JSR (absl/absw/pcdisp) в 24-битном адресном пространстве; `null` — косвенный. */
+export function resolveIrStaticJumpTarget(instruction: M68kIrInstruction): number | null {
+  if (instruction.kind !== "jump") return null;
+  const target = instruction.target;
+  switch (target.kind) {
+    case "absl":
+      return target.address & 0xffffff;
+    case "absw":
+      return target.displacement & 0xffffff;
+    case "pcdisp":
+      return (target.pcBase + target.displacement) & 0xffffff;
+    default:
+      return null;
+  }
 }
 
 void SR_C;

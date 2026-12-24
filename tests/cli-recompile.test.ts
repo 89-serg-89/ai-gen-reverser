@@ -4,6 +4,8 @@ import * as path from "path";
 import { spawnSync } from "child_process";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import { parseNativeCoreManifestJson } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
+import { parseLinkedCoreManifestJson } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import { parseM68kLinkedProgramJson } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
@@ -80,5 +82,48 @@ describe("CLI recompile (11.1 AOT)", () => {
     const positionalWithMap = runCli(["recompile", ws.romPath, "0x200", "3", "--from-code-map"]);
     expect(positionalWithMap.status).toBe(1);
     expect(positionalWithMap.stderr).toMatch(/not used with --from-code-map/);
+  });
+
+  it("links the whole program with --link and writes linked-core artifacts inside extracted", () => {
+    const run = runCli(["recompile", ws.romPath, "--link", "--no-ram-discovery"]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/Linked core \(recompile --link\): 1 function/);
+
+    const coreDir = path.join(ws.root, "extracted", "test", "core");
+    const manifest = parseLinkedCoreManifestJson(
+      fs.readFileSync(path.join(coreDir, "linked-core.json"), "utf-8"),
+    );
+    expect(manifest.entryAddress).toBe(0x200);
+    expect(manifest.counts).toMatchObject({
+      functions: 1,
+      instructions: 3,
+      ramFunctions: 0,
+      jumpTables: 0,
+      indirectSites: 0,
+    });
+    expect(manifest.files.linkedIr.file).toBe("program.linked.json");
+    expect(manifest.files.typescript.file).toBe("program.linked.ts");
+    expect(manifest.files.wasm.file).toBe("program.linked.wasm");
+    const linked = parseM68kLinkedProgramJson(
+      fs.readFileSync(path.join(coreDir, manifest.files.linkedIr.file), "utf-8"),
+    );
+    expect(linked.functions[0]!.instructions.map((inst) => inst.kind)).toEqual(["nop", "moveq", "rts"]);
+    expect(manifest.files.linkedIr.sha256).toHaveLength(64);
+    const wasm = fs.readFileSync(path.join(coreDir, manifest.files.wasm.file));
+    expect(wasm.length).toBe(manifest.files.wasm.bytes);
+    expect(WebAssembly.validate(wasm as unknown as BufferSource)).toBe(true);
+
+    const withAddress = runCli(["recompile", ws.romPath, "0x200", "--link"]);
+    expect(withAddress.status).toBe(1);
+    expect(withAddress.stderr).toMatch(/not used with --link/);
+    const withMap = runCli(["recompile", ws.romPath, "--link", "--from-code-map"]);
+    expect(withMap.status).toBe(1);
+    expect(withMap.stderr).toMatch(/not used with --link/);
+    const noLinkFlag = runCli(["recompile", ws.romPath, "--no-ram-discovery"]);
+    expect(noLinkFlag.status).toBe(1);
+    expect(noLinkFlag.stderr).toMatch(/only used with --link/);
+    const escaped = runCli(["recompile", ws.romPath, "--link", "--output", "roms/evil"]);
+    expect(escaped.status).toBe(1);
+    expect(fs.existsSync(path.join(ws.root, "roms", "evil"))).toBe(false);
   });
 });

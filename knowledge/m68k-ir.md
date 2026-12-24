@@ -77,7 +77,7 @@ const program = buildM68kIrProgram(romBytes, { entryAddress: 0x200, instructionC
 const tsSource = emitM68kTypeScript(program);
 ```
 
-Состояние: `{ d: number[8], a: number[8], sr, pc, usp, ssp, steps, cycles, halted, stopReason }`. `stopReason` — строка (`returned`, `step-limit`, `cycle-limit`, `stop`, `trap`, `illegal`, `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error`, `out-of-range`) или `null` до остановки. Бесконечный цикл ограничивается `step-limit`/`cycle-limit` при `halted=false`; `maxCycles=0` (как и отсутствие опции) означает «без лимита тактов» в обоих бэкендах.
+Состояние: `{ d: number[8], a: number[8], sr, pc, usp, ssp, steps, cycles, halted, stopReason }`. `stopReason` — строка (`returned`, `step-limit`, `cycle-limit`, `stop`, `trap`, `illegal`, `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error`, `out-of-range`, `indirect-bounds` для связанной программы 11.2) или `null` до остановки. Бесконечный цикл ограничивается `step-limit`/`cycle-limit` при `halted=false`; `maxCycles=0` (как и отсутствие опции) означает «без лимита тактов» в обоих бэкендах.
 
 ## WASM-бэкенд (ABI)
 
@@ -93,7 +93,7 @@ const tsSource = emitM68kTypeScript(program);
 - `run(maxSteps: i32, maxCycles: i32) -> i32` — исполняет инструкции, пока `halted`/halt-причина/лимит; `maxCycles=0` — без лимита тактов; возвращает 0; причина в глобальной переменной `stopReason`.
 - мутабельные i32-глобалы `d0..d7`, `a0..a7`, `sr`, `pc`, `usp`, `ssp`, `steps`, `cycles`, `halted`, `stopReason`.
 
-Коды `stopReason`: `0 none`, `1 returned`, `2 step-limit`, `3 cycle-limit`, `4 stop`, `5 trap`, `6 illegal`, `7 line-a`, `8 line-f`, `9 unsupported-opcode`, `10 division-by-zero`, `11 address-error`, `12 out-of-range` (`M68K_WASM_STOP_REASONS`).
+Коды `stopReason`: `0 none`, `1 returned`, `2 step-limit`, `3 cycle-limit`, `4 stop`, `5 trap`, `6 illegal`, `7 line-a`, `8 line-f`, `9 unsupported-opcode`, `10 division-by-zero`, `11 address-error`, `12 out-of-range`, `13 indirect-bounds` (`M68K_WASM_STOP_REASONS`). Диспетчер по `pc` маскирует адрес 24 битами (`pc & 0xFFFFFF`), как шина Genesis/эмулятор.
 
 Внутренние функции-хелперы: `cond(cc)`, `mask(bits)`, `setLogicFlags`, `setAddFlags`, `setSubFlags`, `shiftValue`, `bcdSubtract`, `bcdAdd` — те же формулы флагов, что в TS-бэкенде. Диспетчер по `pc` — сбалансированное бинарное дерево сравнений; неизвестный адрес даёт halt `out-of-range`. Проверка нечётного PC/адреса данных даёт `address-error`. Временные локальные слоты переиспользуются между инструкциями (в функции `run` декларируется максимум одновременно нужных локальных), а секции/тело модуля собираются без больших spread-массивов, поэтому окна до 10000 инструкций не упираются в лимиты стека JS/локальных WASM.
 
@@ -135,7 +135,7 @@ const tsSource = emitM68kTypeScript(program);
 ## Покрытие и ограничения
 
 - Семантика сверена с `runM68kEmulator` (halt-режим) на синтетических сценариях: MOVE/MOVEA/MOVEQ и EA, ADD/SUB/AND/OR/EOR/CMP + immediate/quick/An, ADDX/SUBX/CMPM/BCD/NBCD, MULU/MULS/DIVU/DIVS (включая переполнение и деление на 0), сдвиги/вращения (включая count=0 и память), битовые операции, EXT/SWAP/EXG, MOVEM/MOVEP, LINK/UNLK, LEA/PEA, JSR/BSR/JMP/RTS/RTE/RTR, Bcc/DBcc/Scc, CHK, STOP/TRAP/TRAPV/ILLEGAL/line-a/line-f, неподдерживаемые кодировки, нечётные адреса, лимиты шагов.
-- Нерешённое для следующих шагов: самомодифицирующийся код и код в RAM, межфункциональная линковка/jump-таблицы с проверкой границ (11.2); HLE-устройства, память/прерывания/таймеры, покадровая синхронизация, векторные исключения и `exceptionMode:"vector"` (11.3); дифференциальная эквивалентность на корпусе/fuzz и запасная динамическая интерпретация (11.4); артефакт в `Base Pack` и карта реализаций диспетчера (11.5).
+- Нерешённое для следующих шагов: HLE-устройства, память/прерывания/таймеры, покадровая синхронизация, векторные исключения и `exceptionMode:"vector"` (11.3); дифференциальная эквивалентность на корпусе/fuzz и запасная динамическая интерпретация (11.4); артефакт в `Base Pack` и карта реализаций диспетчера (11.5). Межфункциональная линковка всей программы, код в RAM, jump-таблицы и косвенные вызовы с проверкой границ реализованы в 11.2 — см. `knowledge/m68k-linked-program.md`.
 - PC-relative EA используют абсолютный `pcBase`, зафиксированный при декодировании по исходному адресу; при исполнении кода по тем же адресам это точно совпадает с эмулятором.
 - `unsupported`-узел сохраняет адрес/опкод и даёт halt `unsupported-opcode` (для halt-режима); исключения в векторном режиме не доставляются.
 - Такты инструкций повторяют приближённые формулы `M68kState` (включая `eaCycles`), они не претендуют на потактовую точность MC68000.

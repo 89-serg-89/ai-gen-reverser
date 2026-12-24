@@ -71,6 +71,8 @@ import {
   type NativeCoreCompileResult,
   type NativeCoreFunctionRequest,
 } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
+import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import { type M68kLinkProgramOptions } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { MAX_IR_INSTRUCTION_COUNT } from "@ai-gen-reverser/extractor/core/m68k-ir.js";
 import { parseHardwareTraceJson, stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
 import * as crypto from "crypto";
@@ -169,6 +171,38 @@ async function writeNativeCoreAot(
   console.log(`Native core manifest: workspace/${formatWorkspacePath(manifestPath)}`);
   for (const warning of result.manifest.warnings) console.log(`Warning: ${warning}`);
   return { result, absDir };
+}
+
+async function writeLinkedCoreAot(
+  rom: Uint8Array,
+  options: M68kLinkProgramOptions,
+  rawOutputDir: string,
+  context: string,
+): Promise<void> {
+  const absDir = await resolveExtractedOutputPath(rawOutputDir);
+  const result = compileLinkedCore(rom, options);
+  fs.mkdirSync(absDir, { recursive: true });
+  const realDir = await fs.promises.realpath(absDir);
+  for (const file of result.files) {
+    const target = path.join(realDir, ...file.path.split("/"));
+    const rel = path.relative(realDir, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`Linked core artifact escapes output directory: ${file.path}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, typeof file.content === "string" ? file.content : Buffer.from(file.content));
+  }
+  const manifestPath = path.join(realDir, "linked-core.json");
+  fs.writeFileSync(manifestPath, result.manifestJson, "utf8");
+  const counts = result.manifest.counts;
+  console.log(
+    `Linked core (${context}): ${counts.functions} function(s), ${counts.instructions} instruction(s), ${counts.jumpTables} jump table(s), ${counts.indirectSites} indirect site(s), ${counts.dataSegments} data segment(s), ${counts.ramFunctions} RAM function(s)`,
+  );
+  console.log(
+    `  artifacts: ts ${result.manifest.files.typescript.bytes} B, wasm ${result.manifest.files.wasm.bytes} B`,
+  );
+  console.log(`Linked core manifest: workspace/${formatWorkspacePath(manifestPath)}`);
+  for (const warning of result.manifest.warnings) console.log(`Warning: ${warning}`);
 }
 
 function printSpriteExtraction(data: {
@@ -1007,11 +1041,17 @@ async function main(): Promise<void> {
       let countArg: string | undefined;
       let outputDir: string | undefined;
       let fromCodeMap = false;
-      let maxFunctions = 16;
+      let linkProgram = false;
+      let noRamDiscovery = false;
+      let maxFunctions: number | undefined;
       for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === "--from-code-map") {
           fromCodeMap = true;
+        } else if (arg === "--link") {
+          linkProgram = true;
+        } else if (arg === "--no-ram-discovery") {
+          noRamDiscovery = true;
         } else if (arg === "--output") {
           const value = args[++index];
           if (value === undefined || value.trim().length === 0) throw new Error("--output requires a non-empty path");
@@ -1035,6 +1075,21 @@ async function main(): Promise<void> {
       const rom = fs.readFileSync(absRom);
       const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
       const rawOutputDir = outputDir ?? path.join("extracted", defaultGame, "core");
+      if (linkProgram) {
+        if (fromCodeMap || addressArg !== undefined || countArg !== undefined) {
+          throw new Error("address/instruction-count/--from-code-map are not used with --link");
+        }
+        const linkOptions: M68kLinkProgramOptions = {
+          ...(maxFunctions !== undefined ? { maxFunctions } : {}),
+          ...(noRamDiscovery ? { discoverRamCode: false } : {}),
+        };
+        await writeLinkedCoreAot(rom, linkOptions, rawOutputDir, "recompile --link");
+        return;
+      }
+      if (noRamDiscovery) {
+        throw new Error("--no-ram-discovery is only used with --link");
+      }
+      if (maxFunctions === undefined) maxFunctions = 16;
       let requests: NativeCoreFunctionRequest[];
       if (fromCodeMap) {
         if (addressArg !== undefined || countArg !== undefined) {
@@ -3253,6 +3308,16 @@ async function main(): Promise<void> {
         } catch (error) {
           failed = true;
           console.error(`Native core AOT failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+
+        // Этап 11.2: линковка всей программы (код/данные/RAM/jump-таблицы) и AOT общего ядра.
+        try {
+          const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+          const rom = fs.readFileSync(absRom);
+          await writeLinkedCoreAot(rom, {}, path.join("extracted", game, "core"), "extract-all");
+        } catch (error) {
+          failed = true;
+          console.error(`Linked core AOT failed: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         const context = sharedContext.getContext();

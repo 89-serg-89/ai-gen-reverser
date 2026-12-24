@@ -3,6 +3,8 @@
 
 import {
   maskHex,
+  type M68kCoreIndirectCheck,
+  type M68kCoreProgram,
   type M68kIrEa,
   type M68kIrInstruction,
   type M68kIrProgram,
@@ -289,6 +291,8 @@ function _writeMem(
 export interface M68kTsBackendOptions {
   /** Комментарий к сгенерированному модулю. */
   title?: string;
+  /** Проверки границ целей косвенных JMP/JSR (для связанной программы, этап 11.2). */
+  indirectChecks?: readonly M68kCoreIndirectCheck[];
 }
 
 function hex(value: number): string {
@@ -304,8 +308,14 @@ interface ResolvedEa {
 
 class TsEmitter {
   private tmpCounter = 0;
+  private readonly indirectChecks: Map<number, M68kCoreIndirectCheck>;
 
-  constructor(private readonly program: M68kIrProgram) {}
+  constructor(
+    private readonly program: M68kCoreProgram,
+    indirectChecks: readonly M68kCoreIndirectCheck[] = [],
+  ) {
+    this.indirectChecks = new Map(indirectChecks.map((check) => [check.instructionAddress, check]));
+  }
 
   private tmp(prefix = "_t"): string {
     this.tmpCounter++;
@@ -422,8 +432,8 @@ class TsEmitter {
       body.push(this.emitInstruction(inst));
     }
     const entry = hex(this.program.entryAddress);
-    return `// Generated from m68k-ir v${this.program.schemaVersion} by ${this.program.generator} ${this.program.generatorVersion}.
-// Program: ${hex(this.program.entryAddress)}.., ${this.program.instructions.length} instruction(s), ir hash ${this.program.contentHash}.
+    return `// Generated from ${this.program.format} v${this.program.schemaVersion} by ${this.program.generator} ${this.program.generatorVersion}.
+// Program: ${hex(this.program.entryAddress)}.., ${this.program.instructions.length} instruction(s), program hash ${this.program.contentHash}.
 // Do not edit by hand; regenerate from the IR. Backend: TypeScript (readable, exact flag semantics).
 
 export interface M68kCoreMemory {
@@ -487,7 +497,7 @@ export function runM68kCore(
       state.stopReason = "cycle-limit";
       break;
     }
-    const pc = state.pc >>> 0;
+    const pc = state.pc & 0xffffff;
     if ((pc & 1) !== 0) {
       state.steps++;
       state.stopReason = "address-error";
@@ -536,6 +546,17 @@ ${body.join("\n")}
   private halt(lines: string[], reason: string): void {
     lines.push(`state.stopReason = ${JSON.stringify(reason)};`);
     lines.push("state.halted = true;");
+  }
+
+  private indirectCheckCondition(check: M68kCoreIndirectCheck, target: string): string {
+    if (check.check === "target-set") {
+      if (check.resolvedTargets.length === 0) return "false";
+      return check.resolvedTargets.map((address) => `${target} === ${hex(address)}`).join(" || ");
+    }
+    if (check.bounds.length === 0) return "false";
+    return check.bounds
+      .map((bounds) => `(${target} >= ${hex(bounds.startAddress)} && ${target} < ${hex(bounds.endAddress)})`)
+      .join(" || ");
   }
 
   private emitBody(inst: M68kIrInstruction, lines: string[]): void {
@@ -1082,11 +1103,21 @@ ${body.join("\n")}
       }
       case "jump": {
         const target = this.needAddress(inst.target, 4, lines);
+        const check = this.indirectChecks.get(inst.address);
+        let pcExpr = target;
+        if (check) {
+          const masked = this.tmp("_jt");
+          lines.push(`const ${masked} = (${target}) & 0xffffff;`);
+          lines.push(
+            `if (!(${this.indirectCheckCondition(check, masked)})) throw new M68kCoreFault("indirect-bounds");`,
+          );
+          pcExpr = masked;
+        }
         if (inst.isCall) {
           lines.push("state.a[7] = (state.a[7] - 4) >>> 0;");
           lines.push("_writeMem(state, memory, state.a[7], state.pc, 4);");
         }
-        lines.push(`state.pc = ${target} >>> 0;`);
+        lines.push(`state.pc = ${pcExpr} >>> 0;`);
         this.addCycles(lines, inst.cycles);
         return;
       }
@@ -1184,8 +1215,13 @@ ${body.join("\n")}
 
 /** Генерирует читаемый TS-модуль с точной семантикой флагов из M68k IR. */
 export function emitM68kTypeScript(program: M68kIrProgram, options: M68kTsBackendOptions = {}): string {
+  return emitM68kCoreTypeScript(program, options);
+}
+
+/** Генерирует читаемый TS-модуль из общего вида программы (окно IR или связанная программа 11.2). */
+export function emitM68kCoreTypeScript(program: M68kCoreProgram, options: M68kTsBackendOptions = {}): string {
   const header = options.title ? `// ${options.title.replace(/\r?\n/g, " ")}\n` : "";
-  return header + new TsEmitter(program).generate();
+  return header + new TsEmitter(program, options.indirectChecks ?? []).generate();
 }
 
 // Для документации/потребителей: соответствие служебных масок флагов.

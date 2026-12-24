@@ -31,7 +31,7 @@
   - [`analyze-gameplay`](#analyze-gameplay) — GameplayAnalyzerAgent: сущности/статы/таблицы/начальное состояние/entry points → gameplay/gameplay.json
   - [`extract-data-table`](#extract-data-table) — DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json
   - [`full-reverse`](#full-reverse) — Инспекция + графика + звук + логика → manifest.json и report.md
-  - [`recompile`](#recompile) — AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты на этапе сборки пака
+  - [`recompile`](#recompile) — AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
 - **Авторазбор без конфига**
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
@@ -419,16 +419,18 @@ node dist/index.js full-reverse "./workspace/roms/dune/Dune - The Battle for Arr
 ### recompile
 
 ```bash
-node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n]
+node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n]
 ```
 
-AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты на этапе сборки пака
+AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
 
 Декодирует окно кода ROM (`address` по умолчанию — reset PC из вектора 0x4; `instruction-count` 1..10000, по умолчанию 128) в типизированный IR `m68k-ir` v1 с точной семантикой флагов и компилирует из одного IR два артефакта: читаемый TS-модуль (`*.core.ts`) и бинарный WebAssembly-модуль (`*.core.wasm`). `--from-code-map` берёт функции из статической карты кода (`code-map`, без fuzz; `--max-functions` 1..1024, по умолчанию 16) и несовместим с позиционными address/instruction-count (передача их — ошибка).
 
-Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа в `extracted/<game>/core/`).
+`--link` (этап 11.2) линкует всю программу (`m68k-linked-program` v1): обход от reset PC/векторов/точек входа и вызовов, функции ROM и RAM (обнаружение кода в RAM детерминированным прогоном эмулятора или `--no-ram-discovery`), jump-таблицы (2-байтные signed16-relative и 4-байтные absolute32), косвенные JMP/JSR с проверкой границ (`target-set`/`code-bounds`, halt `indirect-bounds` в TS и WASM), статические сегменты данных ROM (байты + SHA-256). Пишет `program.linked.{json,ts,wasm}` и манифест `linked-core.json`; несовместим с address/instruction-count/--from-code-map; `--max-functions` по умолчанию 1024 (1..1024).
 
-Ограничения 11.1: исполняется код по исходным адресам (самомодифицирующийся код/код в RAM — 11.2/11.4), прерывания/исключения-векторы — 11.2/11.3; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`.
+Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).
+
+Ограничения 11.2: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); HLE-устройства/прерывания/векторные исключения и покадровая синхронизация — 11.3; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`.
 
 Примеры:
 
@@ -436,6 +438,7 @@ AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефак
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x200 100
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --from-code-map --max-functions 8
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x200 100 --output extracted/dune/core
+node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --max-functions 512
 ```
 
 ## Авторазбор без конфига

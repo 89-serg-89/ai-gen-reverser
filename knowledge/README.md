@@ -24,5 +24,6 @@
 | [autoconfig.md](autoconfig.md) | Автогенерация `autoconfig` v1 с evidence/confidence из `code-map`/`data-map`/`sound-map`/`vdp-assets`; diff с ручным конфигом игры |
 | [corpus-metrics.md](corpus-metrics.md) | Метрики авторазбора по корпусу (`corpus-metrics` v1): покрытие кода, доля разобранных данных, частые пробелы |
 | [m68k-ir.md](m68k-ir.md) | M68k → IR (`m68k-ir` v1) с точной семантикой флагов, TS/WASM-бэкенды из одного IR, AOT-манифест `native-core` и CLI `recompile` |
+| [m68k-linked-program.md](m68k-linked-program.md) | Линковка всей программы (`m68k-linked-program` v1): функции ROM/RAM, jump-таблицы, косвенные вызовы с проверкой границ (`indirect-bounds`), сегменты данных, `linked-core` v1 и `recompile --link` |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).
