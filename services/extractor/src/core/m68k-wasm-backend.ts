@@ -407,6 +407,51 @@ class WasmCodegen {
     else this.fb.drop();
   }
 
+  /** Записать SR с переключением банков стека SSP/USP при смене бита S. */
+  private emitWriteSr(valueLocal: number): void {
+    const fb = this.fb;
+    const oldS = this.local();
+    const newS = this.local();
+    const a7 = this.aGlobal(7);
+    fb.getGlobal(G_SR);
+    fb.i32Const(0x2000);
+    fb.op(OP_I32_AND);
+    fb.setLocal(oldS);
+    fb.getLocal(valueLocal);
+    fb.i32Const(0x2000);
+    fb.op(OP_I32_AND);
+    fb.setLocal(newS);
+    // user -> supervisor: usp = a7; a7 = ssp
+    fb.getLocal(oldS);
+    fb.op(OP_I32_EQZ);
+    fb.getLocal(newS);
+    fb.op(OP_I32_AND);
+    fb.if_();
+    fb.getGlobal(a7);
+    fb.setGlobal(G_USP);
+    fb.getGlobal(G_SSP);
+    fb.setGlobal(a7);
+    fb.else_();
+    // supervisor -> user: ssp = a7; a7 = usp
+    fb.getLocal(oldS);
+    fb.op(OP_I32_EQZ);
+    fb.op(OP_I32_EQZ);
+    fb.getLocal(newS);
+    fb.op(OP_I32_EQZ);
+    fb.op(OP_I32_AND);
+    fb.if_();
+    fb.getGlobal(a7);
+    fb.setGlobal(G_SSP);
+    fb.getGlobal(G_USP);
+    fb.setGlobal(a7);
+    fb.end();
+    fb.end();
+    fb.getLocal(valueLocal);
+    fb.i32Const(0xffff);
+    fb.op(OP_I32_AND);
+    fb.setGlobal(G_SR);
+  }
+
   private emitHalt(reasonCode: number): void {
     this.fb.i32Const(reasonCode);
     this.fb.setGlobal(G_STOP);
@@ -1358,10 +1403,7 @@ class WasmCodegen {
       }
       case "moveToSr": {
         const value = this.emitEaRead(inst.src, 2);
-        fb.getLocal(value);
-        fb.i32Const(0xffff);
-        fb.op(OP_I32_AND);
-        fb.setGlobal(G_SR);
+        this.emitWriteSr(value);
         this.addCycles(inst.cycles);
         return;
       }
@@ -1403,12 +1445,14 @@ class WasmCodegen {
           fb.op(OP_I32_OR);
           fb.setGlobal(G_SR);
         } else {
+          const result = this.local();
           fb.getGlobal(G_SR);
           fb.i32Const(inst.immediate);
           fb.op(op);
           fb.i32Const(0xffff);
           fb.op(OP_I32_AND);
-          fb.setGlobal(G_SR);
+          fb.setLocal(result);
+          this.emitWriteSr(result);
         }
         this.addCycles(inst.cycles);
         return;
@@ -1829,10 +1873,7 @@ class WasmCodegen {
         fb.i32Const(4);
         fb.op(OP_I32_ADD);
         fb.setGlobal(this.aGlobal(7));
-        fb.getLocal(srValue);
-        fb.i32Const(0xffff);
-        fb.op(OP_I32_AND);
-        fb.setGlobal(G_SR);
+        this.emitWriteSr(srValue);
         fb.getLocal(pcValue);
         fb.setGlobal(G_PC);
         this.addCycles(20);
@@ -1877,8 +1918,10 @@ class WasmCodegen {
         this.addCycles(132);
         return;
       case "stop": {
+        const immediate = this.local();
         fb.i32Const(inst.immediate & 0xffff);
-        fb.setGlobal(G_SR);
+        fb.setLocal(immediate);
+        this.emitWriteSr(immediate);
         this.addCycles(4);
         this.emitHalt(STOP_STOP);
         return;

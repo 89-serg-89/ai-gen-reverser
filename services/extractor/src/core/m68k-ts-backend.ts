@@ -262,6 +262,20 @@ function _indexedAddress(state: M68kCoreState, base: number, ext: number): numbe
   return (base + disp + index) >>> 0;
 }
 
+function _writeSr(state: M68kCoreState, value: number): void {
+  const next = value & 0xffff;
+  const wasSupervisor = (state.sr & 0x2000) !== 0;
+  const willBeSupervisor = (next & 0x2000) !== 0;
+  if (!wasSupervisor && willBeSupervisor) {
+    state.usp = state.a[7] >>> 0;
+    state.a[7] = state.ssp >>> 0;
+  } else if (wasSupervisor && !willBeSupervisor) {
+    state.ssp = state.a[7] >>> 0;
+    state.a[7] = state.usp >>> 0;
+  }
+  state.sr = next;
+}
+
 function _readMem(state: M68kCoreState, memory: M68kCoreMemory, address: number, size: number): number {
   const a = address & 0xffffff;
   if (size > 1 && (a & 1) !== 0) throw new M68kCoreFault("address-error");
@@ -903,7 +917,7 @@ ${body.join("\n")}
       }
       case "moveToSr": {
         const value = this.readOperand(inst.src, 2, lines);
-        lines.push(`state.sr = (${value}) & 0xffff;`);
+        lines.push(`_writeSr(state, ${value});`);
         this.addCycles(lines, inst.cycles);
         return;
       }
@@ -924,7 +938,7 @@ ${body.join("\n")}
           lines.push(`state.sr = (state.sr & ~0x1f) | (((state.sr & 0xff) ${symbol} (${inst.immediate & 0xff})) & 0x1f);`);
         } else {
           const symbol = inst.operation === "and" ? "&" : inst.operation === "or" ? "|" : "^";
-          lines.push(`state.sr = ((state.sr ${symbol} ${inst.immediate}) & 0xffff);`);
+          lines.push(`_writeSr(state, (state.sr ${symbol} ${inst.immediate}) & 0xffff);`);
         }
         this.addCycles(lines, inst.cycles);
         return;
@@ -1150,7 +1164,7 @@ ${body.join("\n")}
         lines.push("state.a[7] = (state.a[7] + 2) >>> 0;");
         lines.push(`const ${pc} = _readMem(state, memory, state.a[7], 4) >>> 0;`);
         lines.push("state.a[7] = (state.a[7] + 4) >>> 0;");
-        lines.push(`state.sr = ${sr} & 0xffff;`);
+        lines.push(`_writeSr(state, ${sr} & 0xffff);`);
         lines.push(`state.pc = ${pc};`);
         this.addCycles(lines, 20);
         return;
@@ -1176,7 +1190,7 @@ ${body.join("\n")}
         return;
       }
       case "stop": {
-        lines.push(`state.sr = ${inst.immediate} & 0xffff;`);
+        lines.push(`_writeSr(state, ${inst.immediate} & 0xffff);`);
         this.addCycles(lines, 4);
         this.halt(lines, "stop");
         return;

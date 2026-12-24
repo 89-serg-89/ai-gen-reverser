@@ -1619,11 +1619,15 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
           if (inst.isCall) fallthrough();
           continue;
         }
+        if (inst.kind === "stop") {
+          // STOP возобновляется по прерыванию с адреса следующей инструкции (этап 11.3).
+          fallthrough();
+          continue;
+        }
         if (
           inst.kind === "rts" ||
           inst.kind === "rte" ||
           inst.kind === "rtr" ||
-          inst.kind === "stop" ||
           inst.kind === "trap" ||
           inst.kind === "illegal" ||
           inst.kind === "exception" ||

@@ -342,7 +342,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
   {
     name: "recompile",
     usage:
-      "recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n]",
+      "recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal]",
     summary:
       "AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)",
     group: "logic",
@@ -350,13 +350,15 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
       "Декодирует окно кода ROM (`address` по умолчанию — reset PC из вектора 0x4; `instruction-count` 1..10000, по умолчанию 128) в типизированный IR `m68k-ir` v1 с точной семантикой флагов и компилирует из одного IR два артефакта: читаемый TS-модуль (`*.core.ts`) и бинарный WebAssembly-модуль (`*.core.wasm`). `--from-code-map` берёт функции из статической карты кода (`code-map`, без fuzz; `--max-functions` 1..1024, по умолчанию 16) и несовместим с позиционными address/instruction-count (передача их — ошибка).",
       "`--link` (этап 11.2) линкует всю программу (`m68k-linked-program` v1): обход от reset PC/векторов/точек входа и вызовов, функции ROM и RAM (обнаружение кода в RAM детерминированным прогоном эмулятора или `--no-ram-discovery`), jump-таблицы (2-байтные signed16-relative и 4-байтные absolute32), косвенные JMP/JSR с проверкой границ (`target-set`/`code-bounds`, halt `indirect-bounds` в TS и WASM), статические сегменты данных ROM (байты + SHA-256). Пишет `program.linked.{json,ts,wasm}` и манифест `linked-core.json`; несовместим с address/instruction-count/--from-code-map; `--max-functions` по умолчанию 1024 (1..1024).",
       "Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).",
-      "Ограничения 11.2: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); HLE-устройства/прерывания/векторные исключения и покадровая синхронизация — 11.3; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`.",
+      "`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`.",
+      "Ограничения 11.2/11.3: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); в скомпилированном ядре TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 и address-error пока останавливают прогон (векторная доставка исключений ядра — следующий шаг/fallback), а HLE-рантайм доставляет прерывания и будит STOP; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`.",
     ],
     examples: [
       `recompile ${ROM_EXAMPLE} 0x200 100`,
       `recompile ${ROM_EXAMPLE} --from-code-map --max-functions 8`,
       `recompile ${ROM_EXAMPLE} 0x200 100 --output extracted/dune/core`,
       `recompile ${ROM_EXAMPLE} --link --max-functions 512`,
+      `recompile ${ROM_EXAMPLE} --link --run 2 --region ntsc`,
     ],
   },
 

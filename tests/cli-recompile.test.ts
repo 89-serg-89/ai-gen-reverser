@@ -84,6 +84,38 @@ describe("CLI recompile (11.1 AOT)", () => {
     expect(positionalWithMap.stderr).toMatch(/not used with --from-code-map/);
   });
 
+  it("runs linked core on HLE devices with --link --run and validates options", () => {
+    // Синтетический ROM с бесконечным циклом на 0x200 (без rts/сентинела).
+    const loopRom = Buffer.alloc(0x400);
+    loopRom.writeUInt32BE(0x00fffffc, 0);
+    loopRom.writeUInt32BE(0x00000200, 4);
+    loopRom.writeUInt16BE(0x60fe, 0x200); // bra.s *
+    const loopPath = path.join(ws.root, "roms", "loop.gen");
+    fs.writeFileSync(loopPath, loopRom);
+
+    const run = runCli(["recompile", loopPath, "--link", "--run", "1", "--no-ram-discovery"]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/Linked core \(recompile --link\): 1 function/);
+    expect(run.stdout).toMatch(/HLE run: 1 frame\(s\), \d+ step\(s\), \d+ cycle\(s\), stop=frame-limit/);
+    expect(run.stdout).toMatch(/HLE state: pc=0x/);
+
+    const missingLink = runCli(["recompile", loopPath, "--run", "1"]);
+    expect(missingLink.status).toBe(1);
+    expect(missingLink.stderr).toMatch(/--run is only used with --link/);
+
+    const badFrames = runCli(["recompile", loopPath, "--link", "--run", "0"]);
+    expect(badFrames.status).toBe(1);
+    expect(badFrames.stderr).toMatch(/--run requires an integer frame count in 1\.\.600/);
+
+    const regionWithoutRun = runCli(["recompile", loopPath, "--link", "--region", "pal"]);
+    expect(regionWithoutRun.status).toBe(1);
+    expect(regionWithoutRun.stderr).toMatch(/--region is only used with --run/);
+
+    const badRegion = runCli(["recompile", loopPath, "--link", "--run", "1", "--region", "secam"]);
+    expect(badRegion.status).toBe(1);
+    expect(badRegion.stderr).toMatch(/--region must be 'ntsc' or 'pal'/);
+  });
+
   it("links the whole program with --link and writes linked-core artifacts inside extracted", () => {
     const run = runCli(["recompile", ws.romPath, "--link", "--no-ram-discovery"]);
     expect(run.status, run.stderr).toBe(0);

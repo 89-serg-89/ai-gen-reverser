@@ -419,7 +419,7 @@ node dist/index.js full-reverse "./workspace/roms/dune/Dune - The Battle for Arr
 ### recompile
 
 ```bash
-node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n]
+node dist/index.js recompile <rom-path> [address] [instruction-count] [--output <dir>] [--from-code-map] [--max-functions n] | recompile <rom-path> --link [--no-ram-discovery] [--max-functions n] [--run <frames>] [--region ntsc|pal]
 ```
 
 AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
@@ -430,7 +430,9 @@ AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефак
 
 Выходной каталог по умолчанию `workspace/extracted/<slug>/core/` и только внутри `workspace/extracted/` (path-guard). Пишет `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и манифест `native-core.json` (SHA-256 артефактов, IR contentHash, версия). ROM читается только из `workspace/`. Точное ядро в Base Pack — этап 11.5; здесь AOT-артефакты готовятся на сборке пака (`extract-all` также компилирует функции манифеста/точку входа и связанное ядро в `extracted/<game>/core/`).
 
-Ограничения 11.2: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); HLE-устройства/прерывания/векторные исключения и покадровая синхронизация — 11.3; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`.
+`--link --run <frames>` (этап 11.3) дополнительно исполняет WASM-версию связанного ядра на HLE-модели Genesis (память/устройства VDP и звука, контроллеры, прерывания, цикловые таймеры, покадровая синхронизация с VBlank/HBlank и STOP/пробуждением) и печатает сводку прогона (`HLE run: ...`, `HLE state: ...`, предупреждения). `--run` — целое 1..600 и только с `--link`; `--region ntsc|pal` (по умолчанию ntsc) — только с `--run`. Лимит шагов прогона — `min(20_000_000, max(100_000, frames * 250_000))` (на медленном коде возможен `stop=step-limit`). Файлы прогона не пишутся; подробности — `knowledge/hle-genesis.md`.
+
+Ограничения 11.2/11.3: статическое ядро исполняет декодированные инструкции (самомодифицирующийся код и запасная динамическая интерпретация — 11.4); в скомпилированном ядре TRAP/ILLEGAL/line-A/F/TRAPV/CHK/DIV0 и address-error пока останавливают прогон (векторная доставка исключений ядра — следующий шаг/fallback), а HLE-рантайм доставляет прерывания и будит STOP; RAM-код без ненулевого слова инструкции или вне оверлея/прогона не декодируется; неподдерживаемые кодировки дают узел `unsupported` и halt `unsupported-opcode`. ABI WASM (`env.read8/16/32`, `env.write8/16/32`, экспортированные глобальные регистры, `run(maxSteps,maxCycles)`) и детали — `knowledge/m68k-ir.md`, `knowledge/m68k-linked-program.md`, `knowledge/hle-genesis.md`.
 
 Примеры:
 
@@ -439,6 +441,7 @@ node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arraki
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --from-code-map --max-functions 8
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x200 100 --output extracted/dune/core
 node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --max-functions 512
+node dist/index.js recompile "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --link --run 2 --region ntsc
 ```
 
 ## Авторазбор без конфига

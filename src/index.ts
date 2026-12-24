@@ -71,7 +71,9 @@ import {
   type NativeCoreCompileResult,
   type NativeCoreFunctionRequest,
 } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
-import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import { compileLinkedCore, type LinkedCoreCompileResult } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import { loadM68kWasmModule } from "@ai-gen-reverser/extractor/core/m68k-wasm-backend.js";
+import { createM68kHleCoreFromWasm, runM68kHle } from "@ai-gen-reverser/extractor/core/m68k-hle-runtime.js";
 import { type M68kLinkProgramOptions } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { MAX_IR_INSTRUCTION_COUNT } from "@ai-gen-reverser/extractor/core/m68k-ir.js";
 import { parseHardwareTraceJson, stringifyHardwareTrace } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
@@ -178,7 +180,7 @@ async function writeLinkedCoreAot(
   options: M68kLinkProgramOptions,
   rawOutputDir: string,
   context: string,
-): Promise<void> {
+): Promise<LinkedCoreCompileResult> {
   const absDir = await resolveExtractedOutputPath(rawOutputDir);
   const result = compileLinkedCore(rom, options);
   fs.mkdirSync(absDir, { recursive: true });
@@ -203,6 +205,7 @@ async function writeLinkedCoreAot(
   );
   console.log(`Linked core manifest: workspace/${formatWorkspacePath(manifestPath)}`);
   for (const warning of result.manifest.warnings) console.log(`Warning: ${warning}`);
+  return result;
 }
 
 function printSpriteExtraction(data: {
@@ -1044,6 +1047,9 @@ async function main(): Promise<void> {
       let linkProgram = false;
       let noRamDiscovery = false;
       let maxFunctions: number | undefined;
+      let runFrames: number | undefined;
+      let runRegion: "ntsc" | "pal" = "ntsc";
+      let regionSpecified = false;
       for (let index = 0; index < args.length; index++) {
         const arg = args[index];
         if (arg === "--from-code-map") {
@@ -1052,6 +1058,20 @@ async function main(): Promise<void> {
           linkProgram = true;
         } else if (arg === "--no-ram-discovery") {
           noRamDiscovery = true;
+        } else if (arg === "--run") {
+          const value = args[++index];
+          if (value === undefined || !/^\d+$/.test(value.trim())) {
+            throw new Error("--run requires an integer frame count in 1..600");
+          }
+          runFrames = Number(value.trim());
+          if (runFrames < 1 || runFrames > 600) throw new Error("--run requires an integer frame count in 1..600");
+        } else if (arg === "--region") {
+          const value = args[++index];
+          if (value === undefined || (value.trim() !== "ntsc" && value.trim() !== "pal")) {
+            throw new Error("--region must be 'ntsc' or 'pal'");
+          }
+          runRegion = value.trim() as "ntsc" | "pal";
+          regionSpecified = true;
         } else if (arg === "--output") {
           const value = args[++index];
           if (value === undefined || value.trim().length === 0) throw new Error("--output requires a non-empty path");
@@ -1079,12 +1099,38 @@ async function main(): Promise<void> {
         if (fromCodeMap || addressArg !== undefined || countArg !== undefined) {
           throw new Error("address/instruction-count/--from-code-map are not used with --link");
         }
+        if (runFrames === undefined && regionSpecified) {
+          throw new Error("--region is only used with --run");
+        }
         const linkOptions: M68kLinkProgramOptions = {
           ...(maxFunctions !== undefined ? { maxFunctions } : {}),
           ...(noRamDiscovery ? { discoverRamCode: false } : {}),
         };
-        await writeLinkedCoreAot(rom, linkOptions, rawOutputDir, "recompile --link");
+        const linked = await writeLinkedCoreAot(rom, linkOptions, rawOutputDir, "recompile --link");
+        if (runFrames !== undefined) {
+          const hleCore = createM68kHleCoreFromWasm(loadM68kWasmModule(linked.wasm));
+          const runResult = runM68kHle(rom, hleCore, {
+            maxFrames: runFrames,
+            maxSteps: Math.min(20_000_000, Math.max(100_000, runFrames * 250_000)),
+            region: runRegion,
+            sentinelReturn: false,
+          });
+          const lastInterrupt = runResult.interrupts.at(-1);
+          console.log(
+            `HLE run: ${runResult.frames} frame(s), ${runResult.steps} step(s), ${runResult.cycles} cycle(s), stop=${runResult.stopReason}, halted=${runResult.halted}, interrupts=${runResult.interrupts.length}${lastInterrupt ? ` (last level ${lastInterrupt.level}, vector ${lastInterrupt.vector})` : ""}, region=${runRegion}`,
+          );
+          console.log(
+            `HLE state: pc=0x${runResult.registers.pc.toString(16).padStart(6, "0")}, sr=0x${runResult.registers.sr.toString(16).padStart(4, "0")}, d0=0x${(runResult.registers.d[0] ?? 0).toString(16)}`,
+          );
+          for (const warning of runResult.warnings) console.log(`Warning: ${warning}`);
+        }
         return;
+      }
+      if (runFrames !== undefined) {
+        throw new Error("--run is only used with --link");
+      }
+      if (regionSpecified) {
+        throw new Error("--region is only used with --run");
       }
       if (noRamDiscovery) {
         throw new Error("--no-ram-discovery is only used with --link");

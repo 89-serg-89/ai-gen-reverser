@@ -1,0 +1,73 @@
+# HLE-устройства Genesis и исполнитель рекомпилированного ядра (Этап 11.3)
+
+Модули `services/extractor/src/core/`:
+
+- `hle-genesis.ts` — детерминированная HLE-модель Sega Genesis для рекомпилированного ядра: адресное пространство 68k, VDP/звук/контроллеры, контроллер прерываний (`HleInterruptController`), цикловые таймеры (`HleTimerController`) и покадровая синхронизация (`GenesisHleSystem`).
+- `m68k-hle-runtime.ts` — исполнение TS/WASM-ядра из `m68k-linked-core`/`m68k-ir` поверх HLE-системы: доставка прерываний по маске SR, `STOP` с пробуждением, границы кадров/ввод, лимиты и детерминированный результат прогона (`runM68kHle`).
+
+Модули браузерно-безопасны (без Node-builtins), такты CPU приближённые — как у `M68kState`/`runM68kEmulator`.
+
+## CLI
+
+```bash
+node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal]
+```
+
+- `--run <frames>` (1..600) только с `--link`: после компиляции `linked-core` загружает его WASM-модуль и исполняет на HLE-системе, печатает `HLE run: ...` / `HLE state: ...` и предупреждения; файлы прогона не пишутся (артефакты ядра пишутся как обычно в `workspace/extracted/<slug>/core/`). Лимит шагов CLI — эвристика `min(20_000_000, max(100_000, frames * 250_000))`, поэтому на медленном коде возможен честный `stop=step-limit`.
+- `--region ntsc|pal` только с `--run` (по умолчанию `ntsc`).
+- API: `runM68kHle(rom, core, options)`; адаптеры `createM68kHleCoreFromModule` (TS-модуль) и `createM68kHleCoreFromWasm` (`loadM68kWasmModule`).
+
+## Адресное пространство и HLE-устройства
+
+- `0x000000..0x3FFFFF` — ROM (read-only; записи игнорируются и считаются в `romWrites`). По умолчанию ROM зеркалируется по окну 4 МБ (`romMirror: true`): для степени двойки — маска по размеру, иначе `address % rom.length`; `romMirror: false` отключает зеркала.
+- `0xE00000..0xFFFFFF` — 64KB work RAM (`0xFF0000..0xFFFFFF`), по умолчанию с зеркалами на весь диапазон (`workRamMirror: true`, смещение `address & 0xFFFF`); `workRamMirror: false` оставляет только `0xFF0000..0xFFFFFF`.
+- `0xC00000..0xC0001F` — порты VDP (`GenesisVdp` из `vdp.ts`): data/control/status/HV, зеркала по `address & 0x0F`; DMA читает шину через `dmaRead16` (ROM/RAM). Чтение status (`0xC00004`/зеркала) очищает источник `vdp` в контроллере прерываний.
+- `0xA00000..0xA01FFF` (Z80 RAM), `0xA04000..0xA04003` (YM2612), `0xA06000..0xA06001` (банк Z80), `0xA11100/0xA11101` (bus request), `0xA11200/0xA11201` (Z80 reset), `0xC00011`-зеркала PSG — через `GenesisSound` (Z80 RAM/банки/handshake и sample-based YM2612/SN76489/DAC).
+- `0xA10003`/`0xA10005`/`0xA10007` — байты состояния контроллеров 1..3 (сырые байты, как `controllerState` эмулятора; протокол 3/6-кнопочного опроса — этап 12.3).
+- Остальные адреса — логируемый I/O: чтение 0, запись игнорируется; счётчики `ioReads`/`ioWrites` агрегируются по `address:size`.
+- `writeInitial(address, value, size)` пишет только в RAM (для начальной памяти/сентинела) без изменения I/O-счётчиков.
+
+## Прерывания
+
+`HleInterruptController` хранит ожидающие запросы по источникам (`source -> level`, для одного источника сохраняется максимальный уровень):
+
+- `request(source, level, cycle)` — уровень 1..7; `clear(source)`; `pending()` — по убыванию уровня, при равенстве по порядку поступления; `pendingLevel()` — высший.
+- `acceptedLevel(sr)` — высший уровень `> маски SR` (`(sr >> 8) & 7`) либо level 7 (немаскируемый); иначе 0.
+- `acknowledge(level)` — снимает самый ранний запрос этого уровня, возвращает источник; `stats()` — `requests`/`accepted`/`cleared`/`pending`/`highestPendingLevel`/`byLevel`.
+
+Связка с устройствами в `GenesisHleSystem`:
+
+- `tick(delta)` продвигает VDP (`vdp.advance(delta)`), звук (`sound.advance(delta)`) и таймеры. VDP IRQ (`6` VBlank / `4` HBlank) заявляется источником `vdp` и дублируется в Z80 INT (`sound.notifyVdpIrq`).
+- `acknowledgeInterrupt(level)` снимает запрос; для источника `vdp` вызывается `vdp.acknowledgeInterrupt(level)` и следующий ожидающий уровень VDP (например HBlank после VBlank) снова заявляется.
+- Чтение VDP status очищает запрос `vdp` (как очищаются pending-флаги VDP).
+- `hasPossibleInterrupt(sr)` проверяет, есть ли включённый и приемлемый по маске источник: запрос, VInt (`reg1 & 0x20`, level 6), HInt (`reg0 & 0x10`, level 4) или активный таймер с приемлемым уровнем.
+
+## Таймеры
+
+`HleTimerController` — детерминированные цикловые таймеры (`schedule({ id, periodCycles, level, delayCycles?, periodic?, source? })`, `cancel`, `advance(delta, onFire)`, `nextEventIn`, `list`, `stats`). Внутри одного `advance` срабатывания выдаются хронологически (при равенстве — по порядку регистрации), поддерживаются one-shot и periodic; `source` по умолчанию `timer:<id>`. В `GenesisHleSystem` событие таймера заявляет IRQ в контроллер с абсолютным тактом срабатывания; таймеры можно передать в `runM68kHle({ timers })` или запланировать через `machine.scheduleTimer`. Автоматические VBlank/HBlank остаются событиями VDP (не дублируются таймерами).
+
+## Покадровая синхронизация
+
+- `cyclesPerFrame` (по умолчанию 127856, как у VDP/эмулятора); `frame` увеличивается на границах `k * cyclesPerFrame`, `cyclesUntilNextFrame()` даёт остаток. На границе кадра применяется `inputFrames[frame]` (контроллеры 1..3).
+- При пересечении активной высоты VDP (`line >= activeHeight`) снимается кадр `captureVdpFrames` (`vdpFrames[]`: `frame/width/height/rgbaBase64/displayEnabled/shadowHighlight/h40/spriteOverflow/spriteCollision`).
+- `summary()` — регион, такты/кадр, счётчики I/O, состояние прерываний/таймеров, сводки VDP/звука, предупреждения звука.
+
+## Исполнитель `runM68kHle`
+
+- Начальное состояние: `PC` из вектора `0x4` (или `entryPoint`), `SSP` из вектора `0` (если в work RAM, иначе `0x00FFFFFC`), `SR=0x2700`, `D/A=0`; `initialRegisters`/`initialMemory`/`sentinelReturn` поддерживаются. `maxFrames`/`maxSteps`/`maxCycles` ограничивают прогон (`stopReason`: `frame-limit`/`step-limit`/`cycle-limit`).
+- Каждая инструкция исполняется отдельным вызовом `core.run(memory, state, { maxSteps: state.steps + 1 })`, после чего на `delta` тактов продвигается HLE-система — прерывания, VDP H/V-счётчики, таймеры и звук синхронизированы на границе каждой инструкции.
+- Перед инструкцией принимается высший допустимый запрос (`acceptedLevel(sr)`): снимается запрос/подтверждается источник, при необходимости переключается банк стека (user → SSP), на стек кладётся 6-байтный кадр (SR, PC), выставляются S=1/маска уровня, PC берётся из автовектора `24 + level`, начисляются 44 такта и запись в `interrupts[]` (`step/frame/cycle/level/vector/fromPc/fromSr`, лимит `maxInterruptRecords`).
+- `STOP`: ядро возвращает halt `stop`; рантайм ждёт ближайшее событие (граница кадра, таймер, строка VDP), пока не появится принимаемое прерывание, затем доставляет его. Если `hasPossibleInterrupt(sr)` ложно (маска блокирует все включённые источники), прогон завершается `stopReason: "stop"`, `halted: true`.
+- Генераторы ядра (`m68k-ts-backend.ts`/`m68k-wasm-backend.ts`) при записи SR (`MOVE to SR`, `ORI/ANDI/EORI to SR`, `RTE`, `STOP`) переключают банки SSP/USP (`state.ssp`/`state.usp`), чтобы кадр прерывания/RTE работали и из user-режима.
+- Результат: `entryPoint/steps/cycles/frames/halted/stopReason/stopAddress`, `registers` (`pc/sr/usp/ssp/d/a/flags`, `usp`/`ssp` нормализованы по активному режиму SR), `interrupts[]`, `vdpFrames[]`, `machine` (сводка HLE-системы), `warnings`. `stopAddress` для halt/exception/`returned` — адрес остановившей/сфолтившей инструкции, для лимитов/`stop` — текущий PC.
+- `initialRegisters.sr` с переключением S и `ssp`/`usp` при инициализации переключает активный `a7`; `maxInterruptRecords` усекает `interrupts[]` с `interruptsTruncated` и предупреждением.
+- Линкер (`m68k-linked-program.ts`) считает инструкцию после `STOP` достижимой (возврат по `RTE` из обработчика), поэтому цикл `STOP; BRA` линкуется целиком.
+
+## Ограничения 11.3
+
+- Векторная доставка исключений самим скомпилированным ядром (`TRAP`, `TRAPV`, `CHK`, `ILLEGAL`, `LINE-A/F`, `DIV0`, address error, привилегии/trace) не реализована: ядро по-прежнему останавливается на этих случаях (`exceptionMode`/fallback — 11.4). Рантайм доставляет только аппаратные прерывания (VDP/таймеры) и обрабатывает `STOP`/`RTE`.
+- HLE-таймеры — универсальные цикловые источники; отдельные YM2612 Timer A/B остаются внутренней sample-based моделью `GenesisSound` и не поднимают линию IRQ 68k (на железе они идут в Z80).
+- Такты инструкций, H/V-тайминги VDP и sample-based звук приближённые; нет растровых эффектов на субстрочной точности, PCM-захват только при `captureAudio`.
+- Контроллеры — сырые байты (без сериализации 3/6-кнопочного протокола TH/TH-пульсаций), сохранения/регионы/6-button — этап 12.3.
+- HLE-рантайм исполняет только статически декодированный IR-код; самомодифицирующийся код, RAM-код без оверлея/обнаружения и неподдерживаемые кодировки — ограничения 11.2/11.4.
+- Артефакт «точное ядро» в Base Pack и карта реализаций диспетчера — этап 11.5.
