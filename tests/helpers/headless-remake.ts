@@ -404,6 +404,7 @@ export interface RemakeDebugSnapshot {
   getLogicState(): Record<string, unknown> | null;
   getAudioState(): Record<string, unknown> | null;
   getModsState(): Record<string, unknown> | null;
+  getBindingsState?(): Record<string, unknown> | null;
 }
 
 export interface HeadlessFrameRecord {

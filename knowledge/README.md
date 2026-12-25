@@ -21,6 +21,7 @@
 | [vdp-assets.md](vdp-assets.md) | Графика/спрайты/анимации/уровни/сцены из VDP-трасс (`vdp-assets` v1), ограничения эвристик |
 | [data-map.md](data-map.md) | Таблицы данных/ASCII-тексты/правила из статических ссылок и трасс чтений ROM (`data-map` v1) |
 | [mutability-markup.md](mutability-markup.md) | Разметка изменяемости (`mutability-markup` v1, 13.1): сущности/функции, привязки адресов памяти (роли/доступ), события и точки-хуки; перенос в Base Pack.markup |
+| [bindings.md](bindings.md) | Слой `bindings` (13.2): подмена спрайтов/сцен/палитр/музыки и SFX без изменения логики; `RemakePack.bindings`, `PresentationBindings`, проекция Base+Project, палитра VDP точной копии |
 | [sound-map.md](sound-map.md) | Звук из трасс: Z80 ROM-окно, PCM трассы, GEMS-песни/таблицы патчей через существующие парсеры (`sound-map` v1) |
 | [autoconfig.md](autoconfig.md) | Автогенерация `autoconfig` v1 с evidence/confidence из `code-map`/`data-map`/`sound-map`/`vdp-assets`; diff с ручным конфигом игры |
 | [corpus-metrics.md](corpus-metrics.md) | Метрики авторазбора по корпусу (`corpus-metrics` v1): покрытие кода, доля разобранных данных, частые пробелы |

@@ -52,6 +52,8 @@ export interface NativeHeadlessOptions {
   maxFrames?: number;
   /** 12-битные маски ввода по кадрам; отсутствующие берут `initialInputMask` (или 0). */
   inputMasks?: readonly number[];
+  /** Этап 13.2: замещающие палитровые линии (bindings `palette:vdp`). */
+  paletteOverride?: ReadonlyArray<ReadonlyArray<string>>;
   /**
    * Какие кадры хешировать: `"all"` (по умолчанию), `"none"` (только финальный)
    * или явные номера кадров.
@@ -181,6 +183,7 @@ export function runNativeHeadless(options: NativeHeadlessOptions): NativeHeadles
       ? { maxStepsPerFrame: options.maxStepsPerFrame }
       : {}),
     ...(options.maxFrames !== undefined ? { maxFrames: options.maxFrames } : {}),
+    ...(options.paletteOverride !== undefined ? { paletteOverride: options.paletteOverride } : {}),
     captureAudio: options.captureAudio === true,
   };
   const session = new NativeCoreSession(options.rom, core, sessionOptions);

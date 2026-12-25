@@ -222,7 +222,17 @@ export const projectDataChangeSchema = z.discriminatedUnion("op", [
 // bindings: привязки сущностей/спрайтов/звука/сцен к стабильным ID
 // ---------------------------------------------------------------------------
 
-const bindingKindSchema = z.enum(["entity", "sprite", "sound", "scene", "logic", "memory", "hud", "other"]);
+const bindingKindSchema = z.enum([
+  "entity",
+  "sprite",
+  "sound",
+  "scene",
+  "palette",
+  "logic",
+  "memory",
+  "hud",
+  "other",
+]);
 
 const bindingPayloadSchema = z.object({
   kind: bindingKindSchema,

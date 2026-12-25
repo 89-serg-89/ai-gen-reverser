@@ -19,6 +19,11 @@ export interface RenderLevelFrameOptions {
   camera?: LevelCamera;
   /** Время для автопрокрутки и палитровых циклов (мс). */
   timeMs?: number;
+  /**
+   * Этап 13.2: замещающие палитровые линии (bindings `palette`) поверх исходных линий
+   * уровня. Тайлы/слои/коллизии не меняются — только цвета рендера.
+   */
+  paletteLines?: ReadonlyArray<ReadonlyArray<string>>;
 }
 
 export interface LevelFrame {
@@ -110,7 +115,10 @@ export function renderLevelFrame(level: LevelAsset, options: RenderLevelFrameOpt
   const timeMs = Math.max(0, options.timeMs ?? 0);
   const camera = options.camera ?? { x: 0, y: 0 };
   const tileData = decodeLevelTiles(level);
-  const paletteHexLines = applyPaletteCycles(level.paletteLines, level.paletteCycles, timeMs);
+  const basePaletteLines = level.paletteLines.map((line, index) =>
+    options.paletteLines?.[index] !== undefined ? [...options.paletteLines[index]!] : line,
+  );
+  const paletteHexLines = applyPaletteCycles(basePaletteLines, level.paletteCycles, timeMs);
   const palettes: Rgb[][] = paletteHexLines.map((line) => line.map(parseHexColor));
 
   // Чёрный непрозрачный фон.

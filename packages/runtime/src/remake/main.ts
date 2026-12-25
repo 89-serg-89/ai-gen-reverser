@@ -11,6 +11,7 @@ import {
   parseSpriteAtlasJson,
   type LevelAsset,
   type RemakePack,
+  type RemakeScene,
   type SpriteAtlas,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { parseGameplayAssetJson, type GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
@@ -46,6 +47,10 @@ import {
 } from "./game-runtime.js";
 import { drawRuntimeEntities, drawRuntimeProjectiles } from "./entity-renderer.js";
 import { drawHudOverlay } from "./overlay.js";
+import {
+  createPresentationBindings,
+  resolveLevelPaletteOverride,
+} from "./presentation-bindings.js";
 
 function elementById<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -109,6 +114,12 @@ async function boot(): Promise<void> {
   if (missing.length > 0) {
     throw new Error(`В сборке отсутствуют ассеты пака: ${missing.join(", ")}`);
   }
+  // Этап 13.2: слой bindings — подмена отображения/звука при сохранении логики.
+  const bindingsWarnings: string[] = [];
+  const presentation = createPresentationBindings(pack.bindings, { warnings: bindingsWarnings });
+  for (const warning of presentation.warningsList()) {
+    console.warn(`Bindings: ${warning}`);
+  }
   const titleScene = resolveScene(pack);
   const nativeScene = pack.scenes.find((scene) => scene.kind === "native" && scene.native) ?? null;
   const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
@@ -130,6 +141,7 @@ async function boot(): Promise<void> {
         throw new Error(`headless frames must be an integer in 1..${MAX_HEADLESS_FRAMES}`);
       }
       const loaded = loadNativeCoreAssets(nativeScene.native, store);
+      const headlessPalette = presentation.resolveVdpPaletteLines(pack);
       const headless = runNativeHeadless({
         rom: loaded.rom,
         wasm: loaded.wasm,
@@ -143,6 +155,7 @@ async function boot(): Promise<void> {
         ...(nativeScene.native.maxFrames !== undefined
           ? { maxFrames: nativeScene.native.maxFrames }
           : {}),
+        ...(headlessPalette !== undefined ? { paletteOverride: headlessPalette } : {}),
         // Headless-режим не рисует Canvas и не отдаёт звук: дайджесты всех кадров и PCM
         // отключаются (final-хеш считается всегда); `audio=1` включает PCM-дайджест,
         // если сцена не запретила `captureAudio`.
@@ -176,6 +189,10 @@ async function boot(): Promise<void> {
       getLogicState: () => null,
       getAudioState: () => null,
       getModsState: () => null,
+      getBindingsState: () => ({
+        summary: presentation.summary(),
+        warnings: presentation.warningsList(),
+      }),
     };
     (window as unknown as { __remakeDebug?: typeof headlessDebug }).__remakeDebug = headlessDebug;
     return;
@@ -225,15 +242,42 @@ async function boot(): Promise<void> {
     spriteImages.set(sprite.id, await loadImage(imageUrl));
   }
 
-  // Спрайты заглавной сцены (7.2).
-  const titleSpriteRuntime = createSceneSpriteRuntime(
-    titleScene,
-    (spriteId) => spriteAtlases.get(spriteId),
-    (spriteId) => spriteImages.get(spriteId),
-  );
-  if (titleSpriteRuntime.missing.length > 0) {
-    console.warn(`Отсутствуют спрайты сцены: ${titleSpriteRuntime.missing.join(", ")}`);
+  // Спрайты сцен (7.2 + 13.2): sprite bindings применяются к spriteId при отображении;
+  // для каждой сцены — свой runtime анимаций (логика/сцены пака не мутируются).
+  const presentedScenes = new Map<string, RemakeScene>();
+  const sceneSpriteRuntimes = new Map<string, ReturnType<typeof createSceneSpriteRuntime>>();
+  for (const rawScene of pack.scenes) {
+    const presented: RemakeScene = {
+      ...rawScene,
+      sprites: rawScene.sprites.map((placement) => ({
+        ...placement,
+        spriteId: presentation.resolveSpriteId(placement.spriteId),
+      })),
+    };
+    presentedScenes.set(rawScene.id, presented);
+    const runtime = createSceneSpriteRuntime(
+      presented,
+      (spriteId) => spriteAtlases.get(spriteId),
+      (spriteId) => spriteImages.get(spriteId),
+    );
+    sceneSpriteRuntimes.set(rawScene.id, runtime);
+    if (runtime.missing.length > 0) {
+      console.warn(`Отсутствуют спрайты сцены '${rawScene.id}': ${runtime.missing.join(", ")}`);
+    }
   }
+  const resolveDisplayScene = (sceneId: string | undefined): RemakeScene => {
+    const base = sceneId !== undefined ? pack.scenes.find((scene) => scene.id === sceneId) : undefined;
+    const source = base ?? titleScene;
+    const mappedId = presentation.resolveSceneId(source.id);
+    const mapped = pack.scenes.find((scene) => scene.id === mappedId) ?? source;
+    return presentedScenes.get(mapped.id) ?? mapped;
+  };
+  const spriteRuntimeFor = (scene: RemakeScene) =>
+    sceneSpriteRuntimes.get(scene.id) ?? createSceneSpriteRuntime(
+      scene,
+      (spriteId) => spriteAtlases.get(spriteId),
+      (spriteId) => spriteImages.get(spriteId),
+    );
 
   // Этап 7.5/8.4: данные игры из пака. logic/program.json в браузерном Runtime не исполняется.
   let gameplayAsset: GameplayAsset | null = null;
@@ -329,7 +373,7 @@ async function boot(): Promise<void> {
     if (!audioEngine) return;
     const digit = Number.parseInt(event.key, 10);
     if (Number.isInteger(digit) && digit >= 1 && digit <= sfxIds.length) {
-      audioEngine.playSfx(sfxIds[digit - 1]);
+      audioEngine.playSfx(presentation.resolveSfxId(sfxIds[digit - 1]!));
     } else if (event.code === "KeyP") {
       audioEngine.togglePause();
     }
@@ -359,6 +403,7 @@ async function boot(): Promise<void> {
       if (wantAudio) {
         nativeAudio = attachNativeAudioOutput();
       }
+      const nativePalette = presentation.resolveVdpPaletteLines(pack);
       nativeSession = new NativeCoreSession(loaded.rom, core, {
         region: nativeScene.native.region,
         controller: nativeScene.native.controller,
@@ -367,6 +412,7 @@ async function boot(): Promise<void> {
           ? { entryPoint: nativeScene.native.entryAddress }
           : {}),
         ...(nativeScene.native.maxFrames !== undefined ? { maxFrames: nativeScene.native.maxFrames } : {}),
+        ...(nativePalette !== undefined ? { paletteOverride: nativePalette } : {}),
         captureAudio: wantAudio,
         ...(wantAudio && nativeAudio ? { audioSampleRate: nativeAudio.sampleRate } : {}),
       });
@@ -472,11 +518,13 @@ async function boot(): Promise<void> {
     { hooks: mods },
   );
   mods.bindRuntime?.(game);
-  const sceneById = (sceneId: string | undefined) =>
-    sceneId !== undefined ? pack.scenes.find((scene) => scene.id === sceneId) : undefined;
-  const titleDisplayScene = sceneById(game.definition.titleSceneId) ?? titleScene;
-  const menuDisplayScene = sceneById(game.definition.menuSceneId) ?? titleDisplayScene;
-  const levelBackgroundScene = sceneById(game.definition.backgroundSceneId) ?? titleDisplayScene;
+  const titleDisplayScene = resolveDisplayScene(game.definition.titleSceneId);
+  const menuDisplayScene =
+    game.definition.menuSceneId !== undefined
+      ? resolveDisplayScene(game.definition.menuSceneId)
+      : titleDisplayScene;
+  const levelBackgroundScene = resolveDisplayScene(game.definition.backgroundSceneId);
+  const levelSceneId = game.definition.levelSceneId;
   const levelAsset = game.definition.level ?? null;
 
   const recordedEvents: GameEvent[] = [];
@@ -484,9 +532,9 @@ async function boot(): Promise<void> {
     for (const event of events) {
       recordedEvents.push(event);
       if (event.type === "music") {
-        audioEngine?.playMusic(event.id);
+        audioEngine?.playMusic(presentation.resolveTrackId(event.id));
       } else if (event.type === "sfx") {
-        audioEngine?.playSfx(event.id);
+        audioEngine?.playSfx(presentation.resolveSfxId(event.id));
       } else if (event.type === "phase") {
         if (event.phase === "pause") audioEngine?.pauseMusic();
         else if (event.previous === "pause" && event.phase === "level") audioEngine?.resumeMusic();
@@ -527,6 +575,10 @@ async function boot(): Promise<void> {
     getLogicState: () => null,
     getAudioState: () => audioEngine?.state() ?? null,
     getModsState: () => (mods.state?.() as Record<string, unknown> | undefined) ?? null,
+    getBindingsState: () => ({
+      summary: presentation.summary(),
+      warnings: presentation.warningsList(),
+    }),
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
 
@@ -540,10 +592,18 @@ async function boot(): Promise<void> {
 
   const drawLevelScene = (phase: GamePhase) => {
     if (levelAsset) {
+      const rawLevelScene =
+        levelSceneId !== undefined ? pack.scenes.find((scene) => scene.id === levelSceneId) : undefined;
+      const levelPaletteOverride = resolveLevelPaletteOverride(presentation, pack, {
+        ...(levelSceneId !== undefined ? { sceneId: levelSceneId } : {}),
+        ...(rawLevelScene?.paletteId !== undefined ? { scenePaletteId: rawLevelScene.paletteId } : {}),
+        levelId: levelAsset.id,
+      });
       const frame = renderLevelFrame(levelAsset, {
         viewport: { width: pack.viewport.width, height: pack.viewport.height },
         camera: game.camera,
         timeMs: game.missionTimeMs,
+        ...(levelPaletteOverride !== undefined ? { paletteLines: levelPaletteOverride } : {}),
       });
       if (levelContext) {
         const imageData = levelContext.createImageData(frame.width, frame.height);
@@ -561,6 +621,8 @@ async function boot(): Promise<void> {
     const entitySources = {
       resolveAtlas: (spriteId: string) => spriteAtlases.get(spriteId),
       resolveImage: (spriteId: string) => spriteImages.get(spriteId),
+      resolveSpriteId: (entity: { id?: string; type?: string; sprite?: string }) =>
+        presentation.resolveEntitySprite(entity),
     };
     if (phase !== "gameOver") {
       drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
@@ -577,7 +639,7 @@ async function boot(): Promise<void> {
         pack,
         scene,
         (assetPath) => images.get(assetPath),
-        titleSpriteRuntime.handles,
+        spriteRuntimeFor(scene).handles,
       );
     } else {
       drawLevelScene(phase);
@@ -653,7 +715,9 @@ async function boot(): Promise<void> {
         }
         demoStep++;
       }
-      advanceSceneSprites(titleSpriteRuntime.handles, dt * 1000);
+      for (const runtime of sceneSpriteRuntimes.values()) {
+        advanceSceneSprites(runtime.handles, dt * 1000);
+      }
       const result = game.step(dt, inputMask);
       applyGameEvents(result.events);
     });

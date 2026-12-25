@@ -33,7 +33,9 @@ import {
 import {
   isSafeRemakeAssetPath,
   parseRemakePack,
+  REMAKE_BINDING_KINDS,
   type RemakeAsset,
+  type RemakeBinding,
   type RemakeLogicFunction,
   type RemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
@@ -1187,6 +1189,101 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     pack.mods = { hooks: modHooks, warnings: [] };
   } else if (pack.mods !== undefined) {
     delete pack.mods;
+  }
+
+  // Этап 13.2: действующие bindings из разметки (Base + Project) проецируются в
+  // Remake Pack.bindings для Runtime: только поддерживаемые виды и с проверкой ссылок.
+  // Метаданные-only привязки (без sourceId) и memory/logic/hud/other остаются в markup.
+  const runtimeBindings: RemakeBinding[] = [];
+  for (const [bindingId, raw] of markupBindings) {
+    const kind = raw.kind;
+    if (typeof kind !== "string" || !(REMAKE_BINDING_KINDS as readonly string[]).includes(kind)) {
+      continue;
+    }
+    const targetId = raw.targetId;
+    const sourceId = raw.sourceId;
+    if (typeof targetId !== "string" || typeof sourceId !== "string") continue;
+    const splitId = (id: string): { prefix: string; value: string } => {
+      const separator = id.indexOf(":");
+      return { prefix: id.slice(0, separator), value: id.slice(separator + 1) };
+    };
+    const target = splitId(targetId);
+    const source = splitId(sourceId);
+    const fail = (message: string): never => {
+      throw new RemakeAssemblyError(`Binding '${bindingId}': ${message}`);
+    };
+    switch (kind) {
+      case "entity": {
+        if (target.prefix !== "entity") {
+          fail(`entity target requires 'entity:<type|id>', got '${targetId}'`);
+        }
+        if (source.prefix !== "sprite" || !pack.sprites.some((sprite) => sprite.id === source.value)) {
+          fail(`unknown sprite source '${sourceId}'`);
+        }
+        break;
+      }
+      case "sprite": {
+        if (target.prefix !== "sprite" || !pack.sprites.some((sprite) => sprite.id === target.value)) {
+          fail(`unknown sprite target '${targetId}'`);
+        }
+        if (source.prefix !== "sprite" || !pack.sprites.some((sprite) => sprite.id === source.value)) {
+          fail(`unknown sprite source '${sourceId}'`);
+        }
+        break;
+      }
+      case "scene": {
+        if (target.prefix !== "scene" || !pack.scenes.some((scene) => scene.id === target.value)) {
+          fail(`unknown scene target '${targetId}'`);
+        }
+        if (source.prefix !== "scene" || !pack.scenes.some((scene) => scene.id === source.value)) {
+          fail(`unknown scene source '${sourceId}'`);
+        }
+        break;
+      }
+      case "palette": {
+        if (
+          target.prefix !== "palette" ||
+          (target.value !== "vdp" && !pack.palettes.some((palette) => palette.id === target.value))
+        ) {
+          fail(`unknown palette target '${targetId}'`);
+        }
+        if (source.prefix !== "palette" || !pack.palettes.some((palette) => palette.id === source.value)) {
+          fail(`unknown palette source '${sourceId}'`);
+        }
+        break;
+      }
+      case "sound": {
+        const trackPair =
+          target.prefix === "track" &&
+          source.prefix === "track" &&
+          pack.audio.tracks.some((track) => track.id === target.value) &&
+          pack.audio.tracks.some((track) => track.id === source.value);
+        const sfxPair =
+          target.prefix === "sfx" &&
+          source.prefix === "sfx" &&
+          pack.audio.sfx.some((event) => event.id === target.value) &&
+          pack.audio.sfx.some((event) => event.id === source.value);
+        if (!trackPair && !sfxPair) {
+          fail(`sound binding requires declared track:<id>→track:<id> or sfx:<id>→sfx:<id> ('${targetId}' → '${sourceId}')`);
+        }
+        break;
+      }
+    }
+    runtimeBindings.push({
+      id: bindingId,
+      kind: kind as RemakeBinding["kind"],
+      targetId,
+      sourceId,
+      ...(typeof raw.address === "string"
+        ? { address: raw.address as RemakeBinding["address"] }
+        : {}),
+      ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+    });
+  }
+  if (runtimeBindings.length > 0) {
+    pack.bindings = runtimeBindings;
+  } else if (pack.bindings !== undefined) {
+    delete pack.bindings;
   }
 
   pack.warnings = [...pack.warnings, ...warnings];

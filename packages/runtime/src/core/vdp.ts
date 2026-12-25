@@ -157,6 +157,11 @@ export interface VdpRenderOptions {
   timeMs?: number;
   /** Палитровые циклы линий CRAM (0..3). */
   paletteCycles?: readonly PaletteCycle[];
+  /**
+   * Этап 13.2: замещающая палитра (bindings `palette:vdp`) — линии по 16 9-битных цветов
+   * (BBBGGGRRR). Применяется к копии CRAM на рендере; состояние VDP/логика не меняются.
+   */
+  paletteOverride?: ReadonlyArray<ReadonlyArray<number>>;
   /** Этап 12.6: явная геометрия кадра (по умолчанию — активный режим VDP). */
   width?: number;
   height?: number;
@@ -1508,10 +1513,24 @@ export class GenesisVdp {
     const shadowHighlight = this.shadowHighlight;
     const backdrop = this.regs[VDP_REG.BACKGROUND_COLOR] & 0x3f;
     const paletteCycles = options.paletteCycles ?? [];
-    const cram =
-      paletteCycles.length > 0
-        ? applyCramPaletteCycles(this.cram, paletteCycles, Math.max(0, options.timeMs ?? 0))
-        : this.cram;
+    const paletteOverride = options.paletteOverride;
+    let cram: Uint16Array = this.cram;
+    if (paletteOverride !== undefined && paletteOverride.length > 0) {
+      const copy = new Uint16Array(this.cram);
+      const lineCount = Math.min(4, paletteOverride.length);
+      for (let line = 0; line < lineCount; line++) {
+        const colors = paletteOverride[line];
+        if (!colors) continue;
+        const colorCount = Math.min(16, colors.length);
+        for (let i = 0; i < colorCount; i++) {
+          copy[line * 16 + i] = (colors[i] ?? 0) & 0x1ff;
+        }
+      }
+      cram = copy;
+    }
+    if (paletteCycles.length > 0) {
+      cram = applyCramPaletteCycles(cram, paletteCycles, Math.max(0, options.timeMs ?? 0));
+    }
     // Регистр 0, бит 2: без него CRAM ограничена 1 битом на канал (маска 0x49, как в GPGX color_update_m5).
     const paletteMask = (this.regs[VDP_REG.MODE1] & 0x04) !== 0 ? 0x1ff : 0x49;
     if (!displayEnabled) {

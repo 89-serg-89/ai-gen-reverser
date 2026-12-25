@@ -51,6 +51,11 @@ export interface NativeCoreSessionOptions {
   maxInterruptRecords?: number;
   maxExceptionRecords?: number;
   timers?: HleTimerSpec[];
+  /**
+   * Этап 13.2: замещающие палитровые линии (bindings `palette:vdp` -> palette) для
+   * рендера VDP-кадра. Применяются только при растеризации; CRAM/состояние/логика не меняются.
+   */
+  paletteOverride?: ReadonlyArray<ReadonlyArray<string>>;
 }
 
 export interface NativeCoreExceptionRecord {
@@ -150,6 +155,28 @@ function deliverInterrupt(
   machine.tick(interruptCycles);
 }
 
+function parsePaletteOverrideLines(lines: ReadonlyArray<ReadonlyArray<string>>): number[][] {
+  if (!Array.isArray(lines) || lines.length === 0 || lines.length > 4) {
+    throw new Error("paletteOverride must contain 1..4 palette lines");
+  }
+  return lines.map((line, lineIndex) => {
+    if (!Array.isArray(line) || line.length === 0 || line.length > 16) {
+      throw new Error(`paletteOverride line ${lineIndex} must contain 1..16 colors`);
+    }
+    return line.map((hex, colorIndex) => {
+      const match = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex);
+      if (!match) {
+        throw new Error(`paletteOverride line ${lineIndex} color ${colorIndex} must be #RRGGBB`);
+      }
+      const r = Number.parseInt(match[1]!, 16) >> 5;
+      const g = Number.parseInt(match[2]!, 16) >> 5;
+      const b = Number.parseInt(match[3]!, 16) >> 5;
+      // CRAM: BBBGGGRRR (9 бит).
+      return (b << 6) | (g << 3) | r;
+    });
+  });
+}
+
 function deliverCpuException(
   machine: GenesisHleSystem,
   state: NativeCoreWasmState,
@@ -199,6 +226,7 @@ export class NativeCoreSession {
   private haltReason = "running";
   private lastInputMask = 0;
   private lastRendered: VdpRenderedFrame | null = null;
+  private readonly paletteOverride: number[][] | undefined;
 
   constructor(rom: Uint8Array, core: NativeCoreWasm, options: NativeCoreSessionOptions = {}) {
     if (!(rom instanceof Uint8Array)) throw new Error("Native core session rom must be a Uint8Array");
@@ -243,6 +271,10 @@ export class NativeCoreSession {
     this.maxInterruptRecords = maxInterruptRecords;
     this.maxExceptionRecords = maxExceptionRecords;
     this.lastInputMask = initialInput;
+    this.paletteOverride =
+      options.paletteOverride === undefined
+        ? undefined
+        : parsePaletteOverrideLines(options.paletteOverride);
 
     this.inputFrames = [];
     this.inputFrames[0] = {
@@ -416,6 +448,7 @@ export class NativeCoreSession {
       width: width ?? this.machine.vdp.outputWidth,
       height: height ?? this.machine.vdp.outputHeight,
       colorSpace: "rgb565",
+      ...(this.paletteOverride !== undefined ? { paletteOverride: this.paletteOverride } : {}),
     });
     return this.lastRendered;
   }

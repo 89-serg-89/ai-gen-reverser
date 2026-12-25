@@ -7,6 +7,30 @@ import { remakeModsSchema } from "./mods.js";
 export const REMAKE_PACK_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_REMAKE_VIEWPORT = { width: 320, height: 224 } as const;
 
+/** Стабильный ID вида `<kind>:<value>` (как в Base Pack/Project). */
+const stableIdPattern = /^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
+const stableIdSchema = z
+  .string()
+  .min(3)
+  .max(192)
+  .regex(stableIdPattern, "expected stable id '<kind>:<value>'");
+const hexAddressSchema = z.string().regex(/^0x[0-9a-fA-F]{1,8}$/, "expected hex address like 0x000200");
+
+/**
+ * Этап 13.2: слой bindings — действующие привязки представления/звука.
+ * Меняют только отображение и воспроизводимый звук; логика/состояние игры не меняются.
+ */
+export const REMAKE_BINDING_KINDS = ["entity", "sprite", "scene", "palette", "sound"] as const;
+export const remakeBindingSchema = z.object({
+  id: stableIdSchema,
+  kind: z.enum(REMAKE_BINDING_KINDS),
+  targetId: stableIdSchema,
+  sourceId: stableIdSchema,
+  address: hexAddressSchema.optional(),
+  description: z.string().min(1).max(512).optional(),
+});
+export type RemakeBinding = z.output<typeof remakeBindingSchema>;
+
 /** Простой идентификатор для сцен/палитр/треков/функций (без пробелов и спецсимволов). */
 const identifierSchema = z
   .string()
@@ -550,6 +574,8 @@ const remakePackBaseSchema = z.object({
   logic: remakeLogicSchema.default({}),
   /** Этап 8.6: разметка хуков SDK v0 (Base Pack + Project hooks), компилируемая на сборке. */
   mods: remakeModsSchema.optional(),
+  /** Этап 13.2: действующие привязки представления/звука (из markups/project bindings). */
+  bindings: z.array(remakeBindingSchema).optional(),
   assets: z.array(remakeAssetSchema).default([]),
   warnings: z.array(z.string()).default([]),
 });
@@ -583,6 +609,9 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   const assetPaths = new Set(pack.assets.map((asset) => asset.path));
   const paletteIds = new Set(pack.palettes.map((palette) => palette.id));
   const trackIds = new Set(pack.audio.tracks.map((track) => track.id));
+  const sfxIds = new Set(pack.audio.sfx.map((event) => event.id));
+  const sceneIds = new Set(pack.scenes.map((scene) => scene.id));
+  const spriteIds = new Set(pack.sprites.map((sprite) => sprite.id));
   const spriteById = new Map(pack.sprites.map((sprite) => [sprite.id, sprite]));
 
   const requireAsset = (assetPath: string | undefined, label: string) => {
@@ -666,6 +695,75 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
     assertUniqueIds(pack.mods.hooks.map((hook) => hook.id), "mod hook id", issues, "mods.hooks");
     pack.mods.hooks.forEach((hook, index) => {
       requireAsset(hook.asset, `mods.hooks[${index}].asset`);
+    });
+  }
+
+  // Этап 13.2: действующие bindings проверяются по ресурсам пака (границы ссылок явные).
+  if (pack.bindings) {
+    assertUniqueIds(pack.bindings.map((binding) => binding.id), "binding id", issues, "bindings");
+    const prefixValue = (id: string): { prefix: string; value: string } => {
+      const separator = id.indexOf(":");
+      return { prefix: id.slice(0, separator), value: id.slice(separator + 1) };
+    };
+    pack.bindings.forEach((binding, index) => {
+      const target = prefixValue(binding.targetId);
+      const source = prefixValue(binding.sourceId);
+      const label = `bindings[${index}]`;
+      switch (binding.kind) {
+        case "entity":
+          if (target.prefix !== "entity") {
+            issues.push(`${label}.targetId: entity binding requires targetId 'entity:<type|id>'`);
+          }
+          if (source.prefix !== "sprite" || !spriteIds.has(source.value)) {
+            issues.push(`${label}.sourceId: sprite '${source.value}' is not declared in sprites[]`);
+          }
+          break;
+        case "sprite":
+          if (target.prefix !== "sprite" || !spriteIds.has(target.value)) {
+            issues.push(`${label}.targetId: sprite '${target.value}' is not declared in sprites[]`);
+          }
+          if (source.prefix !== "sprite" || !spriteIds.has(source.value)) {
+            issues.push(`${label}.sourceId: sprite '${source.value}' is not declared in sprites[]`);
+          }
+          break;
+        case "scene":
+          if (target.prefix !== "scene" || !sceneIds.has(target.value)) {
+            issues.push(`${label}.targetId: scene '${target.value}' is not declared in scenes[]`);
+          }
+          if (source.prefix !== "scene" || !sceneIds.has(source.value)) {
+            issues.push(`${label}.sourceId: scene '${source.value}' is not declared in scenes[]`);
+          }
+          break;
+        case "palette":
+          if (target.prefix !== "palette" || (target.value !== "vdp" && !paletteIds.has(target.value))) {
+            issues.push(`${label}.targetId: palette '${target.value}' is neither 'vdp' nor declared in palettes[]`);
+          }
+          if (source.prefix !== "palette" || !paletteIds.has(source.value)) {
+            issues.push(`${label}.sourceId: palette '${source.value}' is not declared in palettes[]`);
+          }
+          break;
+        case "sound":
+          if (
+            target.prefix === "track" &&
+            source.prefix === "track" &&
+            trackIds.has(target.value) &&
+            trackIds.has(source.value)
+          ) {
+            break;
+          }
+          if (
+            target.prefix === "sfx" &&
+            source.prefix === "sfx" &&
+            sfxIds.has(target.value) &&
+            sfxIds.has(source.value)
+          ) {
+            break;
+          }
+          issues.push(
+            `${label}: sound binding requires 'track:<id>' → 'track:<id>' or 'sfx:<id>' → 'sfx:<id>' declared in audio`,
+          );
+          break;
+      }
     });
   }
 

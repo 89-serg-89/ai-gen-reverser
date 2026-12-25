@@ -233,7 +233,7 @@ export const basePackFunctionSchema = z.object({
 export const basePackBindingSchema = z.object({
   id: stableIdSchema,
   name: z.string().min(1).optional(),
-  kind: z.enum(["entity", "sprite", "sound", "scene", "logic", "memory", "hud", "other"]),
+  kind: z.enum(["entity", "sprite", "sound", "scene", "palette", "logic", "memory", "hud", "other"]),
   targetId: stableIdSchema.optional(),
   sourceId: stableIdSchema.optional(),
   address: hexAddressSchema.optional(),
@@ -515,6 +515,8 @@ const basePackBaseSchema = z
     for (const track of pack.remake.audio.tracks) knownIds.add(`track:${track.id}`);
     for (const sfx of pack.remake.audio.sfx) knownIds.add(`sfx:${sfx.id}`);
     for (const patch of pack.remake.audio.patches) knownIds.add(`patch:${patch.id}`);
+    // Этап 13.2: специальная цель палитры VDP точной копии (перекраска CRAM на рендере).
+    knownIds.add("palette:vdp");
 
     pack.markup.events.forEach((event, index) => {
       if (event.targetId !== undefined && !knownIds.has(event.targetId)) {
@@ -1087,6 +1089,21 @@ export function buildBasePackFromRemakePack(
     appendExtras(markupBindings, extras.bindings, ["targetId", "sourceId"]);
     appendExtras(markupHooks, extras.hooks, ["targetId", "eventId"]);
     appendExtras(markupEvents, extras.events, ["targetId"]);
+  }
+  if (options.markup === undefined && remake.bindings !== undefined) {
+    const existingBindingIds = new Set(markupBindings.map((binding) => binding.id));
+    for (const binding of remake.bindings) {
+      if (existingBindingIds.has(binding.id)) continue;
+      existingBindingIds.add(binding.id);
+      markupBindings.push({
+        id: binding.id,
+        kind: binding.kind,
+        targetId: binding.targetId,
+        sourceId: binding.sourceId,
+        ...(binding.address !== undefined ? { address: binding.address } : {}),
+        ...(binding.description !== undefined ? { description: binding.description } : {}),
+      });
+    }
   }
 
   const extraAssetInputs = Array.isArray(options.extraAssets) ? options.extraAssets : [];

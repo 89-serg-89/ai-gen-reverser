@@ -9,6 +9,8 @@ import { drawAtlasFrame, resolveSpriteAnimationFrameAtTime } from "./sprite-runt
 export interface EntitySpriteSources {
   resolveAtlas(spriteId: string): SpriteAtlas | undefined;
   resolveImage(spriteId: string): CanvasImageSource | undefined;
+  /** Этап 13.2: подмена спрайта сущности слоем bindings (логика/состояние не меняются). */
+  resolveSpriteId?(entity: GameEntityState): string | undefined;
 }
 
 /**
@@ -24,13 +26,13 @@ export function drawRuntimeEntities(
   let drawn = 0;
   const ordered = entities
     .map((entity, index) => ({ entity, index }))
-    .filter(({ entity }) => entity.alive && entity.sprite !== undefined)
+    .filter(({ entity }) => entity.alive)
     .sort((a, b) => {
       if (a.entity.zIndex !== b.entity.zIndex) return a.entity.zIndex - b.entity.zIndex;
       return a.index - b.index;
     });
   for (const { entity } of ordered) {
-    const spriteId = entity.sprite;
+    const spriteId = sources.resolveSpriteId?.(entity) ?? entity.sprite;
     if (!spriteId) continue;
     const atlas = sources.resolveAtlas(spriteId);
     const image = sources.resolveImage(spriteId);
