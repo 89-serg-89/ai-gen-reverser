@@ -11,7 +11,7 @@
 - **Быстрый старт: распаковка и ремейк**
   - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
   - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
-  - [`web`](#web) — Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)
+  - [`web`](#web) — Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
   - [`remake`](#remake) — Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)
   - [`export-remake-pack`](#export-remake-pack) — Алиас remake — только экспорт Remake Pack без сборки рантайма
@@ -100,9 +100,9 @@ node dist/index.js build-remake dune --project workspace/extracted/dune/remake/p
 node dist/index.js web [port] [host]
 ```
 
-Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)
+Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)
 
-Локальный HTTP-сервер (`node:http`) только для чтения `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы и раздача готовой сборки `/remake/<game>/`. ROM и LLM не требуются; клиентского JS у просмотрщика нет.
+Локальный HTTP-сервер (`node:http`) для `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы, раздача готовой сборки `/remake/<game>/` и Studio UI `/studio/<game>/` (дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука как слои Project в `remake/project.json` без изменения Base Pack, инспектор сущностей, timeline трасс, diff PNG-кадров, предпросмотр с hot reload через `/api/revision`, конфликты и регрессии; CSS/страницы без inline-JS, внешний self-скрипт Studio с CSP `script-src 'self'`). Просмотрщик ассетов остаётся без клиентского JS; ROM и LLM не требуются.
 
 Для доступа с хоста из Docker: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.
 

@@ -15,6 +15,7 @@ import {
   type FilePreview,
   type GameSummary,
 } from "./pages.js";
+import { handleStudioRequest } from "./studio-routes.js";
 
 export interface WebServerOptions {
   /** Корень workspace (по умолчанию getWorkspaceRoot()). */
@@ -45,6 +46,7 @@ const RAW_CONTENT_TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".mid": "audio/midi",
   ".midi": "audio/midi",
+  ".wav": "audio/wav",
   ".md": "text/plain; charset=utf-8",
   ".ts": "text/plain; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
@@ -71,9 +73,9 @@ const TEXT_EXTENSIONS = new Set([
 const HTML_CSP =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'";
 
-/** CSP для статической сборки ремейка: внешний self-скрипт runtime.js, data: изображения, без сети. */
+/** CSP для статической сборки ремейка: внешний self-скрипт runtime.js, data: изображения, без сети; можно встраивать только same-origin (Studio UI). */
 const REMAKE_CSP =
-  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; connect-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
 /** Типы файлов статической сборки ремейка (extracted/<game>/remake/web/). */
 const REMAKE_CONTENT_TYPES: Record<string, string> = {
@@ -479,6 +481,7 @@ async function handleRemake(
       {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": REMAKE_CSP,
+        "X-Frame-Options": "SAMEORIGIN",
         "Cache-Control": "no-store",
       },
       body,
@@ -502,6 +505,7 @@ async function handleRemake(
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Cache-Control": "no-store",
+    "X-Frame-Options": "SAMEORIGIN",
   };
   if (ext === ".html") headers["Content-Security-Policy"] = REMAKE_CSP;
   sendResponse(req, res, 200, headers, body);
@@ -578,12 +582,6 @@ async function handleRequest(
   res: http.ServerResponse,
   extractedRoot: string,
 ): Promise<void> {
-  const method = req.method ?? "GET";
-  if (method !== "GET" && method !== "HEAD") {
-    sendResponse(req, res, 405, { "Content-Type": "text/plain; charset=utf-8", Allow: "GET, HEAD" }, "Method Not Allowed");
-    return;
-  }
-
   let url: URL;
   try {
     url = new URL(req.url ?? "/", "http://localhost");
@@ -594,6 +592,17 @@ async function handleRequest(
   const segments = decodeSegments(url.pathname);
   if (!segments) {
     sendErrorPage(req, res, 400, "Malformed path");
+    return;
+  }
+
+  if (segments[0] === "studio") {
+    await handleStudioRequest(req, res, extractedRoot, segments.slice(1));
+    return;
+  }
+
+  const method = req.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    sendResponse(req, res, 405, { "Content-Type": "text/plain; charset=utf-8", Allow: "GET, HEAD" }, "Method Not Allowed");
     return;
   }
 

@@ -65,7 +65,7 @@ node dist/index.js build-remake dune
 node dist/index.js web
 ```
 
-Открыть `http://127.0.0.1:3000` → карточка игры → **«Ремейк»** (или сразу `/remake/<game>/`). Шаги 2–3 можно объединить: `node dist/index.js build-remake dune --serve` — соберёт ремейк и напечатает ссылку на предпросмотр.
+Открыть `http://127.0.0.1:3000` → карточка игры → **«Ремейк»** (или сразу `/remake/<game>/`). Шаги 2–3 можно объединить: `node dist/index.js build-remake dune --serve` — соберёт ремейк и напечатает ссылку на предпросмотр. Там же доступен **Studio UI** (`/studio/<game>/`): редакторы палитр/спрайтов/уровней/звука поверх Base Pack, инспектор сущностей, timeline трасс, diff кадров, hot reload предпросмотра, конфликты и регрессии.
 
 В Docker:
 
@@ -111,7 +111,7 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Данные игры | `extract-data-table`, `analyze-gameplay <rom>` | `logic/data_tables.json`, `gameplay/gameplay.json` |
 | Всё сразу | `full-reverse` / `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика + спрайты/уровни/gameplay, `remake/pack.json` (SoundBank — отдельно `extract-audio`) |
 | Ремейк | `remake`, `build-remake [--project]`, `play` | Base Pack + Project → `remake/{base,pack.json,assets,web}`; слои проекта (assets/data/bindings/hooks/overrides/patches/new), включая подмену спрайтов/сцен/палитр/звука через `bindings` без изменения логики и замену функций с контрактом/проверкой трасс через `overrides` |
-| Просмотр | `web [port] [host]` | менеджер игр и просмотрщик ассетов, раздача `/remake/<game>/` |
+| Просмотр и Studio | `web [port] [host]` | менеджер игр, просмотрщик ассетов, раздача `/remake/<game>/` и Studio UI `/studio/<game>/`: дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука (слои Project без изменения Base Pack), инспектор сущностей, timeline трасс, diff PNG-кадров, предпросмотр с hot reload, конфликты и регрессии |
 | Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig`/`mutability-markup`/`corpus-metrics` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом, разметка изменяемости (сущности/функции/память/события/хуки), метрики покрытия/пробелов по корпусу |
 | Точное ядро (AOT) | `recompile <rom> [address] [instruction-count]`, `recompile <rom> --link [--run <frames>] [--region ntsc|pal] [--vector] [--no-fallback]` | IR + читаемый TS + WASM-модуль (`core/*.core.*`, `native-core.json`) для окна/функций; `--link` — связанная программа (`program.linked.{json,ts,wasm}`, `linked-core.json`: функции ROM/RAM, jump-таблицы, данные, проверка границ косвенных переходов `indirect-bounds`); `--link --run` — исполнение WASM-ядра на HLE-модели Genesis (VDP/звук/прерывания/таймеры/кадры, векторные исключения `--vector`, запасная динамическая интерпретация `fallback`); `exact-core.json` (карта функций) и `program.linked.rom` (образ ROM для браузерной HLE-памяти, с 12.4) переносятся в Base Pack локально (`base/assets/core/`, base-only, не в git); при наличии образа экспорт добавляет сцену `native` (режим точной копии в рантайме) |
 | Валидация | `emulate`, `render-vdp`, `render-audio`, `hardware-trace` | состояние эмулятора, PNG кадра VDP, WAV PCM, `HardwareTrace` v1 |

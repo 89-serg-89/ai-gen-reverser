@@ -23,6 +23,7 @@
 | [mutability-markup.md](mutability-markup.md) | Разметка изменяемости (`mutability-markup` v1, 13.1): сущности/функции, привязки адресов памяти (роли/доступ), события и точки-хуки; перенос в Base Pack.markup |
 | [bindings.md](bindings.md) | Слой `bindings` (13.2): подмена спрайтов/сцен/палитр/музыки и SFX без изменения логики; `RemakePack.bindings`, `PresentationBindings`, проекция Base+Project, палитра VDP точной копии |
 | [overrides.md](overrides.md) | Слой `overrides` (13.3): замена функции по имени/адресу с контрактом (входы/выходы/регистры/память), проверка совместимости и трасс, `RemakePack.overrides`, Runtime-реестр |
+| [studio-ui.md](studio-ui.md) | Studio UI (13.4): маршруты `/studio/...`, снимок `StudioWorkspaceSnapshot`, редакторы палитр/спрайтов/уровней/звука как слои Project, инспектор сущностей, timeline, diff PNG-кадров, hot reload предпросмотра, конфликты и регрессии |
 | [sound-map.md](sound-map.md) | Звук из трасс: Z80 ROM-окно, PCM трассы, GEMS-песни/таблицы патчей через существующие парсеры (`sound-map` v1) |
 | [autoconfig.md](autoconfig.md) | Автогенерация `autoconfig` v1 с evidence/confidence из `code-map`/`data-map`/`sound-map`/`vdp-assets`; diff с ручным конфигом игры |
 | [corpus-metrics.md](corpus-metrics.md) | Метрики авторазбора по корпусу (`corpus-metrics` v1): покрытие кода, доля разобранных данных, частые пробелы |

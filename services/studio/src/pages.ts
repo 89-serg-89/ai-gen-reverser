@@ -360,8 +360,10 @@ export function renderGamePage(params: {
             : `<p class="muted">Remake Pack экспортирован, но статическая сборка ещё не создана. Выполните <code>node dist/index.js build-remake ${escapeHtml(game)}</code>.</p>`
         }</div>`
       : "";
+  const studioCard = `<div class="card"><h2>Studio UI</h2><p>Дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука, инспектор сущностей, timeline трасс, diff кадров, hot reload предпросмотра, панель конфликтов и регрессий.</p><p><a class="button" href="/studio/${encodeURIComponent(game)}/">🎛 Открыть Studio UI</a></p></div>`;
   const content = `<h1>${escapeHtml(game)}</h1>
 ${manifest ? manifestSection(manifest, game) : '<p class="muted">manifest.json не найден или повреждён — показан список извлечённых файлов.</p>'}
+${studioCard}
 ${remakeCard}
 ${
     images.length > 0

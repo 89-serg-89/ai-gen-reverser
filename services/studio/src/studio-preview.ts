@@ -1,0 +1,414 @@
+// Этап 13.4: живой предпросмотр Studio — проекция данных/ассетов Project поверх Base Pack.
+// Это не финальная сборка (её делает Builder через assembleRemakePack): Studio применяет
+// поддерживаемые редакторами слои (assets replace/remove и data set/patch/delete) к копии
+// base.remake и байтам базовых ассетов, чтобы UI и hot reload видели правки без пересборки.
+
+import {
+  parseBasePack,
+  type BasePack,
+} from "@ai-gen-reverser/contracts/base-pack.js";
+import {
+  isReservedProjectDataKey,
+  sortProjectLayers,
+  type Project,
+  type ProjectAssetChange,
+  type ProjectDataChange,
+  type ProjectLayer,
+} from "@ai-gen-reverser/contracts/project.js";
+import {
+  parseLevel,
+  parseRemakePack,
+  type RemakePack,
+} from "@ai-gen-reverser/contracts/remake-pack.js";
+import type { LevelAsset } from "@ai-gen-reverser/contracts/remake-pack.js";
+
+export interface StudioPreviewInput {
+  base: BasePack;
+  project?: Project | null;
+  /** Байты базовых ассетов по относительным путям (assets/...). */
+  baseAssets: ReadonlyMap<string, Buffer>;
+}
+
+export interface StudioPreviewResult {
+  pack: RemakePack;
+  /** Итоговые байты ассетов: база + замены/удаления слоёв assets. */
+  assets: Map<string, Buffer>;
+  warnings: string[];
+}
+
+export class StudioPreviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StudioPreviewError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function parseDataPath(dataPath: string): Array<string | number> {
+  if (dataPath.includes("\\") || dataPath.includes("\0")) {
+    throw new StudioPreviewError(`data path '${dataPath}' must not contain backslashes or NUL`);
+  }
+  if (dataPath.length === 0) return [];
+  const normalized = dataPath.replace(/\[(\d+)\]/g, ".$1");
+  const segments = normalized
+    .split(".")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+  for (const segment of segments) {
+    if (typeof segment === "string" && isReservedProjectDataKey(segment)) {
+      throw new StudioPreviewError(`data path '${dataPath}' uses reserved segment '${segment}'`);
+    }
+  }
+  return segments;
+}
+
+function formatDataPath(segments: Array<string | number>): string {
+  if (segments.length === 0) return "(root)";
+  return segments
+    .map((segment, index) =>
+      typeof segment === "number" ? `[${segment}]` : index === 0 ? segment : `.${segment}`,
+    )
+    .join("");
+}
+
+function deepMerge(current: unknown, patch: unknown): unknown {
+  if (!isRecord(current) || !isRecord(patch)) return cloneJson(patch);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(current)) {
+    if (isReservedProjectDataKey(key)) throw new StudioPreviewError(`reserved data key '${key}'`);
+    out[key] = value;
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (isReservedProjectDataKey(key)) throw new StudioPreviewError(`reserved data key '${key}'`);
+    out[key] = Object.hasOwn(out, key) ? deepMerge(out[key], value) : cloneJson(value);
+  }
+  return out;
+}
+
+function getAtPath(root: unknown, segments: Array<string | number>): unknown {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (current === null || typeof current !== "object") {
+      throw new StudioPreviewError(`path '${formatDataPath(segments)}' does not exist`);
+    }
+    if (Array.isArray(current)) {
+      if (typeof segment !== "number" || segment < 0 || segment >= current.length) {
+        throw new StudioPreviewError(`path '${formatDataPath(segments)}' does not exist (array index)`);
+      }
+      current = current[segment];
+    } else {
+      if (!Object.hasOwn(current as Record<string, unknown>, String(segment))) {
+        throw new StudioPreviewError(`path '${formatDataPath(segments)}' does not exist`);
+      }
+      current = (current as Record<string, unknown>)[String(segment)];
+    }
+  }
+  return current;
+}
+
+function setAtPath(root: unknown, segments: Array<string | number>, value: unknown): unknown {
+  if (segments.length === 0) return cloneJson(value);
+  if (root === null || typeof root !== "object") {
+    throw new StudioPreviewError(`cannot set '${formatDataPath(segments)}': parent is not an object/array`);
+  }
+  let current = root as Record<string | number, unknown> | unknown[];
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index]!;
+    if (typeof segment === "string" && isReservedProjectDataKey(segment)) {
+      throw new StudioPreviewError(`data path uses reserved segment '${segment}'`);
+    }
+    const next = segments[index + 1]!;
+    const container = current as Record<string | number, unknown>;
+    const existing = Object.hasOwn(container, segment) ? container[segment] : undefined;
+    let child = existing;
+    if (child === null || typeof child !== "object") {
+      child = typeof next === "number" ? [] : {};
+      container[segment] = child;
+    }
+    current = child as Record<string | number, unknown> | unknown[];
+  }
+  const last = segments[segments.length - 1]!;
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new StudioPreviewError(`data path uses reserved segment '${last}'`);
+  }
+  (current as Record<string | number, unknown>)[last] = cloneJson(value);
+  return root;
+}
+
+function patchAtPath(root: unknown, segments: Array<string | number>, value: unknown): unknown {
+  if (segments.length === 0) return deepMerge(root, value);
+  if (root === null || typeof root !== "object") {
+    throw new StudioPreviewError(`cannot patch '${formatDataPath(segments)}': parent is not an object/array`);
+  }
+  let parent: unknown = root;
+  for (let index = 0; index < segments.length - 1; index++) {
+    parent = getAtPath(parent, [segments[index]!]);
+  }
+  if (parent === null || typeof parent !== "object") {
+    throw new StudioPreviewError(`cannot patch '${formatDataPath(segments)}': parent is not an object/array`);
+  }
+  const container = parent as Record<string | number, unknown>;
+  const last = segments[segments.length - 1]!;
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new StudioPreviewError(`data path uses reserved segment '${last}'`);
+  }
+  const hasExisting = Object.hasOwn(container, last);
+  container[last] = hasExisting ? deepMerge(container[last], value) : cloneJson(value);
+  return root;
+}
+
+function deleteAtPath(root: unknown, segments: Array<string | number>): unknown {
+  if (segments.length === 0) {
+    throw new StudioPreviewError("cannot delete target root");
+  }
+  let parent: unknown = root;
+  for (let index = 0; index < segments.length - 1; index++) {
+    parent = getAtPath(parent, [segments[index]!]);
+  }
+  if (parent === null || typeof parent !== "object") {
+    throw new StudioPreviewError(`cannot delete '${formatDataPath(segments)}': parent is not an object/array`);
+  }
+  const container = parent as Record<string | number, unknown>;
+  const last = segments[segments.length - 1]!;
+  if (typeof last === "string" && isReservedProjectDataKey(last)) {
+    throw new StudioPreviewError(`data path uses reserved segment '${last}'`);
+  }
+  if (Array.isArray(parent)) {
+    if (typeof last !== "number" || last < 0 || last >= parent.length) {
+      throw new StudioPreviewError(`cannot delete '${formatDataPath(segments)}': array index out of range`);
+    }
+    parent.splice(last, 1);
+  } else {
+    if (!Object.hasOwn(container, last)) {
+      throw new StudioPreviewError(`cannot delete '${formatDataPath(segments)}': path does not exist`);
+    }
+    delete container[last];
+  }
+  return root;
+}
+
+function applyAssetChange(
+  change: ProjectAssetChange,
+  base: BasePack,
+  assets: Map<string, Buffer>,
+  warnings: string[],
+): void {
+  const baseAsset = base.assets.find((asset) => asset.id === change.targetId);
+  if (!baseAsset) {
+    throw new StudioPreviewError(`Unknown asset target '${change.targetId}' (change '${change.id}')`);
+  }
+  if (change.op === "remove") {
+    assets.delete(baseAsset.path);
+    return;
+  }
+  const replacement = change.asset;
+  const newPath = replacement.path ?? baseAsset.path;
+  const dataBase64 = replacement.dataBase64;
+  if (dataBase64 !== undefined && !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+    throw new StudioPreviewError(`Asset replacement '${change.id}' has invalid base64 content`);
+  }
+  if (dataBase64 !== undefined) {
+    if (newPath !== baseAsset.path) assets.delete(baseAsset.path);
+    assets.set(newPath, Buffer.from(dataBase64, "base64"));
+  } else if (newPath !== baseAsset.path) {
+    const existing = assets.get(baseAsset.path);
+    assets.delete(baseAsset.path);
+    if (existing) assets.set(newPath, existing);
+  }
+  if (newPath !== baseAsset.path) {
+    warnings.push(`preview: asset rename '${baseAsset.path}' -> '${newPath}' is applied partially (preview only)`);
+  }
+}
+
+function applyDataChange(
+  change: ProjectDataChange,
+  pack: RemakePack,
+  assets: Map<string, Buffer>,
+  warnings: string[],
+): void {
+  const separator = change.targetId.indexOf(":");
+  const kind = separator >= 0 ? change.targetId.slice(0, separator) : "";
+  const value = separator >= 0 ? change.targetId.slice(separator + 1) : change.targetId;
+  const segments = change.path !== undefined ? parseDataPath(change.path) : [];
+
+  const applyToRoot = (root: unknown, commit: (next: unknown) => void): void => {
+    if (change.op === "set") {
+      if (segments.length === 0) {
+        commit(cloneJson(change.value));
+        return;
+      }
+      if (root === null || root === undefined || typeof root !== "object") {
+        const container: unknown = typeof segments[0] === "number" ? [] : {};
+        commit(setAtPath(container, segments, change.value));
+        return;
+      }
+      applyAtPath(root, segments, change.value, "set");
+      commit(root);
+      return;
+    }
+    if (change.op === "patch") {
+      if (segments.length === 0) {
+        commit(deepMerge(root, change.value));
+        return;
+      }
+      if (root === null || root === undefined || typeof root !== "object") {
+        const container: unknown = typeof segments[0] === "number" ? [] : {};
+        commit(patchAtPath(container, segments, change.value));
+        return;
+      }
+      applyAtPath(root, segments, change.value, "patch");
+      commit(root);
+      return;
+    }
+    if (segments.length === 0) {
+      throw new StudioPreviewError(`Data delete for '${change.targetId}' requires a path`);
+    }
+    commit(deleteAtPath(root, segments));
+  };
+
+  const applyAtPath = (
+    root: unknown,
+    path: Array<string | number>,
+    changeValue: unknown,
+    op: "set" | "patch",
+  ): void => {
+    if (op === "set") setAtPath(root, path, changeValue);
+    else patchAtPath(root, path, changeValue);
+  };
+
+  switch (kind) {
+    case "palette": {
+      const index = pack.palettes.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown palette target '${change.targetId}'`);
+      applyToRoot(pack.palettes[index], (next) => {
+        pack.palettes[index] = next as RemakePack["palettes"][number];
+      });
+      return;
+    }
+    case "scene": {
+      const index = pack.scenes.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown scene target '${change.targetId}'`);
+      applyToRoot(pack.scenes[index], (next) => {
+        pack.scenes[index] = next as RemakePack["scenes"][number];
+      });
+      return;
+    }
+    case "sprite": {
+      const index = pack.sprites.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown sprite target '${change.targetId}'`);
+      applyToRoot(pack.sprites[index], (next) => {
+        pack.sprites[index] = next as RemakePack["sprites"][number];
+      });
+      return;
+    }
+    case "tileset": {
+      const index = pack.tilesets.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown tileset target '${change.targetId}'`);
+      applyToRoot(pack.tilesets[index], (next) => {
+        pack.tilesets[index] = next as RemakePack["tilesets"][number];
+      });
+      return;
+    }
+    case "track": {
+      const index = pack.audio.tracks.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown track target '${change.targetId}'`);
+      applyToRoot(pack.audio.tracks[index], (next) => {
+        pack.audio.tracks[index] = next as RemakePack["audio"]["tracks"][number];
+      });
+      return;
+    }
+    case "sfx": {
+      const index = pack.audio.sfx.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown sfx target '${change.targetId}'`);
+      applyToRoot(pack.audio.sfx[index], (next) => {
+        pack.audio.sfx[index] = next as RemakePack["audio"]["sfx"][number];
+      });
+      return;
+    }
+    case "patch": {
+      const index = pack.audio.patches.findIndex((item) => item.id === value);
+      if (index < 0) throw new StudioPreviewError(`Unknown patch target '${change.targetId}'`);
+      applyToRoot(pack.audio.patches[index], (next) => {
+        pack.audio.patches[index] = next as RemakePack["audio"]["patches"][number];
+      });
+      return;
+    }
+    case "level": {
+      const level = pack.levels.find((item) => item.id === value);
+      if (!level) throw new StudioPreviewError(`Unknown level target '${change.targetId}'`);
+      const buffer = assets.get(level.asset);
+      if (!buffer) {
+        throw new StudioPreviewError(
+          `Level '${level.id}' asset '${level.asset}' is missing in preview assets`,
+        );
+      }
+      let doc: unknown;
+      try {
+        doc = JSON.parse(buffer.toString("utf-8"));
+      } catch (error) {
+        throw new StudioPreviewError(
+          `Level asset '${level.asset}' is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      applyToRoot(doc, (next) => {
+        doc = next;
+      });
+      const parsedLevel: LevelAsset = parseLevel(doc);
+      assets.set(level.asset, Buffer.from(`${JSON.stringify(parsedLevel, null, 2)}\n`, "utf-8"));
+      return;
+    }
+    default:
+      warnings.push(
+        `preview: data change '${change.id}' for target '${change.targetId}' is not supported by Studio preview`,
+      );
+  }
+}
+
+/**
+ * Проецирует Project на Base Pack для предпросмотра Studio.
+ * Неизменяемая база не мутируется: pack/assets — копии.
+ */
+export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPreviewResult {
+  const base = parseBasePack(input.base);
+  const pack: RemakePack = parseRemakePack(cloneJson(base.remake));
+  const assets = new Map<string, Buffer>();
+  for (const [assetPath, bytes] of input.baseAssets) assets.set(assetPath, Buffer.from(bytes));
+  const warnings: string[] = [];
+  if (!input.project) {
+    return { pack, assets, warnings };
+  }
+
+  const layers: ProjectLayer[] = sortProjectLayers(
+    input.project.layers.filter((layer) => layer.enabled),
+  );
+  for (const layer of layers) {
+    if (layer.kind !== "assets" && layer.kind !== "data" && layer.changes.length > 0) {
+      warnings.push(
+        `preview: layer '${layer.id}' (${layer.kind}) is not applied by Studio preview; final assembly applies it`,
+      );
+    }
+  }
+  for (const layer of layers) {
+    if (layer.kind === "assets") {
+      for (const change of layer.changes) {
+        applyAssetChange(change, base, assets, warnings);
+      }
+    }
+  }
+  for (const layer of layers) {
+    if (layer.kind === "data") {
+      for (const change of layer.changes) {
+        applyDataChange(change, pack, assets, warnings);
+      }
+    }
+  }
+
+  return { pack: parseRemakePack(pack), assets, warnings };
+}

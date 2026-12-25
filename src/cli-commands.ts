@@ -62,10 +62,10 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
   {
     name: "web",
     usage: "web [port] [host]",
-    summary: "Менеджер распакованных игр и просмотрщик ассетов (по умолчанию http://127.0.0.1:3000)",
+    summary: "Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)",
     group: "start",
     details: [
-      "Локальный HTTP-сервер (`node:http`) только для чтения `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы и раздача готовой сборки `/remake/<game>/`. ROM и LLM не требуются; клиентского JS у просмотрщика нет.",
+      "Локальный HTTP-сервер (`node:http`) для `workspace/extracted/`: список игр, каталог игры (`manifest.json`, `report.md`, миниатюры, файлы), страницы просмотра PNG/палитр/JSON/Markdown/TS/MIDI, сырые файлы, раздача готовой сборки `/remake/<game>/` и Studio UI `/studio/<game>/` (дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука как слои Project в `remake/project.json` без изменения Base Pack, инспектор сущностей, timeline трасс, diff PNG-кадров, предпросмотр с hot reload через `/api/revision`, конфликты и регрессии; CSS/страницы без inline-JS, внешний self-скрипт Studio с CSP `script-src 'self'`). Просмотрщик ассетов остаётся без клиентского JS; ROM и LLM не требуются.",
       "Для доступа с хоста из Docker: `docker-compose run --rm -p 3000:3000 ai-reverser web 3000 0.0.0.0`.",
     ],
     examples: ["web", "web 8080 0.0.0.0"],
