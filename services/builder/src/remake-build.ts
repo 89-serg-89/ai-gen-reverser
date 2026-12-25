@@ -13,7 +13,69 @@ import { exportRemakePack } from "./remake-export.js";
 import { createRemakeModsVitePlugin } from "./remake-mods-bundle.js";
 import type { RemakeAsset, RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
 import type { BasePack } from "@ai-gen-reverser/contracts/base-pack.js";
+import { parseExactCoreArtifactJson } from "@ai-gen-reverser/contracts/exact-core.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
+
+/** Этап 12.5: бюджеты размера статической web-сборки (например, `remake/web/`). */
+export interface RemakeWebBudgets {
+  maxRuntimeBytes: number;
+  maxIndexBytes: number;
+  maxEmbeddedDataUrlBytes: number;
+  maxBaseCoreDataUrlBytes: number;
+}
+
+export const DEFAULT_REMAKE_WEB_BUDGETS: RemakeWebBudgets = {
+  maxRuntimeBytes: 8 * 1024 * 1024,
+  maxIndexBytes: 64 * 1024,
+  maxEmbeddedDataUrlBytes: 8 * 1024 * 1024,
+  maxBaseCoreDataUrlBytes: 7 * 1024 * 1024,
+};
+
+export function resolveRemakeWebBudgets(overrides: Partial<RemakeWebBudgets> = {}): RemakeWebBudgets {
+  const resolved = { ...DEFAULT_REMAKE_WEB_BUDGETS, ...overrides };
+  for (const [key, value] of Object.entries(resolved)) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new Error(`Remake web budget ${key} must be a positive integer`);
+    }
+  }
+  return resolved;
+}
+
+export interface RemakeWebBudgetReport {
+  limits: RemakeWebBudgets;
+  actual: {
+    runtimeBytes: number;
+    indexBytes: number;
+    embeddedDataUrlBytes: number;
+    baseCoreDataUrlBytes: number;
+  };
+  withinBudget: boolean;
+  violations: string[];
+}
+
+export function evaluateRemakeWebBudgets(
+  limits: RemakeWebBudgets,
+  actual: RemakeWebBudgetReport["actual"],
+): RemakeWebBudgetReport {
+  const violations: string[] = [];
+  if (actual.runtimeBytes > limits.maxRuntimeBytes) {
+    violations.push(`runtime.js ${actual.runtimeBytes} > ${limits.maxRuntimeBytes} bytes`);
+  }
+  if (actual.indexBytes > limits.maxIndexBytes) {
+    violations.push(`index.html ${actual.indexBytes} > ${limits.maxIndexBytes} bytes`);
+  }
+  if (actual.embeddedDataUrlBytes > limits.maxEmbeddedDataUrlBytes) {
+    violations.push(
+      `embedded data URLs ${actual.embeddedDataUrlBytes} > ${limits.maxEmbeddedDataUrlBytes} bytes`,
+    );
+  }
+  if (actual.baseCoreDataUrlBytes > limits.maxBaseCoreDataUrlBytes) {
+    violations.push(
+      `base core data URLs ${actual.baseCoreDataUrlBytes} > ${limits.maxBaseCoreDataUrlBytes} bytes`,
+    );
+  }
+  return { limits, actual, withinBudget: violations.length === 0, violations };
+}
 
 export interface RemakeBundleInput {
   pack: unknown;
@@ -62,6 +124,8 @@ export interface RemakeWebBuildManifest {
   };
   index: RemakeWebBuildFile;
   runtime: RemakeWebBuildFile;
+  /** Этап 12.5: бюджеты размера сборки (лимиты/фактические значения/нарушения). */
+  budgets: RemakeWebBudgetReport;
   warnings: string[];
 }
 
@@ -76,6 +140,8 @@ export interface RemakeBuildOptions {
   projectPath?: string;
   /** Доп. предупреждения экспорта пака (необязательно). */
   warnings?: string[];
+  /** Этап 12.5: переопределение бюджетов размера сборки. */
+  budgets?: Partial<RemakeWebBudgets>;
 }
 
 export interface RemakeBuildResult {
@@ -141,9 +207,27 @@ export function collectRemakeBundleAssets(
   return { assets, assetBytes, dataUrlBytes };
 }
 
+function readBaseCoreAsset(baseDirAbs: string, assetPath: string): Buffer {
+  if (assetPath.includes("\\") || assetPath.includes("..") || path.isAbsolute(assetPath)) {
+    throw new Error(`Unsafe base core asset path: ${assetPath}`);
+  }
+  const abs = path.resolve(baseDirAbs, ...assetPath.split("/"));
+  if (!isInside(baseDirAbs, abs) || abs === baseDirAbs) {
+    throw new Error(`Base core asset path escapes base directory: ${assetPath}`);
+  }
+  try {
+    return fs.readFileSync(abs);
+  } catch {
+    throw new Error(`Base core asset is missing: ${assetPath}`);
+  }
+}
+
 /**
- * Этап 12.4: собирает base-only ассеты точного ядра (`kind: "core"`) из каталога Base Pack
+ * Этап 12.5: собирает base-only ассеты точного ядра (`kind: "core"`) из каталога Base Pack
  * в data URL для встраивания в runtime.js (native-сцены исполняют ядро из встроенных ассетов).
+ * Встраиваются только файлы, реально нужные браузерному рантайму (манифест `exact-core.json`,
+ * `linked-core.json` для проверки SHA-256, WASM-ядро и ROM-образ) — тяжёлые `program.linked.{json,ts}`
+ * остаются локальными в Base Pack и не раздувают `runtime.js`.
  */
 export function collectBaseCoreBundleAssets(
   base: BasePack,
@@ -152,21 +236,28 @@ export function collectBaseCoreBundleAssets(
   const assets: Record<string, string> = {};
   let assetBytes = 0;
   let dataUrlBytes = 0;
-  for (const asset of base.assets) {
-    if (asset.kind !== "core") continue;
-    if (asset.path.includes("\\") || asset.path.includes("..") || path.isAbsolute(asset.path)) {
-      throw new Error(`Unsafe base core asset path: ${asset.path}`);
-    }
-    const abs = path.resolve(baseDirAbs, ...asset.path.split("/"));
-    if (!isInside(baseDirAbs, abs) || abs === baseDirAbs) {
-      throw new Error(`Base core asset path escapes base directory: ${asset.path}`);
-    }
-    let bytes: Buffer;
+  const coreAssets = base.assets.filter((asset) => asset.kind === "core");
+  let required: Set<string> | null = null;
+  const manifestAsset = coreAssets.find((asset) => asset.path.split("/").pop() === "exact-core.json");
+  if (manifestAsset) {
+    const manifestBytes = readBaseCoreAsset(baseDirAbs, manifestAsset.path);
+    let manifest: ReturnType<typeof parseExactCoreArtifactJson>;
     try {
-      bytes = fs.readFileSync(abs);
-    } catch {
-      throw new Error(`Base core asset is missing: ${asset.path}`);
+      manifest = parseExactCoreArtifactJson(new TextDecoder().decode(manifestBytes));
+    } catch (error) {
+      throw new Error(
+        `Invalid exact-core manifest in base: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
+    const slash = manifestAsset.path.lastIndexOf("/");
+    const dir = slash < 0 ? "" : manifestAsset.path.slice(0, slash + 1);
+    required = new Set<string>([manifestAsset.path, `${dir}${manifest.linkedCore.manifest.file}`]);
+    required.add(`${dir}${manifest.files.wasm.file}`);
+    if (manifest.files.romImage) required.add(`${dir}${manifest.files.romImage.file}`);
+  }
+  for (const asset of coreAssets) {
+    if (required !== null && !required.has(asset.path)) continue;
+    const bytes = readBaseCoreAsset(baseDirAbs, asset.path);
     assetBytes += bytes.length;
     const dataUrl = `data:${asset.mediaType};base64,${bytes.toString("base64")}`;
     dataUrlBytes += dataUrl.length;
@@ -248,6 +339,7 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   });
   const { game, pack } = exported;
   const warnings = [...exported.warnings, ...(options.warnings ?? [])];
+  const budgetLimits = resolveRemakeWebBudgets(options.budgets ?? {});
 
   const extractedRootAbs = path.join(workspaceRoot, "extracted");
   const remakeDirAbs = exported.absoluteRemakeDir;
@@ -282,6 +374,15 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
     exported.absoluteProjectPath !== undefined && fs.existsSync(exported.absoluteProjectPath)
       ? fs.readFileSync(exported.absoluteProjectPath)
       : undefined;
+  const budgetReport = evaluateRemakeWebBudgets(budgetLimits, {
+    runtimeBytes: runtimeBuffer.length,
+    indexBytes: htmlBuffer.length,
+    embeddedDataUrlBytes: collected.dataUrlBytes + baseCore.dataUrlBytes,
+    baseCoreDataUrlBytes: baseCore.dataUrlBytes,
+  });
+  for (const violation of budgetReport.violations) {
+    warnings.push(`Web build budget exceeded: ${violation}`);
+  }
 
   const manifest: RemakeWebBuildManifest = {
     schemaVersion: 1,
@@ -326,6 +427,7 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
       bytes: runtimeBuffer.length,
       sha256: sha256(runtimeBuffer),
     },
+    budgets: budgetReport,
     warnings,
   };
   const manifestBuffer = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");

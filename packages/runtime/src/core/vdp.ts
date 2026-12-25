@@ -672,6 +672,14 @@ export class GenesisVdp {
     return this.consumeInterrupt();
   }
 
+  /**
+   * Этап 12.5: такты CPU до следующей границы строки VDP (HBlank/VBlank/инкремент
+   * кадра). Батчи compiled-ядра не пересекают её без тика HLE-машины.
+   */
+  cyclesUntilNextLineBoundary(): number {
+    return Math.max(1, this.lineEndBoundary() - this.cycles);
+  }
+
   private advanceLine(): void {
     const previousLine = this.line;
     this.line = this.totalLines % this.linesPerFrame;

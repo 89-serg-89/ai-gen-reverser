@@ -392,6 +392,8 @@ export interface RemakeDebugSnapshot {
   demoMode: boolean;
   getMode?: () => "remake" | "fidelity";
   setMode?: (mode: string) => boolean;
+  isHeadless?: () => boolean;
+  getHeadlessReport?: () => Record<string, unknown> | null;
   getNativeState?: () => Record<string, unknown>;
   getSnapshot(): GameRuntimeSnapshot;
   getPhase(): GamePhase;
@@ -460,10 +462,10 @@ async function waitForBoot(
 ): Promise<void> {
   for (let turn = 0; turn < maxTurns; turn++) {
     const state = vm.runInContext(
-      "({ debug: typeof globalThis.__remakeDebug, error: globalThis.document.getElementById('error').textContent, status: globalThis.document.getElementById('status').textContent })",
+      "({ debug: typeof globalThis.__remakeDebug, headless: globalThis.__remakeDebug?.isHeadless?.() === true, error: globalThis.document.getElementById('error').textContent, status: globalThis.document.getElementById('status').textContent })",
       context,
-    ) as { debug: string; error: string; status: string };
-    if (state.debug !== "undefined" && rafQueue.size > 0) return;
+    ) as { debug: string; headless: boolean; error: string; status: string };
+    if (state.debug !== "undefined" && (rafQueue.size > 0 || state.headless)) return;
     if (state.error || errorElement.textContent) {
       throw new Error(`Headless runtime error: ${state.error || errorElement.textContent}`);
     }

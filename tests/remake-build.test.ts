@@ -7,7 +7,12 @@ import * as path from "path";
 import { spawnSync } from "child_process";
 import { PNG } from "pngjs";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
-import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
+import {
+  buildRemakeWeb,
+  collectBaseCoreBundleAssets,
+  evaluateRemakeWebBudgets,
+  resolveRemakeWebBudgets,
+} from "@ai-gen-reverser/builder/remake-build.js";
 import { findExternalUrlReferences } from "@ai-gen-reverser/studio/validation.js";
 import { parseRemakePackJson } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { startWebServer } from "@ai-gen-reverser/studio/server.js";
@@ -111,6 +116,16 @@ describe("Этап 7.8: статическая сборка Remake Pack (buildRe
     expect(buildManifest.runtime.file).toBe("runtime.js");
     expect(buildManifest.runtime.bytes).toBe(Buffer.byteLength(runtime, "utf-8"));
     expect(buildManifest.warnings).toEqual([]);
+    // Этап 12.5: отчёт о бюджетах размера в build.json (лимиты/факт/в пределах).
+    expect(buildManifest.budgets.withinBudget).toBe(true);
+    expect(buildManifest.budgets.violations).toEqual([]);
+    expect(buildManifest.budgets.limits.maxRuntimeBytes).toBe(8 * 1024 * 1024);
+    expect(buildManifest.budgets.actual.runtimeBytes).toBe(buildManifest.runtime.bytes);
+    expect(buildManifest.budgets.actual.indexBytes).toBe(buildManifest.index.bytes);
+    expect(buildManifest.budgets.actual.embeddedDataUrlBytes).toBe(
+      buildManifest.embedded.dataUrlBytes,
+    );
+    expect(buildManifest.budgets.actual.baseCoreDataUrlBytes).toBe(0);
     // Манифест сборки согласован с результатом API.
     expect(result.manifest).toEqual(buildManifest);
 
@@ -119,6 +134,56 @@ describe("Этап 7.8: статическая сборка Remake Pack (buildRe
     expect(second.manifest.runtime.sha256).toBe(result.manifest.runtime.sha256);
     expect(second.manifest.index.sha256).toBe(result.manifest.index.sha256);
     expect(second.manifest.packSha256).toBe(result.manifest.packSha256);
+  }, 60000);
+
+  it("сообщает о превышении бюджетов размера в build.json и warnings", async () => {
+    writeExtractedGame();
+    const result = await buildRemakeWeb({
+      workspaceRoot: ws.root,
+      game: "testgame",
+      budgets: { maxRuntimeBytes: 1024, maxIndexBytes: 16 },
+    });
+    expect(result.manifest.budgets.withinBudget).toBe(false);
+    expect(result.manifest.budgets.violations.some((v) => v.includes("runtime.js"))).toBe(true);
+    expect(result.manifest.budgets.violations.some((v) => v.includes("index.html"))).toBe(true);
+    expect(result.manifest.warnings.some((w) => w.includes("Web build budget exceeded"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("Web build budget exceeded"))).toBe(true);
+    expect(() =>
+      resolveRemakeWebBudgets({ maxRuntimeBytes: 0 }),
+    ).toThrow(/budget maxRuntimeBytes/);
+    const extraBudgets = evaluateRemakeWebBudgets(
+      resolveRemakeWebBudgets({ maxEmbeddedDataUrlBytes: 1, maxBaseCoreDataUrlBytes: 1 }),
+      {
+        runtimeBytes: 0,
+        indexBytes: 0,
+        embeddedDataUrlBytes: 2,
+        baseCoreDataUrlBytes: 3,
+      },
+    );
+    expect(extraBudgets.withinBudget).toBe(false);
+    expect(extraBudgets.violations.some((v) => v.includes("embedded data URLs"))).toBe(true);
+    expect(extraBudgets.violations.some((v) => v.includes("base core data URLs"))).toBe(true);
+
+    // Битый exact-core.json в base отклоняется явной ошибкой.
+    const badBaseDir = path.join(ws.root, "extracted", "badbase");
+    fs.mkdirSync(path.join(badBaseDir, "assets", "core"), { recursive: true });
+    fs.writeFileSync(path.join(badBaseDir, "assets", "core", "exact-core.json"), "{not json");
+    expect(() =>
+      collectBaseCoreBundleAssets(
+        {
+          assets: [
+            {
+              id: "asset:core:exact",
+              kind: "core",
+              path: "assets/core/exact-core.json",
+              mediaType: "application/json",
+              contentHash: "0".repeat(64),
+            },
+          ],
+        } as never,
+        badBaseDir,
+      ),
+    ).toThrow(/Invalid exact-core manifest/);
   }, 60000);
 
   it("собранный статический бандл исполняется headless и показывает заглавный экран без сети", async () => {

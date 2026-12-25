@@ -77,7 +77,7 @@ export const CORPUS_SYNTHETIC_IDS = [
 ] as const;
 export type SyntheticCorpusId = (typeof CORPUS_SYNTHETIC_IDS)[number];
 
-const M68K_STOP_REASONS: readonly M68kStopReason[] = [
+export const M68K_STOP_REASONS: readonly M68kStopReason[] = [
   "returned",
   "step-limit",
   "cycle-limit",
@@ -266,9 +266,9 @@ function buildSyntheticRom(id: SyntheticCorpusId): Buffer {
   } else if (id === "menu-gameplay") {
     configureVdp(builder, 0x000e);
     waitForVBlank(builder, "menu");
-    // read controller 1 byte (active-low), A = bit 5.
-    builder.moveByteAbsD0(0xa10003).btstImmOnD0(5);
-    // bit 5 == 0 (A нажата) → gameplay, иначе ждём следующий VBlank.
+    // read controller 1 byte (active-low), B = bit 4 (виден при TH=1 в HLE-паде).
+    builder.moveByteAbsD0(0xa10003).btstImmOnD0(4);
+    // bit 4 == 0 (B нажата) → gameplay, иначе ждём следующий VBlank.
     builder.branchShort(0x67, "gameplay");
     builder
       .label("menu_clear")
@@ -446,7 +446,7 @@ export function buildSyntheticCorpusEntries(options: SyntheticCorpusOptions = {}
       frames,
       region: "ntsc",
       ...(program === "menu-gameplay"
-        ? { input: { schemaVersion: 1, events: [{ frame: inputFrame, buttons: ["a"] }] } }
+        ? { input: { schemaVersion: 1, events: [{ frame: inputFrame, buttons: ["b"] }] } }
         : {}),
     });
   }

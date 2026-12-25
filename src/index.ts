@@ -61,6 +61,10 @@ import {
   type CorpusEntry,
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import {
+  runBrowserCorpus,
+  stringifyBrowserCorpusReport,
+} from "@ai-gen-reverser/extractor/oracle/browser-corpus.js";
+import {
   DEFAULT_VDP_GOLDEN_FRAMES,
   MAX_VDP_GOLDEN_FRAMES,
   runVdpGoldenComparison,
@@ -467,6 +471,10 @@ async function main(): Promise<void> {
       let artifactsPath: string | undefined;
       let trace = false;
       let oracleFrames = false;
+      let browser = false;
+      let browserAudio = false;
+      let maxStartupMs: number | undefined;
+      let maxFrameMs: number | undefined;
       const romArgs: string[] = [];
       for (let index = 0; index < args.length; index++) {
         const arg = args[index];
@@ -482,6 +490,10 @@ async function main(): Promise<void> {
           trace = true;
         } else if (arg === "--oracle-frames") {
           oracleFrames = true;
+        } else if (arg === "--browser") {
+          browser = true;
+        } else if (arg === "--audio") {
+          browserAudio = true;
         } else if (
           arg === "--frames" ||
           arg === "--region" ||
@@ -489,7 +501,9 @@ async function main(): Promise<void> {
           arg === "--manifest" ||
           arg === "--cache-dir" ||
           arg === "--output" ||
-          arg === "--artifacts"
+          arg === "--artifacts" ||
+          arg === "--max-startup-ms" ||
+          arg === "--max-frame-ms"
         ) {
           const value = args[++index];
           if (value === undefined || value.trim().length === 0) {
@@ -514,12 +528,30 @@ async function main(): Promise<void> {
             outputPath = trimmed;
           } else if (arg === "--artifacts") {
             artifactsPath = trimmed;
+          } else if (arg === "--max-startup-ms" || arg === "--max-frame-ms") {
+            const numeric = Number(trimmed);
+            if (!Number.isFinite(numeric) || numeric <= 0) {
+              throw new Error(`${arg} must be a positive number`);
+            }
+            if (arg === "--max-startup-ms") maxStartupMs = numeric;
+            else maxFrameMs = numeric;
           }
         } else if (arg.startsWith("--")) {
           throw new Error(`unknown option ${arg}`);
         } else {
           throw new Error(`unexpected argument ${arg}`);
         }
+      }
+      if (!browser && (browserAudio || maxStartupMs !== undefined || maxFrameMs !== undefined)) {
+        throw new Error("--audio, --max-startup-ms and --max-frame-ms require --browser");
+      }
+      if (browser) {
+        if (compareOracle) throw new Error("--browser cannot be combined with --oracle");
+        if (trace) throw new Error("--browser does not support --trace");
+        if (oracleFrames) throw new Error("--browser does not support --oracle-frames");
+        if (!useCache) throw new Error("--browser does not use --no-cache");
+        if (cacheDir !== undefined) throw new Error("--browser does not use --cache-dir");
+        if (artifactsPath !== undefined) throw new Error("--browser does not support --artifacts");
       }
       if (trace && artifactsPath === undefined) throw new Error("--trace requires --artifacts <dir>");
       if (oracleFrames && !compareOracle) throw new Error("--oracle-frames requires --oracle");
@@ -655,6 +687,45 @@ async function main(): Promise<void> {
         }
       }
       if (entries.length === 0) throw new Error("no corpus entries selected");
+      if (browser) {
+        const report = await runBrowserCorpus({
+          entries,
+          ...(frames !== undefined ? { frames } : {}),
+          region,
+          captureAudio: browserAudio,
+          ...(maxStartupMs !== undefined || maxFrameMs !== undefined
+            ? {
+                budgets: {
+                  ...(maxStartupMs !== undefined ? { maxStartupMs } : {}),
+                  ...(maxFrameMs !== undefined ? { maxFrameMs } : {}),
+                },
+              }
+            : {}),
+        });
+        console.log(
+          `Browser corpus: ${report.summary.total} ROM(s) — ${report.summary.byKind.synthetic} synthetic, ${report.summary.byKind.homebrew} homebrew, ${report.summary.byKind.local} local`,
+        );
+        console.log(
+          `Milestones: starts ${report.summary.started}/${report.summary.total}, menu ${report.summary.menu}/${report.summary.total}, gameplay ${report.summary.gameplay}/${report.summary.total}, failed ${report.summary.failed}`,
+        );
+        console.log(
+          `Budgets: within budget ${report.summary.withinBudget}/${report.summary.measured} (startup <= ${report.config.budgets.maxStartupMs}ms, frame <= ${Math.round(report.config.budgets.maxFrameMs * 100) / 100}ms)`,
+        );
+        for (const entry of report.entries) {
+          const failure = entry.failure ? ` (${entry.failure.category}: ${entry.failure.detail})` : "";
+          const perf = entry.performance
+            ? `; startup ${entry.performance.startupMs}ms, ${entry.performance.msPerFrame}ms/frame, ${entry.performance.fps} fps${entry.performance.budgets.withinBudget ? "" : " [budget exceeded]"}`
+            : "";
+          console.log(`  [${entry.kind}] ${entry.id}: ${entry.milestones.highest}${failure}${perf}`);
+        }
+        for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+        if (absOutput) {
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, stringifyBrowserCorpusReport(report), "utf8");
+          console.log(`Corpus report saved: workspace/${formatWorkspacePath(absOutput)}`);
+        }
+        return;
+      }
       const report = await runCorpus({
         entries,
         ...(frames !== undefined ? { frames } : {}),

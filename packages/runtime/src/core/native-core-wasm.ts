@@ -1,5 +1,6 @@
 // Этап 12.4: загрузчик скомпилированного M68k WASM-ядра (`program.linked.wasm`) в браузере.
-// Это тонкий ABI-адаптер (globals/imports `env.*`), без декодера/IR и без Node-builtins.
+// Этап 12.5: прямые ссылки на WebAssembly.Global (без Map/строк на каждый шаг) и `getCycles()`
+// для ленивой синхронизации HLE-железа при батч-исполнении. Без декодера/IR и Node-builtins.
 
 export interface NativeCoreWasmMemory {
   read8(address: number): number;
@@ -34,34 +35,12 @@ export interface NativeCoreWasm {
     state: NativeCoreWasmState,
     options?: NativeCoreWasmRunOptions,
   ): NativeCoreWasmState;
+  /**
+   * Этап 12.5: текущий счётчик тактов WASM-ядра (глобальный `cycles`). Внутри `run`
+   * читается из JS-импортов памяти, чтобы лениво догонять HLE-машину до текущей инструкции.
+   */
+  getCycles(): number;
 }
-
-const GLOBAL_NAMES = [
-  "d0",
-  "d1",
-  "d2",
-  "d3",
-  "d4",
-  "d5",
-  "d6",
-  "d7",
-  "a0",
-  "a1",
-  "a2",
-  "a3",
-  "a4",
-  "a5",
-  "a6",
-  "a7",
-  "sr",
-  "pc",
-  "usp",
-  "ssp",
-  "steps",
-  "cycles",
-  "halted",
-  "stopReason",
-] as const;
 
 export const NATIVE_CORE_WASM_STOP_REASONS = [
   "none",
@@ -123,52 +102,58 @@ export function loadNativeCoreWasm(wasm: Uint8Array | ArrayBuffer): NativeCoreWa
   if (typeof runFunction !== "function") {
     throw new Error("Native core WASM module is missing exported 'run' function");
   }
-  const globals = new Map<string, WebAssembly.Global>();
-  for (const name of GLOBAL_NAMES) {
+  const getGlobal = (name: string): WebAssembly.Global => {
     const global = exportsObject[name];
     if (!(global instanceof WebAssembly.Global)) {
       throw new Error(`Native core WASM module is missing exported global '${name}'`);
     }
-    globals.set(name, global);
-  }
-  const getGlobal = (name: string): number => ((globals.get(name)?.value as number) ?? 0) >>> 0;
-  const setGlobal = (name: string, value: number): void => {
-    const global = globals.get(name);
-    if (!global) throw new Error(`Native core WASM module is missing global '${name}'`);
-    global.value = value | 0;
+    return global;
   };
+  const dGlobals = Array.from({ length: 8 }, (_, index) => getGlobal(`d${index}`));
+  const aGlobals = Array.from({ length: 8 }, (_, index) => getGlobal(`a${index}`));
+  const gSr = getGlobal("sr");
+  const gPc = getGlobal("pc");
+  const gUsp = getGlobal("usp");
+  const gSsp = getGlobal("ssp");
+  const gSteps = getGlobal("steps");
+  const gCycles = getGlobal("cycles");
+  const gHalted = getGlobal("halted");
+  const gStopReason = getGlobal("stopReason");
 
   return {
+    getCycles(): number {
+      return ((gCycles.value as number) ?? 0) >>> 0;
+    },
     run(memory, state, options = {}): NativeCoreWasmState {
       currentMemory = memory;
       try {
         const maxSteps = options.maxSteps ?? 1_000_000;
         const maxCycles = options.maxCycles ?? 0;
         for (let i = 0; i < 8; i++) {
-          setGlobal(`d${i}`, state.d[i] ?? 0);
-          setGlobal(`a${i}`, state.a[i] ?? 0);
+          dGlobals[i]!.value = (state.d[i] ?? 0) | 0;
+          aGlobals[i]!.value = (state.a[i] ?? 0) | 0;
         }
-        setGlobal("sr", state.sr & 0xffff);
-        setGlobal("pc", state.pc);
-        setGlobal("usp", state.usp);
-        setGlobal("ssp", state.ssp);
-        setGlobal("steps", state.steps);
-        setGlobal("cycles", state.cycles);
-        setGlobal("halted", state.halted ? 1 : 0);
-        setGlobal("stopReason", 0);
+        gSr.value = state.sr & 0xffff;
+        gPc.value = state.pc | 0;
+        gUsp.value = state.usp | 0;
+        gSsp.value = state.ssp | 0;
+        gSteps.value = state.steps | 0;
+        gCycles.value = state.cycles | 0;
+        gHalted.value = state.halted ? 1 : 0;
+        gStopReason.value = 0;
         runFunction(maxSteps, maxCycles);
         for (let i = 0; i < 8; i++) {
-          state.d[i] = getGlobal(`d${i}`);
-          state.a[i] = getGlobal(`a${i}`);
+          state.d[i] = ((dGlobals[i]!.value as number) ?? 0) >>> 0;
+          state.a[i] = ((aGlobals[i]!.value as number) ?? 0) >>> 0;
         }
-        state.sr = getGlobal("sr") & 0xffff;
-        state.pc = getGlobal("pc");
-        state.usp = getGlobal("usp");
-        state.ssp = getGlobal("ssp");
-        state.steps = getGlobal("steps");
-        state.cycles = getGlobal("cycles");
-        state.halted = getGlobal("halted") !== 0;
-        const code = getGlobal("stopReason");
+        state.sr = ((gSr.value as number) ?? 0) & 0xffff;
+        state.pc = ((gPc.value as number) ?? 0) >>> 0;
+        state.usp = ((gUsp.value as number) ?? 0) >>> 0;
+        state.ssp = ((gSsp.value as number) ?? 0) >>> 0;
+        state.steps = ((gSteps.value as number) ?? 0) >>> 0;
+        state.cycles = ((gCycles.value as number) ?? 0) >>> 0;
+        state.halted = (((gHalted.value as number) ?? 0) & 0xff) !== 0;
+        const code = ((gStopReason.value as number) ?? 0) | 0;
         state.stopReason =
           code === 0 ? null : NATIVE_CORE_WASM_STOP_REASONS[code] ?? `unknown-${code}`;
         return state;

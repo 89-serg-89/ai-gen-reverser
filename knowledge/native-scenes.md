@@ -142,9 +142,7 @@
 - Динамический fallback (`M68kState`) в браузере не исполняется: нестатические случаи
   (`out-of-range`/`indirect-bounds`/`unsupported-opcode`/`address-error`) останавливают
   сессию с причиной; полный паритет с эмулятором/оракулом для таких ROM — вне 12.4.
-- Аппаратные save states CPU/звук/VDP, headless-корпус и производительность 60 fps
-  (бюджеты размера/старта) — этап 12.5; текущая сессия на Dune в Node показывает
-  ~20–30 fps (WASM-ядро, без браузерного профайлинга).
+- Локальный Dune в Node headless с 12.5 держит ~146–159 fps на батч-исполнении (`runNativeHeadless`/`corpus --browser`), см. `knowledge/runtime-performance.md`; браузерный профайлинг (Canvas/WebAudio) не входит в замеры.
 - Точность совпадения кадров Dune с оракулом в браузере не проверялась в 12.4 (эталонная
   сверка остаётся в `oracle`/`equivalence`, dev-only).
 - `program.linked.rom` — локальный производный ROM-образ в Base Pack/сборке; в git и

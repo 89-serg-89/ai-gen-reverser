@@ -32,5 +32,6 @@
 | [audio-hardware.md](audio-hardware.md) | Браузерное звуковое железо Runtime (12.2): `GenesisAudioHardware` (YM2612 + SN76489 + DAC, покадровая синхронизация/захват PCM), AudioWorklet-процессор и клиент, HLE Z80-драйвер (`SoundBank` → регистры), ограничения |
 | [input-regions-saves.md](input-regions-saves.md) | Ввод клавиатуры/геймпада 3/6 кнопок (TH-протокол), регионы NTSC/PAL и тайминг, SRAM картриджа, save states `remake-save-state` v1, reset (12.3) |
 | [native-scenes.md](native-scenes.md) | Сцены `native` в паке, образ ROM `program.linked.rom` в `exact-core`, `NativeCoreSession` (WASM-ядро на браузерной HLE), `?mode=fidelity`/переключатель, byte-проверка ассетов и ограничения (12.4) |
+| [runtime-performance.md](runtime-performance.md) | Производительность точной копии (батч WASM/ленивая синхронизация HLE, 60 fps), `runNativeHeadless` и `?headless=1`, бюджеты размера/старта (`build.json.budgets`, `browser-corpus`), корпус `corpus --browser` (12.5) |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).

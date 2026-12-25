@@ -275,13 +275,48 @@ export class NativeCoreSession {
       stopReason: null,
     };
     this.coreMemory = {
-      read8: (address) => this.machine.read8(address),
-      read16: (address) => this.machine.read16(address),
-      read32: (address) => this.machine.read32(address),
-      write8: (address, value) => this.machine.write8(address, value),
-      write16: (address, value) => this.machine.write16(address, value),
-      write32: (address, value) => this.machine.write32(address, value),
+      read8: (address) => {
+        this.syncMachineTo(this.currentCycles());
+        return this.machine.read8(address);
+      },
+      read16: (address) => {
+        this.syncMachineTo(this.currentCycles());
+        return this.machine.read16(address);
+      },
+      read32: (address) => {
+        this.syncMachineTo(this.currentCycles());
+        return this.machine.read32(address);
+      },
+      write8: (address, value) => {
+        this.syncMachineTo(this.currentCycles());
+        this.machine.write8(address, value);
+      },
+      write16: (address, value) => {
+        this.syncMachineTo(this.currentCycles());
+        this.machine.write16(address, value);
+      },
+      write32: (address, value) => {
+        this.syncMachineTo(this.currentCycles());
+        this.machine.write32(address, value);
+      },
     };
+  }
+
+  /** Этап 12.5: такты, уже исполненные WASM-ядром в текущем батче/шаге. */
+  private currentCycles(): number {
+    return typeof this.core.getCycles === "function"
+      ? this.core.getCycles()
+      : this.state.cycles;
+  }
+
+  /**
+   * Этап 12.5: ленивая досинхронизация HLE-железа до указанного такта. При батч-исполнении
+   * машина продвигается перед каждым обращением к памяти и в конце батча; суммарно это те же
+   * тики, что и при пошаговом исполнении (VDP/таймеры/звук аддитивны).
+   */
+  private syncMachineTo(cycles: number): void {
+    const delta = cycles - this.machine.cycles;
+    if (delta > 0) this.machine.tick(delta);
   }
 
   get frame(): number {
@@ -409,6 +444,11 @@ export class NativeCoreSession {
           this.haltReason = "address-error";
           break;
         }
+        if (state.cycles > 0xffffffff - HLE_INTERRUPT_CYCLES) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
         const record: HleInterruptDelivery = {
           step: state.steps + 1,
           frame: machine.frame,
@@ -437,6 +477,11 @@ export class NativeCoreSession {
         const lineWait = Math.max(1, machine.vdp.cyclesPerLine);
         if (lineWait < delta) delta = lineWait;
         if (!Number.isInteger(delta) || delta < 1) delta = 1;
+        if (state.cycles > 0xffffffff - delta) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
         state.cycles += delta;
         state.steps++;
         machine.tick(delta);
@@ -449,7 +494,63 @@ export class NativeCoreSession {
       const stepsBefore = state.steps;
       state.halted = false;
       state.stopReason = null;
+
+      // Этап 12.5: батч-исполнение compiled-ядра (halt-режим). Батч ограничен ближайшей
+      // границей события VDP/таймера/кадра, а HLE-машина лениво догоняется до тактов WASM
+      // в JS-импортах памяти и в конце батча. Это сохраняет пошаговую семантику прерываний.
+      const canBatch =
+        this.exceptionMode === "halt" && typeof this.core.getCycles === "function";
+      if (canBatch && machine.pendingInterruptLevel() === 0) {
+        const remainingSteps = this.maxStepsPerFrame - stepsThisFrame;
+        let budget = machine.vdp.cyclesUntilNextLineBoundary();
+        const nextTimer = machine.timers.nextEventIn();
+        if (nextTimer !== null && nextTimer < budget) budget = nextTimer;
+        const nextFrame = machine.cyclesUntilNextFrame();
+        if (nextFrame < budget) budget = nextFrame;
+        if (!Number.isInteger(budget) || budget < 1) budget = 1;
+        if (state.cycles + budget >= 0xffffffff) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
+        this.syncMachineTo(state.cycles);
+        this.core.run(this.coreMemory, state, {
+          maxSteps: state.steps + remainingSteps,
+          maxCycles: state.cycles + budget,
+        });
+        if (state.cycles < cyclesBefore) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
+        this.syncMachineTo(state.cycles);
+        const executedBatch = state.steps - stepsBefore;
+        stepsThisFrame += executedBatch > 0 ? executedBatch : 1;
+        if (state.halted) {
+          if (state.stopReason === "stop") {
+            this.stopped = true;
+            state.halted = false;
+            state.stopReason = null;
+            continue;
+          }
+          this.halted = true;
+          this.haltReason = state.stopReason ?? "halted";
+          break;
+        }
+        if (executedBatch === 0) {
+          this.halted = true;
+          this.haltReason = state.stopReason ?? "halted";
+          break;
+        }
+        continue;
+      }
+
       this.core.run(this.coreMemory, state, { maxSteps: state.steps + 1 });
+      if (state.cycles < cyclesBefore) {
+        this.halted = true;
+        this.haltReason = "cycle-overflow";
+        break;
+      }
       const executed = state.steps - stepsBefore;
       const delta = state.cycles - cyclesBefore;
       stepsThisFrame++;
@@ -472,6 +573,11 @@ export class NativeCoreSession {
           if (info) {
             if (delta > 0) machine.tick(delta);
             if (info.extraCycles > 0) {
+              if (state.cycles > 0xffffffff - info.extraCycles) {
+                this.halted = true;
+                this.haltReason = "cycle-overflow";
+                break;
+              }
               state.cycles += info.extraCycles;
               machine.tick(info.extraCycles);
             }
@@ -504,6 +610,11 @@ export class NativeCoreSession {
       if (this.exceptionMode === "vector" && (state.sr & 0x8000) !== 0) {
         const traceFramePc = state.pc >>> 0;
         const traceFromSr = state.sr & 0xffff;
+        if (cyclesBefore > 0xffffffff - 34) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
         state.cycles = cyclesBefore + 34;
         machine.tick(34);
         this.recordException({

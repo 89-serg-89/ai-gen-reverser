@@ -12,6 +12,7 @@ export * from "./core/native-core-wasm.js";
 export * from "./core/native-core-session.js";
 export * from "./remake/native-assets.js";
 export * from "./remake/native-audio.js";
+export * from "./remake/native-headless.js";
 export {
   GenesisAudioHardware,
   Ym2612,

@@ -542,4 +542,47 @@ describe("Этап 8.1: границы монорепозитория", () => {
     const exactCoreSource = fs.readFileSync(path.join(PACKAGE_DIRS.contracts, "src", "exact-core.ts"), "utf8");
     expect(exactCoreSource).toContain("romImage");
   });
+
+  it("12.5: headless/перф/бюджеты и браузерный корпус на своих местах, без Node/DOM в Runtime", () => {
+    const runtimeCore = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "core");
+    const runtimeRemake = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "remake");
+    const extractorOracle = path.join(repoRoot, PACKAGE_DIRS.extractor, "src", "oracle");
+    const builderSrc = path.join(repoRoot, PACKAGE_DIRS.builder, "src");
+    const headlessPath = path.join(runtimeRemake, "native-headless.ts");
+    expect(fs.existsSync(headlessPath), "runtime/remake/native-headless.ts отсутствует").toBe(true);
+    const headlessSource = fs.readFileSync(headlessPath, "utf8");
+    expect(headlessSource).toContain("export function runNativeHeadless");
+    expect(headlessSource).toContain("export const MAX_HEADLESS_FRAMES");
+    expect(headlessSource).not.toMatch(
+      /\b(?:from|import)\s*\(?\s*["'](?:node:|fs|path|crypto|os|child_process|http|https|vm)/,
+    );
+    expect(headlessSource).not.toMatch(/\b(?:document|window|navigator|process|Buffer)\b/);
+    const mainSource = fs.readFileSync(path.join(runtimeRemake, "main.ts"), "utf8");
+    expect(mainSource).toContain("runNativeHeadless");
+    expect(mainSource).toContain("MAX_HEADLESS_FRAMES");
+    expect(mainSource).toContain('params.get("headless") === "1"');
+    expect(mainSource).toContain("getHeadlessReport");
+    // Батч-оптимизация сессии и VDP-граница строки.
+    const sessionSource = fs.readFileSync(path.join(runtimeCore, "native-core-session.ts"), "utf8");
+    expect(sessionSource).toContain("getCycles");
+    expect(sessionSource).toContain("maxCycles");
+    expect(sessionSource).toContain("cycle-overflow");
+    const vdpSource = fs.readFileSync(path.join(runtimeCore, "vdp.ts"), "utf8");
+    expect(vdpSource).toContain("cyclesUntilNextLineBoundary");
+    // Браузерный корпус живёт в Extractor (ROM/компиляция) и использует Runtime headless-драйвер.
+    const browserCorpusSource = fs.readFileSync(
+      path.join(extractorOracle, "browser-corpus.ts"),
+      "utf8",
+    );
+    expect(browserCorpusSource).toContain(
+      'from "@ai-gen-reverser/runtime/remake/native-headless.js"',
+    );
+    expect(browserCorpusSource).toContain("compileLinkedCore");
+    expect(browserCorpusSource).not.toContain("NativeCoreSession");
+    // Бюджеты и runtime-only фильтрация base-core ассетов — в Builder.
+    const buildSource = fs.readFileSync(path.join(builderSrc, "remake-build.ts"), "utf8");
+    expect(buildSource).toContain("DEFAULT_REMAKE_WEB_BUDGETS");
+    expect(buildSource).toContain("evaluateRemakeWebBudgets");
+    expect(buildSource).toContain("withinBudget");
+  });
 });

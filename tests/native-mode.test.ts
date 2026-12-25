@@ -697,12 +697,18 @@ describe("Этап 12.4: экспорт native-сцены, сборка web и �
     writeExactCoreFiles(path.join(gameRoot, "core"), buildScreenRom());
 
     const built = await buildRemakeWeb({ workspaceRoot: ws.root, game: "testgame" });
-    expect(built.manifest.embedded.baseCore?.assets).toBe(6);
+    // Этап 12.5: в runtime.js встраиваются только нужные ядру файлы (exact/linked-core, WASM, ROM),
+    // без тяжёлых program.linked.{json,ts}.
+    expect(built.manifest.embedded.baseCore?.assets).toBe(4);
+    expect(built.manifest.budgets.withinBudget).toBe(true);
+    expect(built.manifest.budgets.actual.runtimeBytes).toBe(built.manifest.runtime.bytes);
     const pack = parseRemakePackJson(
       fs.readFileSync(path.join(gameRoot, "remake", "pack.json"), "utf-8"),
     );
     const runtimeCode = fs.readFileSync(built.absoluteRuntimePath, "utf-8");
     expect(runtimeCode).toContain("data:application/octet-stream;base64,");
+    expect(runtimeCode).not.toContain("program.linked.ts");
+    expect(runtimeCode.length).toBeLessThan(2 * 1024 * 1024);
 
     const fidelity = await startHeadlessRemake({
       bundle: { pack, assets: {} },
@@ -759,6 +765,54 @@ describe("Этап 12.4: экспорт native-сцены, сборка web и �
       fidelity.dispose();
     }
 
+    // Этап 12.5: headless-режим (?headless=1&frames=3) исполняет ядро синхронно без RAF/Canvas
+    // и отдаёт детерминированный отчёт через __remakeDebug.getHeadlessReport().
+    const headlessMode = await startHeadlessRemake({
+      bundle: { pack, assets: {} },
+      code: runtimeCode,
+      search: "?headless=1&frames=3",
+    });
+    try {
+      expect(headlessMode.getError()).toBe("");
+      expect(headlessMode.pendingFrames()).toBe(0); // RAF не планируется — режим без анимационного цикла
+      expect(headlessMode.debug().isHeadless?.()).toBe(true);
+      expect(headlessMode.debug().getMode?.()).toBe("fidelity");
+      const report = headlessMode.debug().getHeadlessReport?.();
+      expect(report).toMatchObject({ framesRun: 3, halted: false, stopReason: "frame-limit" });
+      expect(typeof (report?.final as { sha256?: unknown } | undefined)?.sha256).toBe("string");
+      expect(headlessMode.getStatus()).toContain("Headless: testgame");
+      expect(headlessMode.requests.fetches).toEqual([]);
+      const secondHeadless = await startHeadlessRemake({
+        bundle: { pack, assets: {} },
+        code: runtimeCode,
+        search: "?headless=1&frames=3",
+      });
+      try {
+        expect(
+          (secondHeadless.debug().getHeadlessReport?.()?.final as { sha256?: string }).sha256,
+        ).toBe((report?.final as { sha256?: string }).sha256);
+      } finally {
+        secondHeadless.dispose();
+      }
+      // Некорректный frames — ошибка в отчёте headless-режима, а не зависание.
+      const badHeadless = await startHeadlessRemake({
+        bundle: { pack, assets: {} },
+        code: runtimeCode,
+        search: "?headless=1&frames=0",
+      });
+      try {
+        expect(badHeadless.debug().getHeadlessReport?.()).toMatchObject({
+          error: expect.stringMatching(/headless frames/),
+        });
+        expect(badHeadless.getStatus()).toContain("Headless недоступен");
+        expect(badHeadless.getError()).toMatch(/headless frames/);
+      } finally {
+        badHeadless.dispose();
+      }
+    } finally {
+      headlessMode.dispose();
+    }
+
     // По умолчанию — ремейк; переключатель fidelity/remake работает через debug API.
     const toggled = await startHeadlessRemake({
       bundle: { pack, assets: {} },
@@ -797,6 +851,19 @@ describe("Этап 12.4: экспорт native-сцены, сборка web и �
       assets[asset.path] = `data:${asset.mediaType};base64,${fs.readFileSync(file).toString("base64")}`;
     }
     const code = await buildRemakeRuntimeCode({ pack: exported.pack, assets });
+    const headlessNoCore = await startHeadlessRemake({
+      bundle: { pack: exported.pack, assets },
+      code,
+      search: "?headless=1&frames=1",
+    });
+    try {
+      expect(headlessNoCore.debug().getHeadlessReport?.()).toMatchObject({
+        error: expect.stringMatching(/missing/),
+      });
+      expect(headlessNoCore.getStatus()).toContain("Headless недоступен");
+    } finally {
+      headlessNoCore.dispose();
+    }
     const headless = await startHeadlessRemake({
       bundle: { pack: exported.pack, assets },
       code,

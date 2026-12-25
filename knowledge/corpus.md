@@ -27,16 +27,17 @@ node dist/index.js corpus --no-synthetic --manifest workspace/corpus.json --outp
 
 `corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local]
 [--rom path] [--manifest file] [--oracle] [--no-cache] [--cache-dir path]
-[--output path] [--artifacts dir] [--trace] [--oracle-frames]`
+[--output path] [--artifacts dir] [--trace] [--oracle-frames]
+[--browser] [--audio] [--max-startup-ms ms] [--max-frame-ms ms]`
 
 - `--frames` — 1..600 (по умолчанию 30); для синтетики создаёт ввод на кадре
   `floor(frames/3)`, для файловых записей это значение по умолчанию.
 - `--synthetic` (по умолчанию включён) — четыре встроенных 68k-программы:
   `boot-only` (CPU крутится, display выключен → `starts`/`no-display`),
   `menu-only` (статический VDP-экран → `menu`/`no-gameplay`),
-  `menu-gameplay` (статический экран, по `a` на кадре `floor(frames/3)` —
-  смена цвета 0 каждый кадр → `gameplay`), `fatal-stop` (`STOP #$2700` →
-  `failed`/`fatal-stop`).
+  `menu-gameplay` (статический экран, по `b` на кадре `floor(frames/3)` —
+  смена цвета 0 каждый кадр → `gameplay`; кнопка `B` видна HLE-паду при TH=1),
+  `fatal-stop` (`STOP #$2700` → `failed`/`fatal-stop`).
 - `--include-local` — рекурсивно находит `*.gen|bin|md|smd` в `workspace/roms/`
   (без скрытых каталогов), id `local-<путь>`, `kind: "local"`.
 - `--rom` — добавить ROM из workspace (id `rom-<basename>`), можно повторять.
@@ -55,6 +56,13 @@ node dist/index.js corpus --no-synthetic --manifest workspace/corpus.json --outp
   оракула для эталонных PNG `oracle-frame-<frame>.png` в тех же вехах и, при
   `--trace`, `oracle-trace.json`.
 - `--output path` — JSON-отчёт только внутри `workspace/extracted/` (`.json`).
+- `--browser` (12.5) — прогон через браузерный рантайм точной копии (headless):
+  `compileLinkedCore` + `runNativeHeadless` вместо эмулятора, отчёт `browser-corpus` v1
+  с той же классификацией и бюджетами старта/кадра (`--max-startup-ms`/`--max-frame-ms`,
+  по умолчанию 2000 мс и 1000/60 мс), `--audio` добавляет PCM-дайджест. Несовместим с
+  `--oracle`/`--no-cache`/`--cache-dir`/`--artifacts`/`--trace`/`--oracle-frames`;
+  `--audio`/`--max-*-ms` требуют `--browser`. Формат и ограничения —
+  `knowledge/runtime-performance.md`.
 - Код возврата 0 при любом распределении стадий (это диагностика), 1 — ошибка
   опций/путей/чтения/записи или недоступный оракул при `--oracle`.
 

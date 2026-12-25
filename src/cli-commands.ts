@@ -51,7 +51,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     group: "start",
     details: [
       "Собирает «Base + Project», встраивает пак и ассеты (data URL) в самодостаточные `remake/web/{index.html, runtime.js, build.json}` — запускается без Node, сервера, ROM и сети. `--project <path>` — явный файл проекта (по умолчанию `remake/project.json`). `--serve` поднимает локальный предпросмотр через web-сервер (URL `/remake/<game>/`).",
-      "`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` и `runtime`.",
+      "`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` (для native-сцены `embedded.baseCore` без тяжёлых IR/TS исходников ядра), `runtime`/`index` и `budgets` (лимиты/факт/`withinBudget`/нарушения; превышение — warning `Web build budget exceeded`).",
     ],
     examples: [
       "build-remake dune",
@@ -77,7 +77,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     group: "start",
     details: [
       "Экспортирует актуальный Remake Pack, собирает `dist/web/{index.html,runtime.js}` через `scripts/build-web.mjs` и открывает страницу в браузере. `--no-open` или `REMAKE_NO_OPEN=1` — только собрать и напечатать путь. Без `game` выбирается единственная извлечённая игра с `manifest.json`.",
-      "`dist/web/index.html?demo=1` проигрывает скриптованный демо-реплей (title → menu → mission → победа).",
+      "`dist/web/index.html?demo=1` проигрывает скриптованный демо-реплей (title → menu → mission → победа). `?mode=fidelity` включает точную копию (exact-core), `?headless=1&frames=N` — синхронный headless-прогон без Canvas/RAF (`__remakeDebug.getHeadlessReport()`).",
     ],
     examples: ["play", "play dune --no-open"],
   },
@@ -463,16 +463,18 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
   },
   {
     name: "corpus",
-    usage: "corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--oracle] [--no-cache] [--cache-dir <path>] [--output <path>] [--artifacts <dir>] [--trace] [--oracle-frames]",
-    summary: "Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры",
+    usage: "corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local] [--rom <path>] [--manifest <file>] [--oracle] [--no-cache] [--cache-dir <path>] [--output <path>] [--artifacts <dir>] [--trace] [--oracle-frames] [--browser] [--audio] [--max-startup-ms <ms>] [--max-frame-ms <ms>]",
+    summary: "Корпусный прогон ROM: классификация starts/menu/gameplay/failed, опционально оракул, HardwareTrace и эталонные кадры; --browser — через браузерное точное ядро (headless) с бюджетами старта/fps",
     group: "oracle",
     details: [
       "По умолчанию гоняет встроенную синтетику (4 ROM: `boot-only`/`menu-only`/`menu-gameplay`/`fatal-stop`); `--include-local` сканирует `workspace/roms/**/*.{gen,bin,md,smd}`; `--manifest`/`--rom` только внутри `workspace/`. Каждая запись прогоняется через `runM68kEmulator` с покадровыми VDP-кадрами и классифицируется эвристикой: `starts` (CPU дошёл до кадра без фатальной остановки), `menu` (стабильный видимый экран или смена кадра после ввода), `gameplay` (устойчивая динамика после меню в окне события ввода).",
       "`--oracle` сравнивает с оракулом (`runDifferentialBench`, требует установленного оракула); `--artifacts <dir>` (только внутри `workspace/extracted/`) сохраняет PNG кадров-вех, `--trace` — `HardwareTrace` (`emulator-trace.json`/`oracle-trace.json`), `--oracle-frames` — отдельный прогон оракула с эталонными кадрами. `--output` — только в `workspace/extracted/`. Код 0 при любых стадиях, 1 — ошибки опций/путей/оракула. Подробности — `knowledge/corpus.md`.",
+      "`--browser` (этап 12.5) прогоняет те же записи через браузерный рантайм точной копии без DOM (`compileLinkedCore` + `runNativeHeadless`, отчёт `browser-corpus` v1): классификация та же, плюс `performance { startupMs, msPerFrame, fps, budgets }` с бюджетами по умолчанию `maxStartupMs 2000`, `maxFrameMs 1000/60` (переопределяются `--max-startup-ms`/`--max-frame-ms`), `--audio` добавляет PCM-дайджест. `--audio`/`--max-*-ms` требуют `--browser`; `--browser` несовместим с `--oracle`/`--no-cache`/`--trace`/`--oracle-frames`/`--cache-dir`/`--artifacts`. Превышения бюджета печатаются (`Warning:`) и попадают в `warnings` записи и агрегированные `warnings` отчёта. Подробности — `knowledge/runtime-performance.md`.",
     ],
     examples: [
       "corpus --frames 24 --output extracted/corpus/synthetic.json",
       "corpus --no-synthetic --include-local --frames 60 --oracle --artifacts extracted/corpus/local --trace --oracle-frames --output extracted/corpus/local-report.json",
+      "corpus --browser --frames 30 --output extracted/corpus/browser.json",
     ],
   },
 

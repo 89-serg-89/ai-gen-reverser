@@ -29,6 +29,7 @@ import { renderLevelFrame } from "./level-renderer.js";
 import { loadNativeCoreAssets } from "./native-assets.js";
 import { loadNativeCoreWasm } from "../core/native-core-wasm.js";
 import { NativeCoreSession } from "../core/native-core-session.js";
+import { MAX_HEADLESS_FRAMES, runNativeHeadless } from "./native-headless.js";
 import { drawVdpFrameToCanvas } from "../core/vdp.js";
 import { attachNativeAudioOutput, type NativeAudioOutput } from "./native-audio.js";
 import {
@@ -110,6 +111,75 @@ async function boot(): Promise<void> {
   }
   const titleScene = resolveScene(pack);
   const nativeScene = pack.scenes.find((scene) => scene.kind === "native" && scene.native) ?? null;
+  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+
+  // Этап 12.5: headless-режим (`?headless=1&frames=N`) — синхронный прогон точной копии
+  // без Canvas/RAF/загрузки ремейк-UI; результат доступен через `__remakeDebug.getHeadlessReport()`.
+  if (params.get("headless") === "1") {
+    headingElement.textContent = pack.title ?? `Remake: ${pack.game}`;
+    document.title = `${pack.title ?? pack.game} — Headless`;
+    let report: Record<string, unknown> & { error?: string };
+    try {
+      if (!nativeScene?.native) throw new Error("в паке нет сцены native");
+      const framesRaw = params.get("frames") ?? "60";
+      if (!/^\d+$/.test(framesRaw)) {
+        throw new Error(`headless frames must be an integer in 1..${MAX_HEADLESS_FRAMES}`);
+      }
+      const frames = Number(framesRaw);
+      if (frames < 1 || frames > MAX_HEADLESS_FRAMES) {
+        throw new Error(`headless frames must be an integer in 1..${MAX_HEADLESS_FRAMES}`);
+      }
+      const loaded = loadNativeCoreAssets(nativeScene.native, store);
+      const headless = runNativeHeadless({
+        rom: loaded.rom,
+        wasm: loaded.wasm,
+        frames,
+        region: nativeScene.native.region,
+        controller: nativeScene.native.controller,
+        exceptionMode: nativeScene.native.exceptionMode,
+        ...(nativeScene.native.entryAddress !== undefined
+          ? { entryPoint: nativeScene.native.entryAddress }
+          : {}),
+        ...(nativeScene.native.maxFrames !== undefined
+          ? { maxFrames: nativeScene.native.maxFrames }
+          : {}),
+        // Headless-режим не рисует Canvas и не отдаёт звук: дайджесты всех кадров и PCM
+        // отключаются (final-хеш считается всегда); `audio=1` включает PCM-дайджест,
+        // если сцена не запретила `captureAudio`.
+        digest: "none",
+        captureAudio: params.get("audio") === "1" && nativeScene.native.captureAudio !== false,
+        now: () => performance.now(),
+      });
+      report = { ...(headless as unknown as Record<string, unknown>) };
+      statusElement.textContent = `Headless: ${pack.game} · frames ${headless.framesRun} · ${
+        headless.halted ? `halted: ${headless.stopReason}` : "ok"
+      } · final ${headless.final?.sha256.slice(0, 12) ?? "—"}`;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      report = { error: message };
+      statusElement.textContent = `Headless недоступен: ${message}`;
+    }
+    const headlessDebug = {
+      version: 1,
+      demoMode: false,
+      isHeadless: () => true,
+      getMode: () => "fidelity",
+      setMode: () => false,
+      getHeadlessReport: () => report,
+      getNativeState: () => report,
+      getSnapshot: () => null,
+      getPhase: () => "boot",
+      getEvents: () => [],
+      getStatus: () => statusElement.textContent ?? "",
+      getError: () => (typeof report.error === "string" ? report.error : ""),
+      getFixedSteps: () => Number(report.framesRun ?? 0),
+      getLogicState: () => null,
+      getAudioState: () => null,
+      getModsState: () => null,
+    };
+    (window as unknown as { __remakeDebug?: typeof headlessDebug }).__remakeDebug = headlessDebug;
+    return;
+  }
 
   // Фоновые изображения всех сцен пака (title/menu/level-background).
   const images = new Map<string, HTMLImageElement>();
@@ -266,7 +336,6 @@ async function boot(): Promise<void> {
   });
 
   // Этап 12.4: переключатель режимов fidelity (точная копия) / remake (ремейк).
-  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
   const demoMode = params.get("demo") === "1";
   const modeButton = document.getElementById("mode-button") as HTMLButtonElement | null;
   let mode: "remake" | "fidelity" = "remake";
@@ -417,6 +486,8 @@ async function boot(): Promise<void> {
   const debugApi = {
     version: 1,
     demoMode,
+    isHeadless: () => false,
+    getHeadlessReport: () => null,
     getMode: () => mode,
     setMode: (next: string) => setMode(next),
     getNativeState: () =>
