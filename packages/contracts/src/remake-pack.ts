@@ -3,6 +3,10 @@
 
 import { z } from "zod";
 import { remakeModsSchema } from "./mods.js";
+import {
+  functionContractSchema,
+  matchFunctionTarget,
+} from "./function-contracts.js";
 
 export const REMAKE_PACK_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_REMAKE_VIEWPORT = { width: 320, height: 224 } as const;
@@ -31,6 +35,8 @@ export const remakeBindingSchema = z.object({
 });
 export type RemakeBinding = z.output<typeof remakeBindingSchema>;
 
+
+
 /** Простой идентификатор для сцен/палитр/треков/функций (без пробелов и спецсимволов). */
 const identifierSchema = z
   .string()
@@ -54,6 +60,23 @@ const assetPathSchema = z
   .min(1)
   .max(512)
   .refine(isSafeRemakeAssetPath, "must be a safe relative POSIX asset path");
+
+/**
+ * Этап 13.3: действующая замена функции игры (из слоя Project `overrides`).
+ * Запись связывает стабильную цель/имя/адрес, заменяющий ассет и контракт
+ * (входы/выходы/регистры/память), проверенный при сборке.
+ */
+export const remakeOverrideSchema = z.object({
+  id: stableIdSchema,
+  targetId: stableIdSchema,
+  name: z.string().min(1).max(128),
+  address: hexAddressSchema,
+  asset: assetPathSchema,
+  signature: z.string().min(1).max(256).optional(),
+  contract: functionContractSchema,
+  description: z.string().min(1).max(512).optional(),
+});
+export type RemakeOverride = z.output<typeof remakeOverrideSchema>;
 
 const assetKindSchema = z.enum([
   "title-screen",
@@ -576,6 +599,8 @@ const remakePackBaseSchema = z.object({
   mods: remakeModsSchema.optional(),
   /** Этап 13.2: действующие привязки представления/звука (из markups/project bindings). */
   bindings: z.array(remakeBindingSchema).optional(),
+  /** Этап 13.3: действующие замены функций (из слоя Project overrides). */
+  overrides: z.array(remakeOverrideSchema).optional(),
   assets: z.array(remakeAssetSchema).default([]),
   warnings: z.array(z.string()).default([]),
 });
@@ -690,6 +715,31 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
   requireAsset(pack.logic.program, "logic.program");
   requireAsset(pack.logic.gameplay, "logic.gameplay");
+
+  // Этап 13.3: overrides проверяются по ассетам и функциям пакета.
+  if (pack.overrides) {
+    assertUniqueIds(pack.overrides.map((entry) => entry.id), "override id", issues, "overrides");
+    const overrideTargets = new Set<string>();
+    pack.overrides.forEach((entry, index) => {
+      const label = `overrides[${index}]`;
+      requireAsset(entry.asset, `${label}.asset`);
+      const matches = pack.logic.functions.filter(
+        (fn) => matchFunctionTarget(fn, entry.targetId) || matchFunctionTarget(fn, entry.name),
+      );
+      if (matches.length === 0) {
+        issues.push(
+          `${label}.targetId: function '${entry.targetId}' is not declared in logic.functions[]`,
+        );
+      } else if (!matches.some((fn) => matchFunctionTarget(fn, entry.address))) {
+        issues.push(`${label}.address: address '${entry.address}' does not match function '${entry.targetId}'`);
+      }
+      const key = `${entry.name.toLowerCase()}|${entry.address.toLowerCase()}`;
+      if (overrideTargets.has(key)) {
+        issues.push(`${label}.targetId: duplicate override for function '${entry.name}' at ${entry.address}`);
+      }
+      overrideTargets.add(key);
+    });
+  }
 
   if (pack.mods) {
     assertUniqueIds(pack.mods.hooks.map((hook) => hook.id), "mod hook id", issues, "mods.hooks");

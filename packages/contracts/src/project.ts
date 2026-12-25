@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { BASE_PACK_SCHEMA_VERSION, stableIdSchema, type BasePack } from "./base-pack.js";
 import { CONTENT_HASH_PATTERN, computeContentHash, computeElementContentHash } from "./content-hash.js";
+import { functionContractSchema, overrideTraceSampleSchema } from "./function-contracts.js";
 
 export const PROJECT_SCHEMA_VERSION = 1 as const;
 
@@ -295,17 +296,17 @@ export const projectHookChangeSchema = z.union([
 // overrides: замена функции игры реализацией с тем же контрактом
 // ---------------------------------------------------------------------------
 
-const overrideContractSchema = z.object({
-  inputs: z.array(z.string().min(1)).default([]),
-  outputs: z.array(z.string().min(1)).default([]),
-  preservesMemory: z.boolean().optional(),
-});
-
 const overridePayloadSchema = z.object({
   code: z.string().min(1).optional(),
   asset: assetPathSchema.optional(),
+  /** Необязательные имя/адрес цели (альтернатива targetId `function:<name|address>`). */
+  name: z.string().min(1).max(128).optional(),
+  address: z.string().regex(/^0x[0-9a-fA-F]{1,8}$/).optional(),
   signature: z.string().min(1).max(256).optional(),
-  contract: overrideContractSchema.optional(),
+  /** Этап 13.3: контракт функции (входы/выходы/регистры/память). */
+  contract: functionContractSchema.optional(),
+  /** Наблюдения трассы для проверки контракта override при сборке. */
+  traces: z.array(overrideTraceSampleSchema).default([]),
   description: z.string().min(1).max(512).optional(),
 });
 

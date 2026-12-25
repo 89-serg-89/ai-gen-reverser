@@ -15,6 +15,7 @@ import {
   computeContentHash,
   computeElementContentHash,
 } from "./content-hash.js";
+import { functionContractSchema } from "./function-contracts.js";
 
 export const BASE_PACK_SCHEMA_VERSION = 2 as const;
 
@@ -221,6 +222,8 @@ export const basePackFunctionSchema = z.object({
   signature: z.string().min(1).optional(),
   implementation: z.enum(["native", "open", "override", "unresolved"]).default("unresolved"),
   openLogicId: stableIdSchema.optional(),
+  /** Этап 13.3: контракт функции (входы/выходы/регистры/память) для проверки overrides. */
+  contract: functionContractSchema.optional(),
   description: z.string().min(1).optional(),
   signatures: z.array(z.string()).default([]),
   source: basePackMarkupSourceSchema.optional(),
@@ -1011,7 +1014,7 @@ export function buildBasePackFromRemakePack(
         (typeof address === "string" ? functionByAddress.get(address) : undefined);
       if (target !== undefined && typeof target.id === "string") {
         idRemap.set(raw.id, target.id);
-        const knownKeys = ["description", "signature", "source", "confidence"] as const;
+        const knownKeys = ["description", "signature", "source", "confidence", "contract"] as const;
         for (const key of knownKeys) {
           if (target[key] === undefined && raw[key] !== undefined) target[key] = raw[key];
         }
@@ -1048,7 +1051,7 @@ export function buildBasePackFromRemakePack(
         address: typeof address === "string" ? address : raw.address,
         implementation,
       };
-      for (const keyName of ["description", "signature", "source", "confidence", "evidence", "openLogicId"] as const) {
+      for (const keyName of ["description", "signature", "source", "confidence", "evidence", "openLogicId", "contract"] as const) {
         if (raw[keyName] === undefined) delete fn[keyName];
       }
       delete fn.openLogicId;

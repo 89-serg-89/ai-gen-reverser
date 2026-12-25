@@ -37,8 +37,17 @@ import {
   type RemakeAsset,
   type RemakeBinding,
   type RemakeLogicFunction,
+  type RemakeOverride,
   type RemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
+import {
+  checkFunctionContractCompatibility,
+  inferFunctionContractFromSource,
+  matchFunctionTarget,
+  normalizeFunctionContract,
+  verifyOverrideTraces,
+  type FunctionContract,
+} from "@ai-gen-reverser/contracts/function-contracts.js";
 import type { RemakeModHook } from "@ai-gen-reverser/contracts/mods.js";
 import { isInside } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
@@ -67,6 +76,8 @@ export interface RemakeAssemblyReport {
     bindings: Array<Record<string, unknown>>;
     hooks: Array<Record<string, unknown>>;
   };
+  /** Этап 13.3: действующие override-записи с проверенными контрактами. */
+  overrides: RemakeOverride[];
 }
 
 export interface AssembleRemakePackResult {
@@ -781,16 +792,28 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     }
   };
 
-  const resolveFunctionAssetPath = (targetId: string): string => {
-    const slug = parseLogicFunctionName(targetId);
-    const markupFn = base.markup.functions.find(
-      (fn) => fn.id === targetId || fn.key === slug,
+  type OverridePayload = Extract<ProjectOverrideChange, { op: "replace" }>["override"];
+  const overrideTargets = (targetId: string, payload?: OverridePayload): string[] => {
+    const values = [targetId];
+    if (payload?.name !== undefined) values.push(payload.name);
+    if (payload?.address !== undefined) values.push(payload.address);
+    return values;
+  };
+
+  const findMarkupFunction = (targetId: string, payload?: OverridePayload) =>
+    base.markup.functions.find((fn) =>
+      overrideTargets(targetId, payload).some((target) => matchFunctionTarget(fn, target)),
     );
+
+  const resolveFunctionAssetPath = (targetId: string, payload?: OverridePayload): string => {
+    const slug = parseLogicFunctionName(targetId);
+    const markupFn = findMarkupFunction(targetId, payload);
     const openFn = markupFn?.openLogicId
       ? base.openLogic.functions.find((fn) => fn.id === markupFn.openLogicId)
       : base.openLogic.functions.find((fn) => fn.functionId === markupFn?.id);
     const logicFn = pack.logic.functions.find(
       (fn) =>
+        overrideTargets(targetId, payload).some((target) => matchFunctionTarget(fn, target)) ||
         (markupFn && fn.name === markupFn.name) ||
         fn.name === slug ||
         (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
@@ -807,13 +830,15 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     assetPath: string,
     description?: string,
     signatures?: string[],
+    payload?: OverridePayload,
   ): RemakeLogicFunction | undefined => {
     const slug = parseLogicFunctionName(targetId);
-    const markupFn = base.markup.functions.find(
-      (fn) => fn.id === targetId || fn.key === slug,
-    );
+    const markupFn = findMarkupFunction(targetId, payload);
     let entry = pack.logic.functions.find(
       (fn) =>
+        matchFunctionTarget(fn, targetId) ||
+        (payload?.name !== undefined && matchFunctionTarget(fn, payload.name)) ||
+        (payload?.address !== undefined && matchFunctionTarget(fn, payload.address)) ||
         (markupFn && fn.name === markupFn.name) ||
         fn.name === slug ||
         (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
@@ -846,10 +871,51 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
 
   const applyOverrideChange = (change: ProjectOverrideChange): void => {
     if (change.op === "remove") {
-      warnings.push(`overrides: remove for '${change.targetId}' has no effect on a base without overrides`);
+      const before = (pack.overrides ?? []).length;
+      if (pack.overrides) {
+        pack.overrides = pack.overrides.filter(
+          (entry) =>
+            entry.id !== change.targetId &&
+            !matchFunctionTarget(entry, change.targetId) &&
+            !matchFunctionTarget(entry, change.targetId.slice("function:".length)),
+        );
+        if (pack.overrides.length === 0) delete pack.overrides;
+      }
+      if ((pack.overrides?.length ?? 0) === before) {
+        warnings.push(`overrides: remove for '${change.targetId}' has no effect on a base without overrides`);
+      }
       return;
     }
     const payload = change.override;
+    const markupFn = findMarkupFunction(change.targetId, payload);
+    const existingLogicFn = pack.logic.functions.find(
+      (fn) =>
+        overrideTargets(change.targetId, payload).some((target) => matchFunctionTarget(fn, target)) ||
+        (markupFn && fn.name === markupFn.name) ||
+        (markupFn && fn.address.toLowerCase() === markupFn.address.toLowerCase()),
+    );
+    if (!markupFn && !existingLogicFn) {
+      throw new RemakeAssemblyError(
+        `Cannot apply override to '${change.targetId}': function is not described in base markup or logic`,
+      );
+    }
+    const targetName =
+      payload.name ?? markupFn?.name ?? existingLogicFn?.name ?? parseLogicFunctionName(change.targetId);
+    const targetAddress = payload.address ?? markupFn?.address ?? existingLogicFn?.address;
+    if (targetAddress === undefined) {
+      throw new RemakeAssemblyError(
+        `Cannot apply override to '${change.targetId}': function address is unknown`,
+      );
+    }
+
+    const slug = parseLogicFunctionName(change.targetId);
+    const openFn = markupFn?.openLogicId
+      ? base.openLogic.functions.find((fn) => fn.id === markupFn.openLogicId)
+      : base.openLogic.functions.find((fn) => fn.functionId === markupFn?.id);
+    const baseAssetPath = existingLogicFn?.asset ?? openFn?.asset;
+    const baseSource =
+      baseAssetPath !== undefined ? files.get(baseAssetPath)?.toString("utf-8") : undefined;
+
     let assetPath: string;
     if (payload.asset !== undefined) {
       if (!isSafeRemakeAssetPath(payload.asset) || !findAssetByPath(payload.asset)) {
@@ -860,27 +926,109 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
       assetPath = payload.asset;
     } else {
       try {
-        assetPath = resolveFunctionAssetPath(change.targetId);
+        assetPath = resolveFunctionAssetPath(change.targetId, payload);
       } catch (error) {
         if (payload.code === undefined) throw error;
         // Функция есть в разметке базы, но у неё ещё нет открытой реализации — создаём TS-ассет.
-        const slug = parseLogicFunctionName(change.targetId).replace(/[^A-Za-z0-9._-]/g, "_");
-        if (slug.length === 0) throw error;
-        assetPath = `assets/logic/${slug}.ts`;
+        const fileBase = targetName.replace(/[^A-Za-z0-9._-]/g, "_");
+        if (fileBase.length === 0) throw error;
+        assetPath = `assets/logic/${fileBase}.ts`;
       }
     }
     if (payload.code !== undefined) {
       const existing = findAssetByPath(assetPath);
-      ensureAsset(assetPath, existing?.asset.kind ?? "logic", existing?.asset.mediaType ?? "text/plain", Buffer.from(payload.code, "utf-8"));
+      ensureAsset(
+        assetPath,
+        existing?.asset.kind ?? "logic",
+        existing?.asset.mediaType ?? "text/plain",
+        Buffer.from(payload.code, "utf-8"),
+      );
     } else if (!findAssetByPath(assetPath)) {
       throw new RemakeAssemblyError(`Override '${change.id}' asset is missing: ${assetPath}`);
     }
+    const overrideSource = files.get(assetPath)?.toString("utf-8");
+
+    // Этап 13.3: контракт базовой функции (явный из разметки или выведенный из
+    // открытой реализации) и контракт override (или унаследованный от базы).
+    let baseContractRaw: unknown = markupFn?.contract;
+    if (baseContractRaw === undefined && baseSource !== undefined) {
+      const inferred = inferFunctionContractFromSource(baseSource, targetName, markupFn?.signature);
+      if (inferred !== undefined) baseContractRaw = inferred;
+    }
+    const baseContract: FunctionContract | undefined =
+      baseContractRaw !== undefined ? normalizeFunctionContract(baseContractRaw) : undefined;
+    const overrideContract = normalizeFunctionContract(payload.contract ?? baseContractRaw ?? {});
+    if (payload.signature !== undefined && overrideContract.signature === undefined) {
+      overrideContract.signature = payload.signature;
+    }
+    if (baseContract !== undefined) {
+      const compatibility = checkFunctionContractCompatibility(baseContract, overrideContract, {
+        functionName: targetName,
+        ...(overrideSource !== undefined ? { source: overrideSource } : {}),
+        ...(payload.signature !== undefined ? { signature: payload.signature } : {}),
+      });
+      if (!compatibility.ok) {
+        throw new RemakeAssemblyError(
+          `Override '${change.id}' for '${targetName}' is incompatible with base contract: ${compatibility.issues.join("; ")}`,
+        );
+      }
+      for (const warning of compatibility.warnings) {
+        warnings.push(`overrides: ${change.id}: ${warning}`);
+      }
+    } else if (overrideSource !== undefined) {
+      // Даже без контракта базы проверяем, что код экспортирует нужную функцию.
+      const compatibility = checkFunctionContractCompatibility({}, overrideContract, {
+        functionName: targetName,
+        source: overrideSource,
+      });
+      const relevant = compatibility.issues.filter((issue) => !issue.startsWith("missing base"));
+      if (relevant.length > 0) {
+        throw new RemakeAssemblyError(
+          `Override '${change.id}' for '${targetName}' is invalid: ${relevant.join("; ")}`,
+        );
+      }
+    }
+    const traces = payload.traces ?? [];
+    if (traces.length > 0) {
+      const traceCheck = verifyOverrideTraces(overrideContract, traces);
+      if (!traceCheck.ok) {
+        throw new RemakeAssemblyError(
+          `Override '${change.id}' for '${targetName}' failed trace check: ${traceCheck.issues.join("; ")}`,
+        );
+      }
+      for (const warning of traceCheck.warnings) {
+        warnings.push(`overrides: ${change.id}: ${warning}`);
+      }
+    }
+
     ensureLogicFunctionEntry(
       change.targetId,
       assetPath,
       payload.description,
       payload.signature ? [payload.signature] : undefined,
+      payload,
     );
+    const overrideEntry: RemakeOverride = {
+      id: change.targetId,
+      targetId: change.targetId,
+      name: targetName,
+      address: targetAddress,
+      ...(payload.signature !== undefined ? { signature: payload.signature } : {}),
+      asset: assetPath,
+      contract: overrideContract,
+      ...(payload.description !== undefined ? { description: payload.description } : {}),
+    };
+    const overrides = pack.overrides ?? [];
+    const existingIndex = overrides.findIndex(
+      (entry) =>
+        entry.id === overrideEntry.id ||
+        entry.targetId === overrideEntry.targetId ||
+        (entry.name === overrideEntry.name &&
+          entry.address.toLowerCase() === overrideEntry.address.toLowerCase()),
+    );
+    if (existingIndex >= 0) overrides[existingIndex] = overrideEntry;
+    else overrides.push(overrideEntry);
+    pack.overrides = overrides;
   };
 
   /**
@@ -1301,6 +1449,7 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
         bindings: [...markupBindings.values()],
         hooks: [...markupHooks.values()],
       },
+      overrides: validated.overrides ?? [],
     },
   };
 }

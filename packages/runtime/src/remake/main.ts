@@ -51,6 +51,7 @@ import {
   createPresentationBindings,
   resolveLevelPaletteOverride,
 } from "./presentation-bindings.js";
+import { createFunctionOverrides } from "./function-overrides.js";
 
 function elementById<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -120,6 +121,14 @@ async function boot(): Promise<void> {
   for (const warning of presentation.warningsList()) {
     console.warn(`Bindings: ${warning}`);
   }
+  // Этап 13.3: реестр overrides функций (разрешение по ID/имени/адресу и контракт).
+  const overrideWarnings: string[] = [];
+  const functionOverrides = createFunctionOverrides(pack.overrides, { warnings: overrideWarnings });
+  const overridesState = (): Record<string, unknown> => ({
+    summary: functionOverrides.summary(),
+    traces: functionOverrides.traceState(),
+    warnings: functionOverrides.warningsList(),
+  });
   const titleScene = resolveScene(pack);
   const nativeScene = pack.scenes.find((scene) => scene.kind === "native" && scene.native) ?? null;
   const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
@@ -193,6 +202,7 @@ async function boot(): Promise<void> {
         summary: presentation.summary(),
         warnings: presentation.warningsList(),
       }),
+      getOverridesState: () => overridesState(),
     };
     (window as unknown as { __remakeDebug?: typeof headlessDebug }).__remakeDebug = headlessDebug;
     return;
@@ -579,6 +589,7 @@ async function boot(): Promise<void> {
       summary: presentation.summary(),
       warnings: presentation.warningsList(),
     }),
+    getOverridesState: () => overridesState(),
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
 
