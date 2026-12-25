@@ -280,6 +280,21 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     examples: [`data-map ${ROM_EXAMPLE}`],
   },
   {
+    name: "mutability-markup",
+    usage: "mutability-markup <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--id <id>] [--name <name>] [--no-trace] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-trace-records n] [--region ntsc|pal] [--max-functions n] [--max-bindings n] [--max-events n] [--max-hooks n]",
+    summary: "Разметка изменяемости: сущности/функции, привязки адресов памяти (игрок/камера/HP/инвентарь), события и точки-хуки (в т.ч. по трассам для неразобранных игр)",
+    group: "analysis",
+    details: [
+      "Строит отчёт `mutability-markup` v1: из ручного `--game-config`/`--gameplay` (gameplay.json) берёт сущности/функции/известные адреса/таблицы/константы/точки входа, из `code-map` — имена и функции, из трасс встроенного эмулятора (`memoryTrace` RAM-чтений/записей с сайтами инструкций, fuzz-входы) — функции и привязки RAM-адресов; стек (окно от initial SSP) исключается. Роли памяти (`player`/`camera`/`hp`/`inventory`/`score`/`timer`/`input`/`state`/`other`) выводятся из имён конфига/функций-сайтов; события (`input`/`frame`/`vblank`/… ) и точки-хуки — из сигналов ввода/VBlank/циклов и белого списка `MOD_HOOK_REGISTRY`.",
+      "`--no-trace` отключает эмулятор (только конфиг + статическая `code-map`; несовместим с `--iterations/--frames/--seed/--max-steps/--max-trace-records/--region`). По умолчанию трасса включена: `iterations=2`, `frames=4`, `seed=0x5eed1234`, `max-steps=120000`, `max-trace-records=20000`, `region=ntsc`; лимиты `max-functions=256`, `max-bindings=128`, `max-events=64`, `max-hooks=64`.",
+      "Результат: JSON-отчёт `mutability-markup` v1, по умолчанию `workspace/extracted/<slug>/analysis/mutability_markup.json`; `export-remake-pack`/`extract-all` переносят его `markup` в Base Pack (сущности/функции/привязки/события/хуки) как дополнение к открытой логике и точному ядру. Подробности — `knowledge/mutability-markup.md`.",
+    ],
+    examples: [
+      `mutability-markup ${ROM_EXAMPLE}`,
+      `mutability-markup ${ROM_EXAMPLE} extracted/dune/analysis/mutability_markup.json --game-config workspace/games-configs/dune.json --gameplay extracted/dune/gameplay/gameplay.json`,
+    ],
+  },
+  {
     name: "sound-map",
     usage: "sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]",
     summary: "Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры",

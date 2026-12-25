@@ -35,6 +35,7 @@
 - **Авторазбор без конфига**
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
+  - [`mutability-markup`](#mutability-markup) — Разметка изменяемости: сущности/функции, привязки адресов памяти (игрок/камера/HP/инвентарь), события и точки-хуки (в т.ч. по трассам для неразобранных игр)
   - [`sound-map`](#sound-map) — Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
   - [`autoconfig`](#autoconfig) — Автогенерация autoconfig с evidence/confidence из code-map/data-map/sound-map/vdp-assets и diff с ручным конфигом игры
   - [`corpus-metrics`](#corpus-metrics) — Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы
@@ -484,6 +485,27 @@ node dist/index.js data-map <rom-path> [output-path] [--no-fuzz] [--iterations n
 
 ```bash
 node dist/index.js data-map "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### mutability-markup
+
+```bash
+node dist/index.js mutability-markup <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--id <id>] [--name <name>] [--no-trace] [--iterations n] [--frames n] [--seed n] [--max-steps n] [--max-trace-records n] [--region ntsc|pal] [--max-functions n] [--max-bindings n] [--max-events n] [--max-hooks n]
+```
+
+Разметка изменяемости: сущности/функции, привязки адресов памяти (игрок/камера/HP/инвентарь), события и точки-хуки (в т.ч. по трассам для неразобранных игр)
+
+Строит отчёт `mutability-markup` v1: из ручного `--game-config`/`--gameplay` (gameplay.json) берёт сущности/функции/известные адреса/таблицы/константы/точки входа, из `code-map` — имена и функции, из трасс встроенного эмулятора (`memoryTrace` RAM-чтений/записей с сайтами инструкций, fuzz-входы) — функции и привязки RAM-адресов; стек (окно от initial SSP) исключается. Роли памяти (`player`/`camera`/`hp`/`inventory`/`score`/`timer`/`input`/`state`/`other`) выводятся из имён конфига/функций-сайтов; события (`input`/`frame`/`vblank`/… ) и точки-хуки — из сигналов ввода/VBlank/циклов и белого списка `MOD_HOOK_REGISTRY`.
+
+`--no-trace` отключает эмулятор (только конфиг + статическая `code-map`; несовместим с `--iterations/--frames/--seed/--max-steps/--max-trace-records/--region`). По умолчанию трасса включена: `iterations=2`, `frames=4`, `seed=0x5eed1234`, `max-steps=120000`, `max-trace-records=20000`, `region=ntsc`; лимиты `max-functions=256`, `max-bindings=128`, `max-events=64`, `max-hooks=64`.
+
+Результат: JSON-отчёт `mutability-markup` v1, по умолчанию `workspace/extracted/<slug>/analysis/mutability_markup.json`; `export-remake-pack`/`extract-all` переносят его `markup` в Base Pack (сущности/функции/привязки/события/хуки) как дополнение к открытой логике и точному ядру. Подробности — `knowledge/mutability-markup.md`.
+
+Примеры:
+
+```bash
+node dist/index.js mutability-markup "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js mutability-markup "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/analysis/mutability_markup.json --game-config workspace/games-configs/dune.json --gameplay extracted/dune/gameplay/gameplay.json
 ```
 
 ### sound-map

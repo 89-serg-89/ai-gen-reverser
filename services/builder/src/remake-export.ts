@@ -9,8 +9,10 @@ import type { GameConfig } from "@ai-gen-reverser/contracts/types.js";
 import {
   buildBasePackFromRemakePack,
   normalizeRomAddress,
+  sealBasePackMarkup,
   type BasePack,
 } from "@ai-gen-reverser/contracts/base-pack.js";
+import { parseMutabilityMarkupReport } from "@ai-gen-reverser/contracts/mutability-markup.js";
 import {
   isSafeExactCoreFilePath,
   parseExactCoreArtifactJson,
@@ -308,6 +310,30 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   const warnings: string[] = [...(manifest.warnings ?? [])];
   const assets: RemakeAsset[] = [];
   const usedAssetPaths = new Set<string>();
+
+  // Этап 13.1: разметка изменяемости Extractor (analysis/mutability_markup.json)
+  // переносится в Base Pack.markup как дополнение к открытой логике/ядру.
+  let markupExtras: unknown;
+  {
+    const markupReportAbs = path.join(gameDirAbs, "analysis", "mutability_markup.json");
+    if (fs.existsSync(markupReportAbs) && fs.statSync(markupReportAbs).isFile()) {
+      try {
+        const realReport = await resolveRealPath(markupReportAbs);
+        if (!isInside(realExtractedRoot, realReport)) {
+          warnings.push("analysis.mutability_markup: symlink escapes workspace/extracted; skipped");
+        } else {
+          const report = parseMutabilityMarkupReport(
+            JSON.parse(fs.readFileSync(markupReportAbs, "utf-8")) as unknown,
+          );
+          markupExtras = sealBasePackMarkup(report.markup);
+        }
+      } catch (error) {
+        warnings.push(
+          `analysis.mutability_markup: invalid mutability-markup report (${error instanceof Error ? error.message : String(error)}); skipped`,
+        );
+      }
+    }
+  }
 
   const remakeDirRel = `extracted/${game}/remake`;
   const remakeDirAbs = path.join(workspaceRoot, ...remakeDirRel.split("/"));
@@ -1173,6 +1199,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   // Этап 11.5: точное ядро и его ассеты добавляются в неизменяемую базу локально.
   const basePack = buildBasePackFromRemakePack(extractedPack, {
     ...(baseCoreOption !== undefined ? { core: baseCoreOption } : {}),
+    ...(markupExtras !== undefined ? { markupExtras } : {}),
     ...(extraBaseAssets.length > 0 ? { extraAssets: extraBaseAssets } : {}),
   });
   const safeBasePath = await resolveSafeOutputPath(path.join(baseDirAbs, "base.json"));

@@ -228,7 +228,7 @@ ROM ──► [A. Extractor] ──► Base Pack ──► [B. Studio/Modifier] 
 
 **Что делаем:**
 
-- **13.1.** Разметка изменяемости в Extractor: имена сущностей/функций, привязки адресов памяти (игрок, камера, HP, инвентарь), события и точки-хуки; для неразобранных игр — адреса и функции по трассам.
+- **13.1 (реализовано).** Разметка изменяемости в Extractor: `mutability-markup` v1 (`services/extractor/src/core/mutability-markup.ts`, контракт `packages/contracts/src/mutability-markup.ts`, CLI `mutability-markup`, отчёт в `extracted/<game>/analysis/mutability_markup.json` и перенос в Base Pack.markup через `markupExtras`): сущности/функции, привязки адресов памяти с ролями (`player/camera/hp/inventory/score/timer/input/state/other`) и доступом, события и точки-хуки `MOD_HOOK_REGISTRY`; для неразобранных игр — функции и RAM-адреса по трассам эмулятора (стек исключается, кластеры ≤64 байт). Подробности/ограничения — `knowledge/mutability-markup.md`.
 - **13.2.** Слой `bindings`: подмена отображения и звука при сохранении оригинальной логики.
 - **13.3.** `overrides`: замена функции по имени/адресу с контрактом (входы/выходы/регистры/память), проверка совместимости и трасс.
 - **13.4.** Studio UI: дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука, инспектор сущностей, timeline трасс, diff кадров, предпросмотр с hot reload, панель конфликтов и регрессий.

@@ -36,6 +36,7 @@ export * from "./call-graph.js";
 export * from "./full-report.js";
 export * from "./content-hash.js";
 export * from "./base-pack.js";
+export * from "./mutability-markup.js";
 export * from "./exact-core.js";
 export * from "./project.js";
 export * from "./mods.js";

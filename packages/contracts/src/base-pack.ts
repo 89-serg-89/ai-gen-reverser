@@ -172,6 +172,28 @@ export const basePackEntityFieldSchema = z.object({
   description: z.string().min(1).optional(),
 });
 
+/** Интервал/доступ памяти для привязки изменяемости (Этап 13.1). */
+export const BASE_PACK_MEMORY_ROLES = [
+  "player",
+  "camera",
+  "hp",
+  "inventory",
+  "score",
+  "timer",
+  "input",
+  "state",
+  "other",
+] as const;
+export const basePackMemoryRoleSchema = z.enum(BASE_PACK_MEMORY_ROLES);
+export const BASE_PACK_MEMORY_ACCESS = ["read", "write", "read-write"] as const;
+export const basePackMemoryAccessSchema = z.enum(BASE_PACK_MEMORY_ACCESS);
+export const BASE_PACK_MARKUP_CONFIDENCE = ["high", "medium", "low"] as const;
+export const basePackMarkupConfidenceSchema = z.enum(BASE_PACK_MARKUP_CONFIDENCE);
+/** Источник разметки: ручной конфиг/извлечённые данные, код-карта, трасса или ядро. */
+export const BASE_PACK_MARKUP_SOURCES = ["config", "gameplay", "code", "trace", "core"] as const;
+export const basePackMarkupSourceSchema = z.enum(BASE_PACK_MARKUP_SOURCES);
+const markupEvidenceSchema = z.array(z.string().min(1).max(256)).optional();
+
 /** Размеченная сущность игры (игрок, враг, снаряд и т. д.) со стабильным ID. */
 export const basePackEntitySchema = z.object({
   id: stableIdSchema,
@@ -183,6 +205,9 @@ export const basePackEntitySchema = z.object({
   sizeBytes: z.number().int().positive().max(65536).optional(),
   fields: z.array(basePackEntityFieldSchema).default([]),
   description: z.string().min(1).optional(),
+  source: basePackMarkupSourceSchema.optional(),
+  confidence: basePackMarkupConfidenceSchema.optional(),
+  evidence: markupEvidenceSchema,
   contentHash: contentHashSchema,
 });
 
@@ -198,17 +223,43 @@ export const basePackFunctionSchema = z.object({
   openLogicId: stableIdSchema.optional(),
   description: z.string().min(1).optional(),
   signatures: z.array(z.string()).default([]),
+  source: basePackMarkupSourceSchema.optional(),
+  confidence: basePackMarkupConfidenceSchema.optional(),
+  evidence: markupEvidenceSchema,
   contentHash: contentHashSchema,
 });
 
-/** Привязка: связывает стабильные ID (сущность/функцию/сцену/ассет и источник). */
+/** Привязка: связывает стабильные ID (сущность/функцию/сцену/ассет и источник) или адрес памяти. */
 export const basePackBindingSchema = z.object({
   id: stableIdSchema,
+  name: z.string().min(1).optional(),
   kind: z.enum(["entity", "sprite", "sound", "scene", "logic", "memory", "hud", "other"]),
-  targetId: stableIdSchema,
+  targetId: stableIdSchema.optional(),
   sourceId: stableIdSchema.optional(),
   address: hexAddressSchema.optional(),
+  endAddress: hexAddressSchema.optional(),
+  sizeBytes: z.number().int().positive().max(65536).optional(),
+  /** Семантическая роль привязки памяти (игрок/камера/HP/инвентарь/...). */
+  role: basePackMemoryRoleSchema.optional(),
+  access: basePackMemoryAccessSchema.optional(),
   description: z.string().min(1).optional(),
+  source: basePackMarkupSourceSchema.optional(),
+  confidence: basePackMarkupConfidenceSchema.optional(),
+  evidence: markupEvidenceSchema,
+  contentHash: contentHashSchema,
+});
+
+/** Событие игры/железа, к которому привязываются хуки и точки-хуки. */
+export const basePackEventSchema = z.object({
+  id: stableIdSchema,
+  name: identifierSchema,
+  kind: z.enum(["input", "frame", "interrupt", "entity", "phase", "audio", "memory", "other"]).default("other"),
+  source: basePackMarkupSourceSchema.optional(),
+  targetId: stableIdSchema.optional(),
+  address: hexAddressSchema.optional(),
+  description: z.string().min(1).optional(),
+  confidence: basePackMarkupConfidenceSchema.optional(),
+  evidence: markupEvidenceSchema,
   contentHash: contentHashSchema,
 });
 
@@ -219,17 +270,32 @@ export const basePackHookSchema = z.object({
   point: z.string().min(1).max(192),
   kind: z.enum(["before", "after", "replace"]).default("before"),
   targetId: stableIdSchema.optional(),
+  eventId: stableIdSchema.optional(),
+  address: hexAddressSchema.optional(),
   signature: z.string().min(1).optional(),
   description: z.string().min(1).optional(),
+  source: basePackMarkupSourceSchema.optional(),
+  confidence: basePackMarkupConfidenceSchema.optional(),
+  evidence: markupEvidenceSchema,
   contentHash: contentHashSchema,
 });
 
-/** Разметка изменяемости: сущности, функции, привязки и хуки. */
+/** Черновик разметки без contentHash: используется отчётом mutability-markup и sealBasePackMarkup. */
+export const basePackMarkupDraftSchema = z.object({
+  entities: z.array(basePackEntitySchema.omit({ contentHash: true })).default([]),
+  functions: z.array(basePackFunctionSchema.omit({ contentHash: true })).default([]),
+  bindings: z.array(basePackBindingSchema.omit({ contentHash: true })).default([]),
+  hooks: z.array(basePackHookSchema.omit({ contentHash: true })).default([]),
+  events: z.array(basePackEventSchema.omit({ contentHash: true })).default([]),
+});
+
+/** Разметка изменяемости: сущности, функции, привязки, события и хуки. */
 export const basePackMarkupSchema = z.object({
   entities: z.array(basePackEntitySchema).default([]),
   functions: z.array(basePackFunctionSchema).default([]),
   bindings: z.array(basePackBindingSchema).default([]),
   hooks: z.array(basePackHookSchema).default([]),
+  events: z.array(basePackEventSchema).default([]),
 });
 
 export const basePackTraceScriptSegmentSchema = z.object({
@@ -423,6 +489,12 @@ const basePackBaseSchema = z
       entityIds.add(entity.id);
     });
 
+    const eventIds = new Set<string>();
+    pack.markup.events.forEach((event, index) => {
+      if (eventIds.has(event.id)) add(`markup.events[${index}].id`, `duplicate event id '${event.id}'`);
+      eventIds.add(event.id);
+    });
+
     // Реестр стабильных ID для проверки ссылок привязок и хуков.
     const knownIds = new Set<string>([
       ...assetIds,
@@ -430,6 +502,7 @@ const basePackBaseSchema = z
       ...functionById.keys(),
       ...openLogicById.keys(),
       ...entityIds,
+      ...eventIds,
       ...pack.markup.bindings.map((binding) => binding.id),
       ...pack.markup.hooks.map((hook) => hook.id),
       ...pack.traces.map((trace) => trace.id),
@@ -443,15 +516,31 @@ const basePackBaseSchema = z
     for (const sfx of pack.remake.audio.sfx) knownIds.add(`sfx:${sfx.id}`);
     for (const patch of pack.remake.audio.patches) knownIds.add(`patch:${patch.id}`);
 
+    pack.markup.events.forEach((event, index) => {
+      if (event.targetId !== undefined && !knownIds.has(event.targetId)) {
+        add(`markup.events[${index}].targetId`, `unknown stable id '${event.targetId}'`);
+      }
+    });
+
     const bindingIds = new Set<string>();
     pack.markup.bindings.forEach((binding, index) => {
       if (bindingIds.has(binding.id)) add(`markup.bindings[${index}].id`, `duplicate binding id '${binding.id}'`);
       bindingIds.add(binding.id);
-      if (!knownIds.has(binding.targetId)) {
+      if (binding.targetId !== undefined && !knownIds.has(binding.targetId)) {
         add(`markup.bindings[${index}].targetId`, `unknown stable id '${binding.targetId}'`);
       }
       if (binding.sourceId !== undefined && !knownIds.has(binding.sourceId)) {
         add(`markup.bindings[${index}].sourceId`, `unknown stable id '${binding.sourceId}'`);
+      }
+      if (
+        binding.address !== undefined &&
+        binding.endAddress !== undefined &&
+        compareHexAddress(binding.endAddress, binding.address) < 0
+      ) {
+        add(
+          `markup.bindings[${index}].endAddress`,
+          `endAddress ${binding.endAddress} is before address ${binding.address}`,
+        );
       }
     });
 
@@ -461,6 +550,9 @@ const basePackBaseSchema = z
       hookIds.add(hook.id);
       if (hook.targetId !== undefined && !knownIds.has(hook.targetId)) {
         add(`markup.hooks[${index}].targetId`, `unknown stable id '${hook.targetId}'`);
+      }
+      if (hook.eventId !== undefined && !eventIds.has(hook.eventId)) {
+        add(`markup.hooks[${index}].eventId`, `unknown event id '${hook.eventId}'`);
       }
     });
 
@@ -527,8 +619,14 @@ export type BasePackOpenLogic = z.output<typeof basePackOpenLogicSchema>;
 export type BasePackEntity = z.output<typeof basePackEntitySchema>;
 export type BasePackFunction = z.output<typeof basePackFunctionSchema>;
 export type BasePackBinding = z.output<typeof basePackBindingSchema>;
+export type BasePackEvent = z.output<typeof basePackEventSchema>;
 export type BasePackHook = z.output<typeof basePackHookSchema>;
 export type BasePackMarkup = z.output<typeof basePackMarkupSchema>;
+export type BasePackMarkupDraft = z.output<typeof basePackMarkupDraftSchema>;
+export type BasePackMemoryRole = z.output<typeof basePackMemoryRoleSchema>;
+export type BasePackMemoryAccess = z.output<typeof basePackMemoryAccessSchema>;
+export type BasePackMarkupConfidence = z.output<typeof basePackMarkupConfidenceSchema>;
+export type BasePackMarkupSource = z.output<typeof basePackMarkupSourceSchema>;
 export type BasePackTrace = z.output<typeof basePackTraceSchema>;
 export type BasePackQualityCheck = z.output<typeof basePackQualityCheckSchema>;
 export type BasePackQualityPassport = z.output<typeof basePackQualityPassportSchema>;
@@ -581,6 +679,7 @@ export function verifyBasePackHashes(pack: BasePack): string[] {
   pack.markup.functions.forEach((fn, index) => checkElement(`markup.functions[${index}]`, fn));
   pack.markup.bindings.forEach((binding, index) => checkElement(`markup.bindings[${index}]`, binding));
   pack.markup.hooks.forEach((hook, index) => checkElement(`markup.hooks[${index}]`, hook));
+  pack.markup.events.forEach((event, index) => checkElement(`markup.events[${index}]`, event));
   pack.traces.forEach((trace, index) => checkElement(`traces[${index}]`, trace));
   checkElement("quality", pack.quality);
   const { contentHash, ...withoutTopHash } = pack;
@@ -657,6 +756,7 @@ function withPlaceholderHashes(input: unknown): unknown {
     injectHashList(draft.markup.functions);
     injectHashList(draft.markup.bindings);
     injectHashList(draft.markup.hooks);
+    injectHashList(draft.markup.events);
   }
   injectHashList(draft.traces);
   injectHash(draft.quality);
@@ -681,6 +781,7 @@ export function sealBasePack(input: unknown): BasePack {
   pack.markup.functions.forEach(sealElement);
   pack.markup.bindings.forEach(sealElement);
   pack.markup.hooks.forEach(sealElement);
+  pack.markup.events.forEach(sealElement);
   pack.traces.forEach(sealElement);
   sealElement(pack.quality);
   const { contentHash: _drop, ...withoutTopHash } = pack;
@@ -688,10 +789,32 @@ export function sealBasePack(input: unknown): BasePack {
   return parseBasePack(pack);
 }
 
+/**
+ * Заполняет contentHash черновика разметки (элементы без contentHash) и проверяет
+ * схему Base Pack. Ссылки между элементами окончательно проверяет validateBasePack.
+ */
+export function sealBasePackMarkup(input: unknown): BasePackMarkup {
+  const draft = basePackMarkupDraftSchema.safeParse(input);
+  if (!draft.success) throw new BasePackValidationError(formatZodIssues(draft.error));
+  const withHashes: Record<string, unknown> = {};
+  for (const key of ["entities", "functions", "bindings", "hooks", "events"] as const) {
+    const items = draft.data[key].map((item) => ({ ...item }));
+    for (const item of items) {
+      (item as Record<string, unknown>).contentHash = computeElementContentHash(item);
+    }
+    withHashes[key] = items;
+  }
+  const parsed = basePackMarkupSchema.safeParse(withHashes);
+  if (!parsed.success) throw new BasePackValidationError(formatZodIssues(parsed.error));
+  return parsed.data;
+}
+
 export interface BuildBasePackOptions {
   core?: unknown;
   openLogic?: unknown;
   markup?: unknown;
+  /** Дополнительная разметка Extractor (mutability-markup): сливается с функциями открытой логики/ядра. */
+  markupExtras?: unknown;
   traces?: unknown;
   quality?: unknown;
   warnings?: string[];
@@ -855,6 +978,117 @@ export function buildBasePackFromRemakePack(
     }
     coreValue = { ...coreValue, functions: coreFunctions };
   }
+
+  // Этап 13.1: разметка изменяемости от Extractor (markupExtras) сливается с разметкой
+  // открытой логики и точного ядра: совпавшие функции обогащаются метаданными без
+  // потери реализации, ссылки на переименованные по ID функции перенаправляются.
+  const markupEntities: Array<Record<string, unknown>> = [];
+  const markupBindings: Array<Record<string, unknown>> = [];
+  const markupHooks: Array<Record<string, unknown>> = [];
+  const markupEvents: Array<Record<string, unknown>> = [];
+  if (options.markup === undefined && isRecord(options.markupExtras)) {
+    const extras = options.markupExtras;
+    const functionById = new Map<string, Record<string, unknown>>();
+    const functionByAddress = new Map<string, Record<string, unknown>>();
+    for (const fn of markupFunctions) {
+      if (typeof fn.id === "string") functionById.set(fn.id, fn);
+      const address = normalizeOptionalAddress(fn.address);
+      if (typeof address === "string" && !functionByAddress.has(address)) {
+        functionByAddress.set(address, fn);
+      }
+    }
+    const idRemap = new Map<string, string>();
+    const remapId = (value: unknown): unknown =>
+      typeof value === "string" && idRemap.has(value) ? idRemap.get(value) : value;
+    const extraFunctions = Array.isArray(extras.functions) ? extras.functions : [];
+    for (const raw of extraFunctions) {
+      if (!isRecord(raw) || typeof raw.id !== "string") continue;
+      const address = normalizeOptionalAddress(raw.address);
+      const target =
+        functionById.get(raw.id) ??
+        (typeof address === "string" ? functionByAddress.get(address) : undefined);
+      if (target !== undefined && typeof target.id === "string") {
+        idRemap.set(raw.id, target.id);
+        const knownKeys = ["description", "signature", "source", "confidence"] as const;
+        for (const key of knownKeys) {
+          if (target[key] === undefined && raw[key] !== undefined) target[key] = raw[key];
+        }
+        if (Array.isArray(raw.evidence)) {
+          const current = Array.isArray(target.evidence) ? (target.evidence as unknown[]) : [];
+          target.evidence = [...new Set([...current, ...raw.evidence])];
+        }
+        if (
+          (!Array.isArray(target.signatures) || target.signatures.length === 0) &&
+          Array.isArray(raw.signatures)
+        ) {
+          target.signatures = raw.signatures;
+        }
+        continue;
+      }
+      const { contentHash: _ignored, ...rest } = raw;
+      const id = raw.id;
+      let slug = typeof raw.key === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw.key)
+        ? raw.key
+        : slugSegment(typeof raw.name === "string" ? raw.name : id.slice(id.indexOf(":") + 1), "core_function");
+      let key = slug;
+      let suffix = 2;
+      while (markupFunctions.some((fn) => fn.key === key)) key = `${slug}_${suffix++}`;
+      slug = key;
+      const implementation =
+        raw.implementation === "native" || raw.implementation === "override"
+          ? raw.implementation
+          : "unresolved";
+      const fn: Record<string, unknown> = {
+        ...rest,
+        id,
+        key: slug,
+        name: typeof raw.name === "string" && raw.name.length > 0 ? raw.name : slug,
+        address: typeof address === "string" ? address : raw.address,
+        implementation,
+      };
+      for (const keyName of ["description", "signature", "source", "confidence", "evidence", "openLogicId"] as const) {
+        if (raw[keyName] === undefined) delete fn[keyName];
+      }
+      delete fn.openLogicId;
+      markupFunctions.push(fn);
+      functionById.set(id, fn);
+      if (typeof address === "string") functionByAddress.set(address, fn);
+    }
+
+    const extraEntities = Array.isArray(extras.entities) ? extras.entities : [];
+    const entityIds = new Set<string>();
+    for (const raw of extraEntities) {
+      if (!isRecord(raw) || typeof raw.id !== "string" || entityIds.has(raw.id)) continue;
+      entityIds.add(raw.id);
+      const { contentHash: _ignored, ...rest } = raw;
+      markupEntities.push(rest);
+    }
+
+    const appendExtras = (
+      target: Array<Record<string, unknown>>,
+      source: unknown,
+      fieldsToRemap: readonly string[],
+    ): void => {
+      if (!Array.isArray(source)) return;
+      const ids = new Set(target.map((item) => item.id));
+      for (const raw of source) {
+        if (!isRecord(raw) || typeof raw.id !== "string" || ids.has(raw.id)) continue;
+        ids.add(raw.id);
+        const { contentHash: _ignored, ...rest } = raw;
+        for (const field of fieldsToRemap) {
+          if (rest[field] !== undefined) rest[field] = remapId(rest[field]);
+        }
+        for (const field of ["address", "endAddress"] as const) {
+          if (rest[field] !== undefined) rest[field] = normalizeOptionalAddress(rest[field]);
+        }
+        target.push(rest);
+      }
+    };
+    appendExtras(markupBindings, extras.bindings, ["targetId", "sourceId"]);
+    appendExtras(markupHooks, extras.hooks, ["targetId", "eventId"]);
+    appendExtras(markupEvents, extras.events, ["targetId"]);
+  }
+
   const extraAssetInputs = Array.isArray(options.extraAssets) ? options.extraAssets : [];
   const extraAssets: unknown[] = extraAssetInputs.map((asset) => {
     if (!isRecord(asset) || typeof asset.path !== "string") return asset;
@@ -916,10 +1150,11 @@ export function buildBasePackFromRemakePack(
     options.markup !== undefined
       ? options.markup
       : {
-          entities: [],
+          entities: markupEntities,
           functions: markupFunctions,
-          bindings: [],
-          hooks: [],
+          bindings: markupBindings,
+          hooks: markupHooks,
+          events: markupEvents,
         };
   const openLogic =
     options.openLogic !== undefined

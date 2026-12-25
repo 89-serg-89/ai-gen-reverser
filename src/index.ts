@@ -72,6 +72,7 @@ import {
 } from "@ai-gen-reverser/extractor/oracle/vdp-golden.js";
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
+import { analyzeRomMutabilityMarkup } from "@ai-gen-reverser/extractor/core/mutability-markup.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import {
@@ -130,6 +131,7 @@ const KNOWN_COMMANDS = new Set([
   "corpus",
   "code-map",
   "data-map",
+  "mutability-markup",
   "sound-map",
   "autoconfig",
   "corpus-metrics",
@@ -1149,6 +1151,167 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Code map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "mutability-markup") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let gameConfigPath: string | undefined;
+      let gameplayPath: string | undefined;
+      let id: string | undefined;
+      let name: string | undefined;
+      let noTrace = false;
+      let iterations: number | undefined;
+      let frames: number | undefined;
+      let seed: number | undefined;
+      let maxSteps: number | undefined;
+      let maxTraceRecords: number | undefined;
+      let maxFunctions: number | undefined;
+      let maxBindings: number | undefined;
+      let maxEvents: number | undefined;
+      let maxHooks: number | undefined;
+      let region: "ntsc" | "pal" = "ntsc";
+      let regionSpecified = false;
+      const valueOptions = new Set([
+        "--game-config",
+        "--gameplay",
+        "--id",
+        "--name",
+        "--iterations",
+        "--frames",
+        "--seed",
+        "--max-steps",
+        "--max-trace-records",
+        "--max-functions",
+        "--max-bindings",
+        "--max-events",
+        "--max-hooks",
+        "--region",
+      ]);
+      const intOptions = new Set([
+        "--iterations",
+        "--frames",
+        "--seed",
+        "--max-steps",
+        "--max-trace-records",
+        "--max-functions",
+        "--max-bindings",
+        "--max-events",
+        "--max-hooks",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-trace") {
+          noTrace = true;
+        } else if (valueOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--game-config") gameConfigPath = trimmed;
+          else if (arg === "--gameplay") gameplayPath = trimmed;
+          else if (arg === "--id") id = trimmed;
+          else if (arg === "--name") name = trimmed;
+          else if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+            regionSpecified = true;
+          } else if (intOptions.has(arg)) {
+            if (!/^\d+$/.test(trimmed)) throw new Error(`${arg} must be a non-negative integer`);
+            const parsed = Number(trimmed);
+            if (arg === "--iterations") iterations = parsed;
+            else if (arg === "--frames") frames = parsed;
+            else if (arg === "--seed") seed = parsed;
+            else if (arg === "--max-steps") maxSteps = parsed;
+            else if (arg === "--max-trace-records") maxTraceRecords = parsed;
+            else if (arg === "--max-functions") maxFunctions = parsed;
+            else if (arg === "--max-bindings") maxBindings = parsed;
+            else if (arg === "--max-events") maxEvents = parsed;
+            else if (arg === "--max-hooks") maxHooks = parsed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+        throw new Error("--id must be a simple identifier");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "analysis", "mutability_markup.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
+      const hasTraceOnlyOption =
+        iterations !== undefined ||
+        frames !== undefined ||
+        seed !== undefined ||
+        maxSteps !== undefined ||
+        maxTraceRecords !== undefined ||
+        regionSpecified;
+      if (noTrace && hasTraceOnlyOption) {
+        throw new Error(
+          "--no-trace cannot be combined with trace options (--iterations/--frames/--seed/--max-steps/--max-trace-records/--region)",
+        );
+      }
+      let config: unknown;
+      if (gameConfigPath !== undefined) {
+        const absConfig = await resolveExistingInsideWorkspace(gameConfigPath, "game config path");
+        config = JSON.parse(fs.readFileSync(absConfig, "utf-8")) as unknown;
+      }
+      let gameplayAsset: unknown;
+      if (gameplayPath !== undefined) {
+        const absGameplay = await resolveExistingInsideWorkspace(gameplayPath, "gameplay path");
+        gameplayAsset = JSON.parse(fs.readFileSync(absGameplay, "utf-8")) as unknown;
+      }
+      const report = analyzeRomMutabilityMarkup(fs.readFileSync(absRom), {
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(config !== undefined ? { config } : {}),
+        ...(gameplayAsset !== undefined ? { gameplay: gameplayAsset } : {}),
+        trace: noTrace
+          ? false
+          : {
+              ...(iterations !== undefined ? { iterations } : {}),
+              ...(frames !== undefined ? { frames } : {}),
+              ...(seed !== undefined ? { seed } : {}),
+              ...(maxSteps !== undefined ? { maxStepsPerRun: maxSteps } : {}),
+              ...(maxTraceRecords !== undefined ? { maxMemoryRecords: maxTraceRecords } : {}),
+              region,
+            },
+        limits: {
+          ...(maxFunctions !== undefined ? { maxFunctions } : {}),
+          ...(maxBindings !== undefined ? { maxBindings } : {}),
+          ...(maxEvents !== undefined ? { maxEvents } : {}),
+          ...(maxHooks !== undefined ? { maxHooks } : {}),
+        },
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      console.log(`Mutability markup saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Mode: ${report.mode}, entities: ${report.summary.entities}, functions: ${report.summary.functions} (named ${report.summary.namedFunctions}, trace-reached ${report.summary.traceReachedFunctions}), memory bindings: ${report.summary.memoryBindings}/${report.summary.bindings}, events: ${report.summary.events}, hooks: ${report.summary.hooks}`,
+      );
+      console.log(
+        report.sources.trace.enabled
+          ? `Trace: ${report.sources.trace.runs.length} run(s), frames ${report.sources.trace.frames}, RAM reads ${report.sources.trace.ramReads}, writes ${report.sources.trace.ramWrites}, unique addresses ${report.sources.trace.uniqueRamAddresses}, truncated runs ${report.sources.trace.truncatedRuns}`
+          : "Trace: disabled",
+      );
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Mutability markup failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
@@ -3841,6 +4004,42 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Gameplay: gameplay/logic.data is not defined; skipped");
+        }
+
+        // Этап 13.1: разметка изменяемости (сущности/функции/память/события/хуки)
+        // из конфига, gameplay.json, карты кода и трасс; попадает в Base Pack.markup.
+        try {
+          const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+          const rom = fs.readFileSync(absRom);
+          const gameplayAbs = await resolveExtractedOutputPath(
+            path.join("extracted", game, "gameplay", "gameplay.json"),
+          );
+          let gameplayAsset: unknown;
+          if (fs.existsSync(gameplayAbs) && fs.statSync(gameplayAbs).isFile()) {
+            try {
+              gameplayAsset = JSON.parse(fs.readFileSync(gameplayAbs, "utf-8")) as unknown;
+            } catch (error) {
+              console.error(
+                `Mutability markup: gameplay.json parse failed: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          }
+          const report = analyzeRomMutabilityMarkup(rom, {
+            id: game,
+            ...(context.gameConfig !== undefined ? { config: context.gameConfig } : {}),
+            ...(gameplayAsset !== undefined ? { gameplay: gameplayAsset } : {}),
+          });
+          const absOutput = await resolveExtractedOutputPath(
+            path.join("extracted", game, "analysis", "mutability_markup.json"),
+          );
+          fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+          fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+          console.log(
+            `Mutability markup saved: workspace/${formatWorkspacePath(absOutput)} (mode ${report.mode}, functions ${report.summary.functions}, memory bindings ${report.summary.memoryBindings}, events ${report.summary.events}, hooks ${report.summary.hooks})`,
+          );
+        } catch (error) {
+          failed = true;
+          console.error(`Mutability markup failed: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         try {

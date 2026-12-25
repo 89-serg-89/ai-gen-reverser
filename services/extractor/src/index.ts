@@ -4,6 +4,7 @@ export * from "./core/audio-extract.js";
 export * from "./core/call-graph.js";
 export * from "./core/code-map.js";
 export * from "./core/auto-config.js";
+export * from "./core/mutability-markup.js";
 export * from "./core/corpus-metrics.js";
 export * from "./core/data-map.js";
 export * from "./core/sound-map.js";
