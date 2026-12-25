@@ -1,7 +1,7 @@
 // Этап 7.1: ввод клавиатуры/геймпада для браузерного рантайма ремейка.
 // Чистые функции (маска кнопок, маппинг клавиш/геймпада) отделены от DOM-адаптера.
 
-export const INPUT_BUTTONS = ["up", "down", "left", "right", "a", "b", "c", "start"] as const;
+export const INPUT_BUTTONS = ["up", "down", "left", "right", "a", "b", "c", "start", "x", "y", "z", "mode"] as const;
 export type InputButton = (typeof INPUT_BUTTONS)[number];
 
 export const INPUT_BIT: Record<InputButton, number> = {
@@ -13,6 +13,10 @@ export const INPUT_BIT: Record<InputButton, number> = {
   b: 1 << 5,
   c: 1 << 6,
   start: 1 << 7,
+  x: 1 << 8,
+  y: 1 << 9,
+  z: 1 << 10,
+  mode: 1 << 11,
 };
 
 export const INPUT_UP = INPUT_BIT.up;
@@ -23,6 +27,13 @@ export const INPUT_A = INPUT_BIT.a;
 export const INPUT_B = INPUT_BIT.b;
 export const INPUT_C = INPUT_BIT.c;
 export const INPUT_START = INPUT_BIT.start;
+export const INPUT_X = INPUT_BIT.x;
+export const INPUT_Y = INPUT_BIT.y;
+export const INPUT_Z = INPUT_BIT.z;
+export const INPUT_MODE = INPUT_BIT.mode;
+
+/** Общая маска логических кнопок (12 бит: 8 кнопок 3-button + X/Y/Z/Mode). */
+export const INPUT_MASK_ALL = 0x0fff;
 
 /** Маска ввода (битовая, детерминированная). */
 export class InputState {
@@ -39,7 +50,7 @@ export class InputState {
   }
 
   setMask(mask: number): void {
-    this.bits = mask & 0xff;
+    this.bits = mask & INPUT_MASK_ALL;
   }
 
   isDown(button: InputButton): boolean {
@@ -71,6 +82,10 @@ const KEY_TO_BUTTON: Record<string, InputButton> = {
   KeyK: "b",
   KeyC: "c",
   KeyL: "c",
+  KeyV: "x",
+  KeyB: "y",
+  KeyN: "z",
+  KeyM: "mode",
   Enter: "start",
   Space: "start",
 };
@@ -85,7 +100,7 @@ export interface GamepadLike {
   connected?: boolean;
 }
 
-/** Стандартный маппинг W3C Gamepad: 0=A, 1=B, 2=X→C, 8=Select, 9=Start, 12..15 d-pad. */
+/** Стандартный маппинг W3C Gamepad: 0=A, 1=B, 2/3=C, 4=X, 5=Y, 6=Z, 7=Mode, 9=Start, 12..15 d-pad. */
 export function gamepadMask(gamepad: GamepadLike | null | undefined): number {
   if (!gamepad) return 0;
   if (gamepad.connected === false) return 0;
@@ -104,6 +119,10 @@ export function gamepadMask(gamepad: GamepadLike | null | undefined): number {
   if (pressed(0)) mask |= INPUT_A;
   if (pressed(1)) mask |= INPUT_B;
   if (pressed(2) || pressed(3)) mask |= INPUT_C;
+  if (pressed(4)) mask |= INPUT_X;
+  if (pressed(5)) mask |= INPUT_Y;
+  if (pressed(6)) mask |= INPUT_Z;
+  if (pressed(7)) mask |= INPUT_MODE;
   if (pressed(9)) mask |= INPUT_START;
   return mask;
 }

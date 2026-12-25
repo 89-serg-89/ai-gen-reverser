@@ -33,6 +33,12 @@ import type {
   GameInputHookPayload,
 } from "./game-hooks.js";
 import type { ModHookPoint } from "@ai-gen-reverser/contracts/mods.js";
+import {
+  parseRemakeSaveState,
+  REMAKE_SAVE_STATE_FORMAT,
+  REMAKE_SAVE_STATE_SCHEMA_VERSION,
+  type RemakeSaveState,
+} from "@ai-gen-reverser/contracts/remake-save-state.js";
 
 export interface GameRuntimeOptions {
   /** Этап 8.6: диспетчер хуков SDK v0 (см. packages/sdk, virtual:remake-mods). */
@@ -1118,6 +1124,122 @@ export class GameRuntime {
       }).length;
     }
     return 0;
+  }
+
+  /** Этап 12.3: аппаратный/полный сброс игры (SRAM/сейвы не затрагиваются). */
+  reset(): GameEvent[] {
+    this.phase = "boot";
+    this.frame = 0;
+    this.timeMs = 0;
+    this.phaseTimeMs = 0;
+    this.missionTimeMs = 0;
+    this.camera = { x: 0, y: 0 };
+    this.entities = [];
+    this.projectiles = [];
+    this.variables = {};
+    this.playerId = null;
+    this.prevInputMask = 0;
+    this.nextProjectileId = 1;
+    this.totalEnemiesAtStart = 0;
+    this.totalCollectiblesAtStart = 0;
+    this.defeatReason = null;
+    return this.boot();
+  }
+
+  /** Этап 12.3: снимок состояния (save state v1) для сохранения/восстановления. */
+  saveState(): RemakeSaveState {
+    return parseRemakeSaveState({
+      schemaVersion: REMAKE_SAVE_STATE_SCHEMA_VERSION,
+      format: REMAKE_SAVE_STATE_FORMAT,
+      game: this.definition.game,
+      phase: this.phase,
+      frame: this.frame,
+      timeMs: Math.max(0, this.timeMs),
+      phaseTimeMs: Math.max(0, this.phaseTimeMs),
+      missionTimeMs: Math.max(0, this.missionTimeMs),
+      prevInputMask: this.prevInputMask & 0xff,
+      nextProjectileId: this.nextProjectileId,
+      totalEnemiesAtStart: this.totalEnemiesAtStart,
+      totalCollectiblesAtStart: this.totalCollectiblesAtStart,
+      defeatReason: this.defeatReason,
+      camera: { x: this.camera.x, y: this.camera.y },
+      playerId: this.playerId,
+      variables: { ...this.variables },
+      entities: this.entities.map((entity) => ({
+        id: entity.id,
+        type: entity.type,
+        ...(entity.name !== undefined ? { name: entity.name } : {}),
+        ...(entity.sprite !== undefined ? { sprite: entity.sprite } : {}),
+        ...(entity.animation !== undefined ? { animation: entity.animation } : {}),
+        faction: entity.faction,
+        x: entity.x,
+        y: entity.y,
+        width: entity.width,
+        height: entity.height,
+        speed: entity.speed,
+        ...(entity.attackRange !== undefined ? { attackRange: entity.attackRange } : {}),
+        stats: { ...entity.stats },
+        hp: entity.hp,
+        maxHp: entity.maxHp,
+        alive: entity.alive,
+        hflip: entity.hflip,
+        vflip: entity.vflip,
+        zIndex: entity.zIndex,
+        animationMs: entity.animationMs,
+        fireCooldownMs: entity.fireCooldownMs,
+        contactCooldownMs: entity.contactCooldownMs,
+        hitMs: entity.hitMs,
+        aimX: entity.aimX,
+        aimY: entity.aimY,
+      })),
+      projectiles: this.projectiles.map((projectile) => ({
+        id: projectile.id,
+        ownerId: projectile.ownerId,
+        faction: projectile.faction,
+        x: projectile.x,
+        y: projectile.y,
+        vx: projectile.vx,
+        vy: projectile.vy,
+        radius: projectile.radius,
+        damage: projectile.damage,
+        ttlMs: projectile.ttlMs,
+        alive: projectile.alive,
+      })),
+    });
+  }
+
+  /** Этап 12.3: восстановление состояния из валидированного save state v1. */
+  loadState(input: unknown): void {
+    const state = parseRemakeSaveState(input);
+    if (state.game !== this.definition.game) {
+      throw new Error(`Save state game '${state.game}' does not match '${this.definition.game}'`);
+    }
+    for (const key of Object.keys(state.variables)) {
+      if (!isSafeFieldKey(key)) throw new Error(`Unsafe variable key in save state: ${key}`);
+    }
+    for (const entity of state.entities) {
+      for (const key of Object.keys(entity.stats)) {
+        if (!isSafeFieldKey(key)) throw new Error(`Unsafe entity stat key in save state: ${key}`);
+      }
+    }
+    this.phase = state.phase;
+    this.frame = state.frame;
+    this.timeMs = state.timeMs;
+    this.phaseTimeMs = state.phaseTimeMs;
+    this.missionTimeMs = state.missionTimeMs;
+    this.prevInputMask = state.prevInputMask;
+    this.nextProjectileId = state.nextProjectileId;
+    this.totalEnemiesAtStart = state.totalEnemiesAtStart;
+    this.totalCollectiblesAtStart = state.totalCollectiblesAtStart;
+    this.defeatReason = state.defeatReason;
+    this.camera = { x: state.camera.x, y: state.camera.y };
+    this.playerId = state.playerId;
+    this.variables = { ...state.variables };
+    this.entities = state.entities.map((entity) => ({
+      ...entity,
+      stats: { ...entity.stats },
+    }));
+    this.projectiles = state.projectiles.map((projectile) => ({ ...projectile }));
   }
 
   snapshot(): GameRuntimeSnapshot {

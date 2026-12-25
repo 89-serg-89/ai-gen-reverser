@@ -19,6 +19,7 @@ import {
   parseVdpStateSnapshot,
   type VdpStateSnapshot,
 } from "@ai-gen-reverser/contracts/vdp-state.js";
+import { GENESIS_NTSC_CYCLES_PER_FRAME, cyclesPerFrameForRegion } from "./genesis-region.js";
 
 export type { VdpStateSnapshot } from "@ai-gen-reverser/contracts/vdp-state.js";
 
@@ -33,7 +34,7 @@ export const VDP_V28_HEIGHT = 224;
 export const VDP_V30_HEIGHT = 240;
 export const VDP_NTSC_LINES = 262;
 export const VDP_PAL_LINES = 313;
-export const VDP_DEFAULT_CYCLES_PER_FRAME = 127856;
+export const VDP_DEFAULT_CYCLES_PER_FRAME = GENESIS_NTSC_CYCLES_PER_FRAME;
 
 const ADDRESS_MASK = 0xffffff;
 const ADDRESS_MASK_16 = 0xffff;
@@ -415,10 +416,10 @@ export class GenesisVdp {
 
   constructor(options: VdpOptions = {}) {
     this.region = options.region ?? "ntsc";
-    const cyclesPerFrame = options.cyclesPerFrame ?? VDP_DEFAULT_CYCLES_PER_FRAME;
     if (this.region !== "ntsc" && this.region !== "pal") {
       throw new Error("VDP region must be 'ntsc' or 'pal'");
     }
+    const cyclesPerFrame = options.cyclesPerFrame ?? cyclesPerFrameForRegion(this.region);
     if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
       throw new Error("cyclesPerFrame must be a positive integer");
     }

@@ -365,9 +365,28 @@ export class RemakeMemory implements M68kMemoryBus {
 
   applyInputFrame(input: EmulatorInputFrame | undefined): void {
     if (!input) return;
-    if (input.controller1 !== undefined) this.controllerState[0] = input.controller1 & 0xff;
-    if (input.controller2 !== undefined) this.controllerState[1] = input.controller2 & 0xff;
-    if (input.controller3 !== undefined) this.controllerState[2] = input.controller3 & 0xff;
+    const toByte = (value: number | { inputMask: number } | undefined): number | undefined => {
+      if (value === undefined) return undefined;
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) throw new Error("controller input must be a finite number");
+        return value & 0xff;
+      }
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("controller input must be a raw byte or { inputMask, type? }");
+      }
+      if (typeof value.inputMask !== "number" || !Number.isFinite(value.inputMask)) {
+        throw new Error("controller inputMask must be a finite number");
+      }
+      // Контракт RemakeMemory/GameLogicBridge: в controllerState хранится логический
+      // байт маски ввода (младшие 8 бит), а не активный-low байт порта.
+      return value.inputMask & 0xff;
+    };
+    const c1 = toByte(input.controller1);
+    const c2 = toByte(input.controller2);
+    const c3 = toByte(input.controller3);
+    if (c1 !== undefined) this.controllerState[0] = c1;
+    if (c2 !== undefined) this.controllerState[1] = c2;
+    if (c3 !== undefined) this.controllerState[2] = c3;
   }
 
   private writeFrameCounter(): void {

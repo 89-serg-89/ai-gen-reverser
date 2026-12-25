@@ -87,6 +87,14 @@ builder   → { contracts, runtime, sdk, studio }
 - `packages/runtime/src/core/sound-driver-hle.ts` — `HleZ80SoundDriver`: HLE-вариант Z80 (рекомпиляция Z80 не делается): проигрывает `SoundBank` музыки/SFX и планирует регистровые команды YM2612/PSG/DAC по кадрам (`scheduleFrame`/`scheduleFrames`); FM 5 голосов (канал 6 — DAC), PSG 3 тона + шум с покадровой огибающей, loop-регионы, key-off/остановка в начале следующего кадра.
 - Подробности API, команд, протокола сообщений и ограничений — `knowledge/audio-hardware.md`.
 
+## Ввод, регионы, SRAM, save states, reset (Этап 12.3)
+
+- `packages/runtime/src/core/genesis-controller.ts` — модель геймпада Genesis 3/6 кнопок (раскладка бит как в GPGX, TH-протокол, счётчик фаз/таймаут, сериализация состояния) и перевод маски `InputState` ↔ раскладка геймпада; `packages/runtime/src/remake/input.ts` расширен до 12-битной маски (`x/y/z/mode`, клавиши `KeyV/B/N/M`, gamepad 4..7) без изменения младших 8 бит для `GameRuntime`.
+- `packages/runtime/src/core/genesis-region.ts` — NTSC/PAL тайминг (488 тактов/строка; `127856`/`152744` тактов/кадр), `cyclesPerFrameForRegion`; используется VDP/HLE/эмулятором по умолчанию.
+- `packages/runtime/src/core/genesis-sram.ts` — разбор заголовка `"RA"`/диапазона SRAM, 64 КБ память (`address & 0xffff`), снимки base64+SHA-256; в HLE и `GenesisMemory` SRAM приоритетнее ROM-зеркала и переживает `reset()`; HLE `summary().sram`, эмулятор `includeSramMemory`.
+- `packages/contracts/src/remake-save-state.ts` — zod-схема `remake-save-state` v1, валидация/JSON round-trip; `GameRuntime.saveState()/loadState()/reset()`. HLE/эмулятор получили `reset()` (SRAM сохраняется); HLE/эмулятор принимают структурированные `inputFrames` (`{ inputMask, type? }`) и порты управления `0xA10009/0B/0D`.
+- Подробности форматов, протокола и ограничений — `knowledge/input-regions-saves.md`.
+
 ## Dev-only оракул и трассы
 
 - **Оракул** — внешний dev-инструмент Genesis Plus GX (libretro core в WASM, некоммерческая лицензия), пакет `romdev-core-gpgx@0.15.3`. **Не входит** в `package.json`/`package-lock.json`/`Dockerfile`/CI-установку/продукт/Remake Pack/Base Pack/браузерную сборку; ставится локально в gitignored `workspace/oracle/` (`npm run oracle:install`) или подключается через `ORACLE_PACKAGE_PATH`. Пин версии/хешей/лицензии — `services/extractor/src/oracle/oracle-spec.ts`; импортируется динамически только из `services/extractor/src/oracle/`. Границы закреплены `tests/boundaries.test.ts`.

@@ -1,6 +1,9 @@
 // Публичный API браузерного движка (без Node-зависимостей).
 export * from "./core/audio-synth.js";
 export * from "./core/vdp.js";
+export * from "./core/genesis-region.js";
+export * from "./core/genesis-controller.js";
+export * from "./core/genesis-sram.js";
 export * from "./core/audio-worklet.js";
 export * from "./core/sound-driver-hle.js";
 export {

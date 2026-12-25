@@ -12,6 +12,17 @@ import {
   type VdpStateSummary,
 } from "./vdp.js";
 import { GenesisSound, type SoundStateSummary, type SoundTraceOptions } from "./genesis-sound.js";
+import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
+import {
+  GenesisControllerPad,
+  genesisPadButtonsFromInputMask,
+  type GenesisControllerType,
+} from "@ai-gen-reverser/runtime/core/genesis-controller.js";
+import {
+  GenesisSram,
+  emptyGenesisSramSummary,
+  type GenesisSramSummary,
+} from "@ai-gen-reverser/runtime/core/genesis-sram.js";
 
 const ADDRESS_MASK = 0xffffff;
 const ROM_REGION_START = 0x000000;
@@ -23,15 +34,21 @@ const WORK_RAM_SIZE = 0x10000;
 const VDP_ADDRESS_START = 0xc00000;
 const VDP_ADDRESS_END = 0xc0001f;
 
-export const HLE_DEFAULT_CYCLES_PER_FRAME = 127856;
+export const HLE_DEFAULT_CYCLES_PER_FRAME = cyclesPerFrameForRegion("ntsc");
 export const HLE_INTERRUPT_VECTOR_BASE = 24;
 export const HLE_INTERRUPT_CYCLES = 44;
 
-/** Входные байты портов контроллеров на кадр (как `EmulatorInputFrame`). */
+/** Этап 12.3: структурированный ввод геймпада (логическая маска InputState + тип). */
+export interface HlePadInput {
+  inputMask: number;
+  type?: GenesisControllerType;
+}
+
+/** Входные байты/геймпады портов контроллеров на кадр (число — сырой байт). */
 export interface HleInputFrame {
-  controller1?: number;
-  controller2?: number;
-  controller3?: number;
+  controller1?: number | HlePadInput;
+  controller2?: number | HlePadInput;
+  controller3?: number | HlePadInput;
 }
 
 export interface GenesisHleOptions {
@@ -147,6 +164,7 @@ export interface HleMachineSummary {
   timers: HleTimerStats;
   vdp: VdpStateSummary;
   sound: SoundStateSummary;
+  sram: GenesisSramSummary;
   warnings: string[];
 }
 
@@ -344,6 +362,16 @@ export class HleTimerController {
     return { scheduled: this.scheduled, fired: this.fired, cancelled: this.cancelled, active: this.timers.size };
   }
 
+  /** Этап 12.3: сброс таймеров/счётчиков при reset системы. */
+  reset(): void {
+    this.timers.clear();
+    this.nextOrder = 0;
+    this.scheduled = 0;
+    this.fired = 0;
+    this.cancelled = 0;
+    this.cycles = 0;
+  }
+
   private snapshot(timer: InternalHleTimer): HleTimerState {
     return {
       id: timer.id,
@@ -421,6 +449,12 @@ export class GenesisHleSystem {
   readonly interrupts = new HleInterruptController();
   readonly timers = new HleTimerController();
   readonly controllerState: [number, number, number] = [0, 0, 0];
+  /** Этап 12.3: структурированные геймпады (null — используется сырой байт controllerState). */
+  readonly controllerPads: Array<GenesisControllerPad | null> = [null, null, null];
+  readonly controllerDataRegisters: [number, number, number] = [0, 0, 0];
+  readonly controllerControlRegisters: [number, number, number] = [0, 0, 0];
+  /** Этап 12.3: SRAM картриджа (null, если заголовок ROM не объявляет 'RA'). */
+  readonly sram: GenesisSram | null;
   readonly ioReads = new Map<string, HleIoAccess>();
   readonly ioWrites = new Map<string, HleIoAccess>();
   readonly region: VdpRegion;
@@ -446,17 +480,19 @@ export class GenesisHleSystem {
     if (this.region !== "ntsc" && this.region !== "pal") {
       throw new Error("HLE region must be 'ntsc' or 'pal'");
     }
-    const cyclesPerFrame = options.cyclesPerFrame ?? HLE_DEFAULT_CYCLES_PER_FRAME;
+    const cyclesPerFrame = options.cyclesPerFrame ?? cyclesPerFrameForRegion(this.region);
     if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
       throw new Error("cyclesPerFrame must be a positive integer");
     }
     this.cyclesPerFrame = cyclesPerFrame;
     this.romMirror = options.romMirror !== false;
     this.workRamMirror = options.workRamMirror !== false;
+    this.sram = GenesisSram.fromRom(rom);
     this.vdp = new GenesisVdp({ region: this.region, cyclesPerFrame });
     this.vdp.readBus16 = (address: number) => this.dmaRead16(address);
     this.sound = new GenesisSound(rom, {
       ...(options.audioSampleRate !== undefined ? { sampleRate: options.audioSampleRate } : {}),
+      cyclesPerFrame,
       captureAudio: options.captureAudio === true,
       ...(options.soundTrace !== undefined ? { soundTrace: options.soundTrace } : {}),
     });
@@ -520,6 +556,34 @@ export class GenesisHleSystem {
     return -1;
   }
 
+  private controllerControlIndex(address: number): number {
+    const a = address & ADDRESS_MASK;
+    if (a === 0xa10009) return 0;
+    if (a === 0xa1000b) return 1;
+    if (a === 0xa1000d) return 2;
+    return -1;
+  }
+
+  private readControllerData(index: number): number {
+    const pad = this.controllerPads[index];
+    return pad ? pad.read() : this.controllerState[index] & 0xff;
+  }
+
+  private updateControllerPad(index: number): void {
+    const pad = this.controllerPads[index];
+    if (pad) {
+      pad.writePort(this.controllerDataRegisters[index] ?? 0, this.controllerControlRegisters[index] ?? 0);
+    }
+  }
+
+  private isSramAddress(address: number): boolean {
+    return this.sram !== null && this.sram.contains(address);
+  }
+
+  private readSramByte(address: number): number {
+    return this.sram ? this.sram.read8(address) : 0;
+  }
+
   private vdpPortOffset(address: number): number {
     return (address & ADDRESS_MASK) & 0x0f;
   }
@@ -545,6 +609,13 @@ export class GenesisHleSystem {
   /** Чтение слова для DMA VDP без побочных эффектов и логирования I/O. */
   dmaRead16(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (this.isSramAddress(a) || this.isSramAddress((a + 1) & ADDRESS_MASK)) {
+      const hi = this.isSramAddress(a) ? this.readSramByte(a) : this.read8(a);
+      const lo = this.isSramAddress((a + 1) & ADDRESS_MASK)
+        ? this.readSramByte((a + 1) & ADDRESS_MASK)
+        : this.read8((a + 1) & ADDRESS_MASK);
+      return ((hi << 8) | lo) & 0xffff;
+    }
     if (this.isRomAddress(a)) {
       return ((this.romByte(a) << 8) | this.romByte((a + 1) & ADDRESS_MASK)) & 0xffff;
     }
@@ -562,11 +633,12 @@ export class GenesisHleSystem {
 
   isMapped(address: number): boolean {
     const a = address & ADDRESS_MASK;
-    return this.isRomAddress(a) || this.isRamAddress(a);
+    return this.isSramAddress(a) || this.isRomAddress(a) || this.isRamAddress(a);
   }
 
   read8(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (this.isSramAddress(a)) return this.readSramByte(a);
     if (this.isRomAddress(a)) return this.romByte(a);
     if (this.isRamAddress(a)) return this.ram[this.ramOffset(a)] ?? 0;
     this.record(this.ioReads, a, 1);
@@ -581,13 +653,21 @@ export class GenesisHleSystem {
       return (a & 1) === 0 ? (word >> 8) & 0xff : word & 0xff;
     }
     const controller = this.controllerIndex(a);
-    if (controller >= 0) return this.controllerState[controller] & 0xff;
+    if (controller >= 0) return this.readControllerData(controller);
+    const controllerControl = this.controllerControlIndex(a);
+    if (controllerControl >= 0) return this.controllerControlRegisters[controllerControl] & 0xff;
     return 0;
   }
 
   read16(address: number): number {
     const a = address & ADDRESS_MASK;
     if ((a & 1) === 0) {
+      if (
+        this.isSramAddress(a) ||
+        this.isSramAddress((a + 1) & ADDRESS_MASK)
+      ) {
+        return ((this.read8(a) << 8) | this.read8((a + 1) & ADDRESS_MASK)) & 0xffff;
+      }
       if (this.isRomAddress(a) && this.isRomAddress((a + 1) & ADDRESS_MASK)) {
         return ((this.romByte(a) << 8) | this.romByte((a + 1) & ADDRESS_MASK)) & 0xffff;
       }
@@ -615,11 +695,6 @@ export class GenesisHleSystem {
         this.record(this.ioReads, a, 2);
         return this.sound.read68k16(a);
       }
-      const controller = this.controllerIndex(a);
-      if (controller >= 0) {
-        this.record(this.ioReads, a, 2);
-        return this.controllerState[controller] & 0xff;
-      }
     }
     const hi = this.read8(a);
     const lo = this.read8((a + 1) & ADDRESS_MASK);
@@ -629,6 +704,20 @@ export class GenesisHleSystem {
   read32(address: number): number {
     const a = address & ADDRESS_MASK;
     if ((a & 1) === 0) {
+      if (
+        this.isSramAddress(a) ||
+        this.isSramAddress((a + 1) & ADDRESS_MASK) ||
+        this.isSramAddress((a + 2) & ADDRESS_MASK) ||
+        this.isSramAddress((a + 3) & ADDRESS_MASK)
+      ) {
+        return (
+          ((this.read8(a) << 24) |
+            (this.read8((a + 1) & ADDRESS_MASK) << 16) |
+            (this.read8((a + 2) & ADDRESS_MASK) << 8) |
+            this.read8((a + 3) & ADDRESS_MASK)) >>>
+          0
+        );
+      }
       if (
         this.isRomAddress(a) &&
         this.isRomAddress((a + 1) & ADDRESS_MASK) &&
@@ -681,6 +770,10 @@ export class GenesisHleSystem {
   write8(address: number, value: number): void {
     const a = address & ADDRESS_MASK;
     const v = value & 0xff;
+    if (this.isSramAddress(a)) {
+      this.sram!.write8(a, v);
+      return;
+    }
     if (this.isRomAddress(a)) {
       this.romWrites++;
       return;
@@ -694,6 +787,18 @@ export class GenesisHleSystem {
   }
 
   private ioWrite8(a: number, v: number): void {
+    const controllerData = this.controllerIndex(a);
+    if (controllerData >= 0) {
+      this.controllerDataRegisters[controllerData] = v & 0xff;
+      this.updateControllerPad(controllerData);
+      return;
+    }
+    const controllerControl = this.controllerControlIndex(a);
+    if (controllerControl >= 0) {
+      this.controllerControlRegisters[controllerControl] = v & 0xff;
+      this.updateControllerPad(controllerControl);
+      return;
+    }
     if (GenesisSound.isPsgAddress(a)) {
       this.sound.write68k8(a, v);
       return;
@@ -711,6 +816,14 @@ export class GenesisHleSystem {
     const a = address & ADDRESS_MASK;
     const v = value & 0xffff;
     if ((a & 1) === 0) {
+      if (
+        this.isSramAddress(a) ||
+        this.isSramAddress((a + 1) & ADDRESS_MASK)
+      ) {
+        this.write8(a, (v >>> 8) & 0xff);
+        this.write8((a + 1) & ADDRESS_MASK, v & 0xff);
+        return;
+      }
       if (this.isRomAddress(a)) {
         this.romWrites++;
         return;
@@ -756,6 +869,18 @@ export class GenesisHleSystem {
     const a = address & ADDRESS_MASK;
     const v = value >>> 0;
     if ((a & 1) === 0) {
+      if (
+        this.isSramAddress(a) ||
+        this.isSramAddress((a + 1) & ADDRESS_MASK) ||
+        this.isSramAddress((a + 2) & ADDRESS_MASK) ||
+        this.isSramAddress((a + 3) & ADDRESS_MASK)
+      ) {
+        this.write8(a, (v >>> 24) & 0xff);
+        this.write8((a + 1) & ADDRESS_MASK, (v >>> 16) & 0xff);
+        this.write8((a + 2) & ADDRESS_MASK, (v >>> 8) & 0xff);
+        this.write8((a + 3) & ADDRESS_MASK, v & 0xff);
+        return;
+      }
       if (this.isRomAddress(a)) {
         this.romWrites++;
         return;
@@ -851,12 +976,42 @@ export class GenesisHleSystem {
     return this.timers.hasActive((timer) => acceptable(timer.level));
   }
 
+  private applyControllerInput(index: number, value: number | HlePadInput): void {
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new Error(`controller${index + 1} must be a finite number`);
+      this.controllerPads[index] = null;
+      this.controllerState[index] = value & 0xff;
+      return;
+    }
+    if (value === null || typeof value !== "object") {
+      throw new Error(`controller${index + 1} input must be a raw byte or { inputMask, type? }`);
+    }
+    if (typeof value.inputMask !== "number" || !Number.isFinite(value.inputMask)) {
+      throw new Error(`controller${index + 1}.inputMask must be a finite number`);
+    }
+    let pad = this.controllerPads[index];
+    if (!pad) {
+      pad = new GenesisControllerPad({
+        ...(value.type !== undefined ? { type: value.type } : {}),
+      });
+      this.controllerPads[index] = pad;
+      if (this.controllerDataRegisters[index] !== 0 || this.controllerControlRegisters[index] !== 0) {
+        pad.writePort(this.controllerDataRegisters[index] ?? 0, this.controllerControlRegisters[index] ?? 0);
+      }
+    } else if (value.type !== undefined) {
+      pad.setType(value.type);
+    }
+    pad.setButtons(genesisPadButtonsFromInputMask(value.inputMask));
+    // Фиксируем байт порта на границе кадра для summary/трассировки (TH на этот момент).
+    this.controllerState[index] = pad.read();
+  }
+
   private applyFrameInput(frame: number): void {
     const input = this.inputFrames[frame];
     if (!input) return;
-    if (input.controller1 !== undefined) this.controllerState[0] = input.controller1 & 0xff;
-    if (input.controller2 !== undefined) this.controllerState[1] = input.controller2 & 0xff;
-    if (input.controller3 !== undefined) this.controllerState[2] = input.controller3 & 0xff;
+    if (input.controller1 !== undefined) this.applyControllerInput(0, input.controller1);
+    if (input.controller2 !== undefined) this.applyControllerInput(1, input.controller2);
+    if (input.controller3 !== undefined) this.applyControllerInput(2, input.controller3);
   }
 
   private captureVdpFrame(frameNumber: number): void {
@@ -906,8 +1061,32 @@ export class GenesisHleSystem {
       this.frame++;
       framesCompleted.push(this.frame);
       this.applyFrameInput(this.frame);
+      for (const pad of this.controllerPads) pad?.onFrame();
     }
     return { vdpIrq, framesCompleted };
+  }
+
+  /** Этап 12.3: сброс системы (RAM/VDP/звук/контроллеры/IRQ/таймеры); SRAM сохраняется. */
+  reset(): void {
+    this.ram.fill(0);
+    this.vdp.reset();
+    this.sound.reset();
+    this.interrupts.clearAll();
+    this.timers.reset();
+    this.cycles = 0;
+    this.frame = 0;
+    this.romWrites = 0;
+    this.ioReads.clear();
+    this.ioWrites.clear();
+    this.capturedFrames.length = 0;
+    this.capturedFrameNumbers.clear();
+    for (let i = 0; i < 3; i++) {
+      this.controllerState[i] = 0;
+      this.controllerPads[i] = null;
+      this.controllerDataRegisters[i] = 0;
+      this.controllerControlRegisters[i] = 0;
+    }
+    this.applyFrameInput(0);
   }
 
   cyclesUntilNextFrame(): number {
@@ -933,6 +1112,7 @@ export class GenesisHleSystem {
       timers: this.timers.stats(),
       vdp: this.vdp.summary(),
       sound: this.sound.summary(),
+      sram: this.sram ? this.sram.summary() : emptyGenesisSramSummary(),
       warnings,
     };
   }

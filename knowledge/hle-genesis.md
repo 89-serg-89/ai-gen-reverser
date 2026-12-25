@@ -24,7 +24,8 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 - `0xE00000..0xFFFFFF` — 64KB work RAM (`0xFF0000..0xFFFFFF`), по умолчанию с зеркалами на весь диапазон (`workRamMirror: true`, смещение `address & 0xFFFF`); `workRamMirror: false` оставляет только `0xFF0000..0xFFFFFF`.
 - `0xC00000..0xC0001F` — порты VDP (`GenesisVdp` из `vdp.ts`): data/control/status/HV, зеркала по `address & 0x0F`; DMA читает шину через `dmaRead16` (ROM/RAM). Чтение status (`0xC00004`/зеркала) очищает источник `vdp` в контроллере прерываний.
 - `0xA00000..0xA01FFF` (Z80 RAM), `0xA04000..0xA04003` (YM2612), `0xA06000..0xA06001` (банк Z80), `0xA11100/0xA11101` (bus request), `0xA11200/0xA11201` (Z80 reset), `0xC00011`-зеркала PSG — через `GenesisSound` (Z80 RAM/банки/handshake и sample-based YM2612/SN76489/DAC).
-- `0xA10003`/`0xA10005`/`0xA10007` — байты состояния контроллеров 1..3 (сырые байты, как `controllerState` эмулятора; протокол 3/6-кнопочного опроса — этап 12.3).
+- `0xA10003`/`0xA10005`/`0xA10007` — данные контроллеров 1..3, `0xA10009`/`0xA1000B`/`0xA1000D` — управление (TH). Числовой `inputFrames` задаёт сырой байт (прежнее поведение); `{ inputMask, type? }` включает `GenesisControllerPad` (3/6 кнопок, TH-протокол, `controllerPads`) — см. `knowledge/input-regions-saves.md`.
+- `0x200000..0x3FFFFF` — SRAM картриджа при заголовке `"RA"` (`GenesisSram`, приоритетнее ROM-зеркала; `summary().sram`); диапазон и снимки — `knowledge/input-regions-saves.md`.
 - Остальные адреса — логируемый I/O: чтение 0, запись игнорируется; счётчики `ioReads`/`ioWrites` агрегируются по `address:size`.
 - `writeInitial(address, value, size)` пишет только в RAM (для начальной памяти/сентинела) без изменения I/O-счётчиков.
 
@@ -49,7 +50,7 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 
 ## Покадровая синхронизация
 
-- `cyclesPerFrame` (по умолчанию 127856, как у VDP/эмулятора); `frame` увеличивается на границах `k * cyclesPerFrame`, `cyclesUntilNextFrame()` даёт остаток. На границе кадра применяется `inputFrames[frame]` (контроллеры 1..3).
+- `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(region)`: 127856 NTSC / 152744 PAL; можно задать явно); `frame` увеличивается на границах `k * cyclesPerFrame`, `cyclesUntilNextFrame()` даёт остаток. На границе кадра применяется `inputFrames[frame]` (контроллеры 1..3, см. выше). `reset()` очищает RAM/VDP/звук/контроллеры/IRQ/таймеры/счётчики (SRAM сохраняется) и заново применяет `inputFrames[0]`.
 - При пересечении активной высоты VDP (`line >= activeHeight`) снимается кадр `captureVdpFrames` (`vdpFrames[]`: `frame/width/height/rgbaBase64/displayEnabled/shadowHighlight/h40/spriteOverflow/spriteCollision`).
 - `summary()` — регион, такты/кадр, счётчики I/O, состояние прерываний/таймеров, сводки VDP/звука, предупреждения звука.
 
@@ -77,7 +78,7 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 - Векторная доставка compiled-ядра покрывает `TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0` и `trace`; `address-error` compiled-ядра всегда останавливает прогон (fallback его не перехватывает), привилегии compiled-ядро не проверяет; динамический `M68kState` (если fallback уже включён другим триггером) реализует `address-error` (14-байтный кадр) и trace полностью.
 - HLE-таймеры — универсальные цикловые источники; отдельные YM2612 Timer A/B остаются внутренней sample-based моделью `GenesisSound` и не поднимают линию IRQ 68k (на железе они идут в Z80).
 - Такты инструкций, H/V-тайминги VDP и sample-based звук приближённые; нет растровых эффектов на субстрочной точности, PCM-захват только при `captureAudio`.
-- Контроллеры — сырые байты (без сериализации 3/6-кнопочного протокола TH/TH-пульсаций), сохранения/регионы/6-button — этап 12.3.
+- Контроллеры: сырые байты и структурированные `{ inputMask, type? }` (3/6-кнопочный TH-протокол, без 172-тактовых задержек TH); SRAM, регионы, save state `remake-save-state` и reset — `knowledge/input-regions-saves.md`.
 - Запасная интерпретация отслеживает самомодификацию RAM-кода только при переданных `ramCodeRanges`; нулевое первое слово RAM-кода и неподдерживаемые кодировки не декодируются статически, но исполняются динамически.
 - Дифференциальная эквивалентность (`equivalence`), формат отчёта и ограничения — `knowledge/m68k-equivalence.md`.
 - Артефакт «точное ядро» (`exact-core` v1) в Base Pack и карта реализаций диспетчера реализованы в 11.5 — см. `knowledge/exact-core-base-pack.md`.

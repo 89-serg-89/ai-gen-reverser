@@ -426,4 +426,60 @@ describe("Этап 8.1: границы монорепозитория", () => {
     expect(extractorSound).not.toContain("class Sn76489");
     expect(extractorSound).not.toContain("AUDIO_HIGH_PASS_CUTOFF_HZ");
   });
+
+  it("12.3: ввод/регионы/SRAM/save state в Runtime и contracts, Extractor использует подпути Runtime", () => {
+    const runtimeCore = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "core");
+    const runtimeFiles = ["genesis-region.ts", "genesis-controller.ts", "genesis-sram.ts"];
+    for (const file of runtimeFiles) {
+      const abs = path.join(runtimeCore, file);
+      expect(fs.existsSync(abs), `${file} отсутствует`).toBe(true);
+      const source = fs.readFileSync(abs, "utf8");
+      expect(source, `${file} содержит Node-builtins`).not.toMatch(
+        /from\s+["'](?:node:|fs|path|crypto|os|child_process)/,
+      );
+      expect(source, `${file} содержит DOM/Node-глобалы`).not.toMatch(
+        /\b(?:document|window|navigator|process|Buffer)\b/,
+      );
+    }
+    expect(fs.readFileSync(path.join(runtimeCore, "genesis-region.ts"), "utf8")).toContain(
+      "export function cyclesPerFrameForRegion",
+    );
+    expect(fs.readFileSync(path.join(runtimeCore, "genesis-controller.ts"), "utf8")).toContain(
+      "export class GenesisControllerPad",
+    );
+    expect(fs.readFileSync(path.join(runtimeCore, "genesis-sram.ts"), "utf8")).toContain(
+      "export class GenesisSram",
+    );
+    const saveStateSchema = path.join(repoRoot, PACKAGE_DIRS.contracts, "src", "remake-save-state.ts");
+    expect(fs.existsSync(saveStateSchema)).toBe(true);
+    const saveStateSource = fs.readFileSync(saveStateSchema, "utf8");
+    expect(saveStateSource).toContain("export const remakeSaveStateSchema");
+    expect(saveStateSource).toContain("export type RemakeSaveState");
+    expect(saveStateSource).not.toMatch(/from\s+["'](?:node:|fs|path|crypto|os|child_process)/);
+    const inputSource = fs.readFileSync(
+      path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "remake", "input.ts"),
+      "utf8",
+    );
+    expect(inputSource).toContain("INPUT_X");
+    expect(inputSource).toContain("INPUT_MODE");
+    const gameRuntimeSource = fs.readFileSync(
+      path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "remake", "game-runtime.ts"),
+      "utf8",
+    );
+    expect(gameRuntimeSource).toContain("saveState(): RemakeSaveState");
+    expect(gameRuntimeSource).toContain("loadState(input: unknown)");
+    const extractorHle = fs.readFileSync(path.join(PACKAGE_DIRS.extractor, "src", "core", "hle-genesis.ts"), "utf8");
+    const extractorEmulator = fs.readFileSync(
+      path.join(PACKAGE_DIRS.extractor, "src", "core", "m68k-emulator.ts"),
+      "utf8",
+    );
+    for (const source of [extractorHle, extractorEmulator]) {
+      expect(source).toContain('@ai-gen-reverser/runtime/core/genesis-controller.js');
+      expect(source).toContain('@ai-gen-reverser/runtime/core/genesis-sram.js');
+      expect(source).not.toContain("class GenesisControllerPad");
+      expect(source).not.toContain("class GenesisSram");
+    }
+    expect(extractorHle).toContain('@ai-gen-reverser/runtime/core/genesis-region.js');
+    expect(extractorEmulator).toContain('@ai-gen-reverser/runtime/core/genesis-region.js');
+  });
 });

@@ -25,9 +25,11 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - `maxRecordedWrites` — лимит записей RAM в результате, `0..1000` (по умолчанию `100`);
 - `registers` — начальные `d0..d7`, `a0..a7`, `sr`, `usp` (числа или hex-строки), переопределяют векторы ROM;
 - `initialMemory` — начальные записи `[{ address, value, size? }]` (`size`: `1|2|4`, по умолчанию `4`);
-- Этап 7.5: `maxFrames` + `cyclesPerFrame` (по умолчанию 127856 тактов/кадр) — покадровый режим, останов `frame-limit`;
-- `inputFrames` — инъекция состояния контроллеров по кадрам `[{ controller1?, controller2?, controller3? }]`
-  (байт данных портов `0xA10003`/`0xA10005`/`0xA10007`); `frameCounter { address, size? }` — запись номера кадра в RAM;
+- Этап 7.5/12.3: `maxFrames` + `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(vdpRegion)`: 127856 NTSC / 152744 PAL) — покадровый режим, останов `frame-limit`;
+- `inputFrames` — инъекция состояния контроллеров по кадрам `[{ controller1?, controller2?, controller3? }]`:
+  число — сырой байт порта данных, объект `{ inputMask, type?: "3-button"|"6-button" }` —
+  структурированный геймпад с TH-протоколом (`GenesisControllerPad`); регистры портов
+  `0xA10003/05/07` (данные) и `0xA10009/0B/0D` (управление, TH); `frameCounter { address, size? }` — запись номера кадра в RAM;
 - `snapshots` — снимки 64KB RAM `[{ atStep?, atFrame?, label? }]` → `snapshots[].ramBase64`;
 - `entryPoints` — адреса/`{ address, name? }` для трассировки попаданий → `entryHits`;
 - `memoryTrace { addresses?, includeReads?, includeWrites?, maxRecords? }` — трассировка чтений/записей памяти CPU;
@@ -43,10 +45,14 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 
 - `0x000000..romSize-1` — ROM (read-only; записи гостя игнорируются и считаются в `romWrites`);
 - `0xFF0000..0xFFFFFF` — work RAM 64 KB (инициализируется нулями, туда же кладётся стек);
+- `0x200000..0x3FFFFF` — SRAM картриджа, если заголовок ROM содержит `"RA"` (приоритетнее ROM-зеркала;
+  см. `GenesisSram` и `knowledge/input-regions-saves.md`; `includeSramMemory: true` возвращает `sramMemory`);
 - остальные адреса (видеочип `0xC00000+`, Z80 `0xA00000+`, контроллеры `0xA10000+`) — логируемое I/O:
-  чтение портов контроллеров `0xA10003`/`0xA10005`/`0xA10007` возвращает инъецированный байт состояния
-  (`inputFrames`, по умолчанию `0`); прочие чтения возвращают `0` и попадают в `ioReads`, запись игнорируется
-  и попадает в `ioWrites` (агрегированно: `address`, `size`, `count`);
+  чтение портов данных контроллеров `0xA10003`/`0xA10005`/`0xA10007` возвращает инъецированный байт
+  состояния либо чтение `GenesisControllerPad` (структурированный ввод); прочие чтения возвращают `0`
+  и попадают в `ioReads`, запись игнорируется (кроме регистров управления/данных контроллеров)
+  и попадает в `ioWrites` (агрегированно: `address`, `size`, `count`); `GenesisMemory.reset()`
+  очищает RAM/VDP/звук/контроллеры/счётчики, сохраняя SRAM;
 - начальные `PC`/`SSP` берутся из векторов ROM (`0x4`/`0x0`); если `SSP` не указывает в RAM,
   используется `0x00FFFFFC`;
 - `initialMemory` пишется «тихо» (только в RAM; ROM/I/O игнорируются) и не попадает в `ioWrites`,
@@ -201,7 +207,7 @@ fill (запускается следующей записью data-порта: 
 
 **Тайминг, счётчики, прерывания.** Время идёт через `vdp.advance(deltaCycles)` из шага CPU
 (общие границы кадров с эмулятором: NTSC 262 строки / PAL 313 строк, `cyclesPerFrame` по умолчанию
-127856). H/V-счётчики и `vCounter` вычисляются из номера строки/такта внутри строки (с заворотом
+для региона — 127856 NTSC / 152744 PAL, см. `knowledge/input-regions-saves.md`). H/V-счётчики и `vCounter` вычисляются из номера строки/такта внутри строки (с заворотом
 V-счётчика NTSC/PAL и режимом V30 по `reg1 & 0x08`); H-счётчик/тайминг HBlank — приближённая линейная
 модель (не такт-в-такт кремний). VBlank на строке 224/240: флаг `vblankPending` (бит 7 статуса),
 активность VBlank (бит 3), при `reg1 & 0x20` — IRQ уровня 6; HBlank: счётчик `reg10` (каждые

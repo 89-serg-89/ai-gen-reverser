@@ -150,6 +150,7 @@ export function formatEmulatorResult(result: ReturnType<typeof runM68kEmulator>)
       spriteCollision: frame.spriteCollision,
     })),
     ...(result.vdpMemory !== undefined ? { vdpMemory: result.vdpMemory } : {}),
+    ...(result.sramMemory !== undefined ? { sramMemory: result.sramMemory } : {}),
     sound: formatSoundSummary(result.sound),
     ...(result.audio !== undefined
       ? {
@@ -273,17 +274,55 @@ export class EmulatorStateTool implements Tool {
       },
       cyclesPerFrame: {
         type: "number",
-        description: "Этап 7.5: тактов на кадр (по умолчанию 127856 — NTSC 60 Гц)",
+        description:
+          "Этап 7.5/12.3: тактов на кадр; по умолчанию cyclesPerFrameForRegion(vdpRegion) — 127856 для NTSC / 152744 для PAL",
       },
       inputFrames: {
         type: "array",
-        description: "Этап 7.5: инъекция ввода по кадрам: [{ controller1?, controller2?, controller3? }] (байт состояния порта)",
+        description:
+          "Этап 7.5/12.3: инъекция ввода по кадрам: [{ controller1?, controller2?, controller3? }]; число — сырой байт порта (0..255), объект { inputMask: 0..4095, type?: '3-button'|'6-button' } — структурированный геймпад с TH-протоколом",
         items: {
           type: "object",
           properties: {
-            controller1: { type: "number" },
-            controller2: { type: "number" },
-            controller3: { type: "number" },
+            controller1: {
+              anyOf: [
+                { type: "number" },
+                {
+                  type: "object",
+                  properties: {
+                    inputMask: { type: "number" },
+                    type: { type: "string", enum: ["3-button", "6-button"] },
+                  },
+                  required: ["inputMask"],
+                },
+              ],
+            },
+            controller2: {
+              anyOf: [
+                { type: "number" },
+                {
+                  type: "object",
+                  properties: {
+                    inputMask: { type: "number" },
+                    type: { type: "string", enum: ["3-button", "6-button"] },
+                  },
+                  required: ["inputMask"],
+                },
+              ],
+            },
+            controller3: {
+              anyOf: [
+                { type: "number" },
+                {
+                  type: "object",
+                  properties: {
+                    inputMask: { type: "number" },
+                    type: { type: "string", enum: ["3-button", "6-button"] },
+                  },
+                  required: ["inputMask"],
+                },
+              ],
+            },
           },
         },
       },
@@ -362,6 +401,11 @@ export class EmulatorStateTool implements Tool {
       includeVdpMemory: {
         type: "boolean",
         description: "Этап 9.3: включить снимок VRAM/CRAM/VSRAM (base64) в результат vdpMemory",
+      },
+      includeSramMemory: {
+        type: "boolean",
+        description:
+          "Этап 12.3: включить снимок SRAM (base64+SHA-256) в результат sramMemory, если заголовок ROM содержит 'RA'",
       },
       audioSampleRate: {
         type: "number",
@@ -521,8 +565,27 @@ export class EmulatorStateTool implements Tool {
         const frame: EmulatorInputFrame = {};
         for (const key of ["controller1", "controller2", "controller3"] as const) {
           if (item[key] !== undefined) {
+            const value = item[key];
             try {
-              frame[key] = parseInteger(item[key], `inputFrames[${i}].${key}`, 0, 255);
+              if (typeof value === "number") {
+                frame[key] = parseInteger(value, `inputFrames[${i}].${key}`, 0, 255);
+              } else if (value && typeof value === "object" && !Array.isArray(value)) {
+                const pad = value as Record<string, unknown>;
+                if (pad.inputMask === undefined) {
+                  return fail(`inputFrames[${i}].${key}.inputMask is required`);
+                }
+                const inputMask = parseInteger(pad.inputMask, `inputFrames[${i}].${key}.inputMask`, 0, 0xfff);
+                let type: "3-button" | "6-button" | undefined;
+                if (pad.type !== undefined) {
+                  if (pad.type !== "3-button" && pad.type !== "6-button") {
+                    return fail(`inputFrames[${i}].${key}.type must be '3-button' or '6-button'`);
+                  }
+                  type = pad.type;
+                }
+                frame[key] = { inputMask, ...(type !== undefined ? { type } : {}) };
+              } else {
+                return fail(`inputFrames[${i}].${key} must be a byte (0..255) or { inputMask, type? }`);
+              }
             } catch (error) {
               return fail(error instanceof Error ? error.message : String(error));
             }
@@ -730,6 +793,11 @@ export class EmulatorStateTool implements Tool {
       if (typeof args.includeVdpMemory !== "boolean") return fail("includeVdpMemory must be a boolean");
       includeVdpMemory = args.includeVdpMemory;
     }
+    let includeSramMemory = false;
+    if (args.includeSramMemory !== undefined) {
+      if (typeof args.includeSramMemory !== "boolean") return fail("includeSramMemory must be a boolean");
+      includeSramMemory = args.includeSramMemory;
+    }
 
     let audioSampleRate = 44100;
     if (args.audioSampleRate !== undefined) {
@@ -790,6 +858,7 @@ export class EmulatorStateTool implements Tool {
         vdpRegion,
         ...(captureVdpFrames !== undefined ? { captureVdpFrames } : {}),
         ...(includeVdpMemory ? { includeVdpMemory } : {}),
+        ...(includeSramMemory ? { includeSramMemory } : {}),
         ...(args.audioSampleRate !== undefined ? { audioSampleRate } : {}),
         ...(captureAudio ? { captureAudio } : {}),
         ...(includeSoundMemory ? { includeSoundMemory } : {}),

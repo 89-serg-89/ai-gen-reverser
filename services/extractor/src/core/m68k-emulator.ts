@@ -13,6 +13,13 @@ import {
   type VdpStateSummary,
 } from "./vdp.js";
 import { GenesisSound, type SoundStateSummary, type SoundTraceOptions, type SoundTraceSummary } from "./genesis-sound.js";
+import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
+import {
+  GenesisControllerPad,
+  genesisPadButtonsFromInputMask,
+  type GenesisControllerType,
+} from "@ai-gen-reverser/runtime/core/genesis-controller.js";
+import { GenesisSram } from "@ai-gen-reverser/runtime/core/genesis-sram.js";
 import {
   HardwareTraceCollector,
   type HardwareTrace,
@@ -118,11 +125,17 @@ export interface EmulatorInitialMemoryWrite {
   size?: EmulatorSize;
 }
 
-/** Этап 7.5: сценарий ввода по кадрам (controller1..3 — байт состояния порта). */
+/** Этап 12.3: структурированный ввод геймпада (логическая маска InputState + тип). */
+export interface EmulatorPadInput {
+  inputMask: number;
+  type?: GenesisControllerType;
+}
+
+/** Этап 7.5/12.3: сценарий ввода по кадрам (число — сырой байт порта, объект — геймпад). */
 export interface EmulatorInputFrame {
-  controller1?: number;
-  controller2?: number;
-  controller3?: number;
+  controller1?: number | EmulatorPadInput;
+  controller2?: number | EmulatorPadInput;
+  controller3?: number | EmulatorPadInput;
 }
 
 /** Этап 7.5: снимок RAM в заданной точке прогона (по шагу или кадру). */
@@ -252,6 +265,8 @@ export interface EmulatorOptions {
   captureVdpFrames?: number[];
   /** Этап 9.3: включить base64 VRAM/CRAM/VSRAM в результат `vdpMemory`. */
   includeVdpMemory?: boolean;
+  /** Этап 12.3: включить снимок SRAM (base64+sha256) в результат `sramMemory`. */
+  includeSramMemory?: boolean;
   /** Этап 9.4: частота захватываемого PCM (по умолчанию 44100 Гц). */
   audioSampleRate?: number;
   /** Этап 9.4: захватывать стерео PCM в результат `audio`. */
@@ -319,6 +334,8 @@ export interface EmulatorResult {
   vdpFrames: EmulatorVdpFrame[];
   /** Этап 9.3: снимок памяти VDP (только при includeVdpMemory). */
   vdpMemory?: { vramBase64: string; cramBase64: string; vsramBase64: string };
+  /** Этап 12.3: снимок SRAM (только при includeSramMemory и наличии SRAM в заголовке). */
+  sramMemory?: { startAddress: number; endAddress: number; type: string; dataBase64: string; sha256: string };
   /** Этап 9.4: сводка звуковой подсистемы (Z80/YM2612/PSG/аудио). */
   sound: SoundStateSummary;
   /** Этап 9.4: захваченный PCM (только при captureAudio). */
@@ -440,6 +457,12 @@ export class GenesisMemory implements M68kMemoryBus {
   readonly ioWrites = new Map<string, IoAccess>();
   /** Состояние контроллеров (байт данных портов 0xA10003/05/07), инъекция ввода. */
   controllerState: [number, number, number] = [0, 0, 0];
+  /** Этап 12.3: структурированные геймпады (null — используется сырой байт controllerState). */
+  readonly controllerPads: Array<GenesisControllerPad | null> = [null, null, null];
+  readonly controllerDataRegisters: [number, number, number] = [0, 0, 0];
+  readonly controllerControlRegisters: [number, number, number] = [0, 0, 0];
+  /** Этап 12.3: SRAM картриджа (null, если заголовок ROM не объявляет 'RA'). */
+  readonly sram: GenesisSram | null;
   /** Этап 9.3: VDP, доступный через порты 0xC00000..0xC0001F. */
   readonly vdp: GenesisVdp;
   /** Этап 9.4: Z80 + YM2612 + SN76489 + DAC (порты 0xA0xxxx, 0xC00011). */
@@ -448,17 +471,21 @@ export class GenesisMemory implements M68kMemoryBus {
 
   constructor(rom: Uint8Array, options: GenesisMemoryOptions = {}) {
     this.rom = rom;
+    this.sram = GenesisSram.fromRom(rom);
+    const effectiveCyclesPerFrame =
+      options.vdpCyclesPerFrame ?? cyclesPerFrameForRegion(options.vdpRegion ?? "ntsc");
     this.vdp =
       options.vdp ??
       new GenesisVdp({
         ...(options.vdpRegion !== undefined ? { region: options.vdpRegion } : {}),
-        ...(options.vdpCyclesPerFrame !== undefined ? { cyclesPerFrame: options.vdpCyclesPerFrame } : {}),
+        cyclesPerFrame: effectiveCyclesPerFrame,
       });
     this.vdp.readBus16 = (address: number) => this.dmaRead16(address);
     this.sound =
       options.sound ??
       new GenesisSound(rom, {
         ...(options.audioSampleRate !== undefined ? { sampleRate: options.audioSampleRate } : {}),
+        cyclesPerFrame: effectiveCyclesPerFrame,
         captureAudio: options.captureAudio === true,
         ...(options.soundTrace !== undefined ? { soundTrace: options.soundTrace } : {}),
       });
@@ -473,7 +500,7 @@ export class GenesisMemory implements M68kMemoryBus {
 
   isMapped(address: number): boolean {
     const a = address & ADDRESS_MASK;
-    return a < this.rom.length || a >= WORK_RAM_START;
+    return this.isSramAddress(a) || a < this.rom.length || a >= WORK_RAM_START;
   }
 
   private isVdpAddress(address: number): boolean {
@@ -508,9 +535,59 @@ export class GenesisMemory implements M68kMemoryBus {
     return -1;
   }
 
+  private controllerControlIndex(address: number): number {
+    if (address === 0xa10009) return 0;
+    if (address === 0xa1000b) return 1;
+    if (address === 0xa1000d) return 2;
+    return -1;
+  }
+
+  private readControllerData(index: number): number {
+    const pad = this.controllerPads[index];
+    return pad ? pad.read() : this.controllerState[index] & 0xff;
+  }
+
+  private updateControllerPad(index: number): void {
+    const pad = this.controllerPads[index];
+    if (pad) {
+      pad.writePort(this.controllerDataRegisters[index] ?? 0, this.controllerControlRegisters[index] ?? 0);
+    }
+  }
+
+  private isSramAddress(address: number): boolean {
+    return this.sram !== null && this.sram.contains(address);
+  }
+
+  private readSramByte(address: number): number {
+    return this.sram ? this.sram.read8(address) : 0;
+  }
+
+  /** Этап 12.3: сброс памяти/устройств (SRAM сохраняется). */
+  reset(): void {
+    this.ram.fill(0);
+    this.vdp.reset();
+    this.sound.reset();
+    this.romWrites = 0;
+    this.ioReads.clear();
+    this.ioWrites.clear();
+    for (let i = 0; i < 3; i++) {
+      this.controllerState[i] = 0;
+      this.controllerPads[i] = null;
+      this.controllerDataRegisters[i] = 0;
+      this.controllerControlRegisters[i] = 0;
+    }
+  }
+
   /** Чтение слова для DMA VDP (без побочных эффектов и логирования I/O). */
   dmaRead16(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (this.isSramAddress(a) || this.isSramAddress((a + 1) & ADDRESS_MASK)) {
+      const hi = this.isSramAddress(a) ? this.readSramByte(a) : this.read8(a);
+      const lo = this.isSramAddress((a + 1) & ADDRESS_MASK)
+        ? this.readSramByte((a + 1) & ADDRESS_MASK)
+        : this.read8((a + 1) & ADDRESS_MASK);
+      return ((hi << 8) | lo) & 0xffff;
+    }
     if (a < this.rom.length) {
       const hi = this.rom[a] ?? 0;
       const lo = a + 1 < this.rom.length ? this.rom[a + 1] ?? 0 : 0;
@@ -527,6 +604,7 @@ export class GenesisMemory implements M68kMemoryBus {
 
   read8(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (this.isSramAddress(a)) return this.readSramByte(a);
     if (a < this.rom.length) return this.rom[a];
     if (a >= WORK_RAM_START) return this.ram[a - WORK_RAM_START];
     this.record(this.ioReads, a, 1);
@@ -537,12 +615,17 @@ export class GenesisMemory implements M68kMemoryBus {
       return (a & 1) === 0 ? (word >> 8) & 0xff : word & 0xff;
     }
     const controller = this.controllerIndex(a);
-    if (controller >= 0) return this.controllerState[controller] & 0xff;
+    if (controller >= 0) return this.readControllerData(controller);
+    const controllerControl = this.controllerControlIndex(a);
+    if (controllerControl >= 0) return this.controllerControlRegisters[controllerControl] & 0xff;
     return 0;
   }
 
   read16(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (this.isSramAddress(a) || this.isSramAddress((a + 1) & ADDRESS_MASK)) {
+      return ((this.read8(a) << 8) | this.read8((a + 1) & ADDRESS_MASK)) & 0xffff;
+    }
     if (a + 1 < this.rom.length) {
       return ((this.rom[a] << 8) | this.rom[a + 1]) & 0xffff;
     }
@@ -570,7 +653,13 @@ export class GenesisMemory implements M68kMemoryBus {
       if (this.sound.is68kSoundAddress(a)) return this.sound.read68k16(a);
       if (this.isVdpAddress(a)) return this.vdpReadWord(a);
       const controller = this.controllerIndex(a);
-      if (controller >= 0) return this.controllerState[controller] & 0xff;
+      if (controller >= 0) return this.readControllerData(controller);
+      const controllerLow = this.controllerIndex((a + 1) & ADDRESS_MASK);
+      if (controllerLow >= 0) return this.readControllerData(controllerLow);
+      const controllerControl = this.controllerControlIndex(a);
+      if (controllerControl >= 0) return this.controllerControlRegisters[controllerControl] & 0xff;
+      const controllerControlLow = this.controllerControlIndex((a + 1) & ADDRESS_MASK);
+      if (controllerControlLow >= 0) return this.controllerControlRegisters[controllerControlLow] & 0xff;
       return 0;
     }
     const hi = this.read8(a);
@@ -580,6 +669,20 @@ export class GenesisMemory implements M68kMemoryBus {
 
   read32(address: number): number {
     const a = address & ADDRESS_MASK;
+    if (
+      this.isSramAddress(a) ||
+      this.isSramAddress((a + 1) & ADDRESS_MASK) ||
+      this.isSramAddress((a + 2) & ADDRESS_MASK) ||
+      this.isSramAddress((a + 3) & ADDRESS_MASK)
+    ) {
+      return (
+        ((this.read8(a) << 24) |
+          (this.read8((a + 1) & ADDRESS_MASK) << 16) |
+          (this.read8((a + 2) & ADDRESS_MASK) << 8) |
+          this.read8((a + 3) & ADDRESS_MASK)) >>>
+        0
+      );
+    }
     if (a + 3 < this.rom.length) {
       return (
         ((this.rom[a] << 24) |
@@ -623,6 +726,10 @@ export class GenesisMemory implements M68kMemoryBus {
   write8(address: number, value: number): void {
     const a = address & ADDRESS_MASK;
     const v = value & 0xff;
+    if (this.isSramAddress(a)) {
+      this.sram!.write8(a, v);
+      return;
+    }
     if (a < this.rom.length) {
       this.romWrites++;
       return;
@@ -632,6 +739,18 @@ export class GenesisMemory implements M68kMemoryBus {
       return;
     }
     this.record(this.ioWrites, a, 1);
+    const controllerData = this.controllerIndex(a);
+    if (controllerData >= 0) {
+      this.controllerDataRegisters[controllerData] = v & 0xff;
+      this.updateControllerPad(controllerData);
+      return;
+    }
+    const controllerControl = this.controllerControlIndex(a);
+    if (controllerControl >= 0) {
+      this.controllerControlRegisters[controllerControl] = v & 0xff;
+      this.updateControllerPad(controllerControl);
+      return;
+    }
     if (GenesisSound.isPsgAddress(a)) {
       this.sound.write68k8(a, v);
       return;
@@ -649,6 +768,11 @@ export class GenesisMemory implements M68kMemoryBus {
   write16(address: number, value: number): void {
     const a = address & ADDRESS_MASK;
     const v = value & 0xffff;
+    if (this.isSramAddress(a) || this.isSramAddress((a + 1) & ADDRESS_MASK)) {
+      this.write8(a, (v >>> 8) & 0xff);
+      this.write8((a + 1) & ADDRESS_MASK, v & 0xff);
+      return;
+    }
     if (a + 1 < this.rom.length) {
       this.romWrites++;
       return;
@@ -661,6 +785,19 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 1 < WORK_RAM_START || a + 1 > ADDRESS_MASK)) {
       if (a + 1 <= ADDRESS_MASK) this.record(this.ioWrites, a, 2);
+      for (let i = 0; i < 2; i++) {
+        const addressByte = (a + i) & ADDRESS_MASK;
+        const controllerData = this.controllerIndex(addressByte);
+        if (controllerData >= 0) {
+          this.controllerDataRegisters[controllerData] = i === 0 ? (v >>> 8) & 0xff : v & 0xff;
+          this.updateControllerPad(controllerData);
+        }
+        const controllerControl = this.controllerControlIndex(addressByte);
+        if (controllerControl >= 0) {
+          this.controllerControlRegisters[controllerControl] = i === 0 ? (v >>> 8) & 0xff : v & 0xff;
+          this.updateControllerPad(controllerControl);
+        }
+      }
       {
         const psgHigh = GenesisSound.isPsgAddress(a);
         const psgLow = GenesisSound.isPsgAddress((a + 1) & ADDRESS_MASK);
@@ -693,6 +830,18 @@ export class GenesisMemory implements M68kMemoryBus {
   write32(address: number, value: number): void {
     const a = address & ADDRESS_MASK;
     const v = value >>> 0;
+    if (
+      this.isSramAddress(a) ||
+      this.isSramAddress((a + 1) & ADDRESS_MASK) ||
+      this.isSramAddress((a + 2) & ADDRESS_MASK) ||
+      this.isSramAddress((a + 3) & ADDRESS_MASK)
+    ) {
+      this.write8(a, (v >>> 24) & 0xff);
+      this.write8((a + 1) & ADDRESS_MASK, (v >>> 16) & 0xff);
+      this.write8((a + 2) & ADDRESS_MASK, (v >>> 8) & 0xff);
+      this.write8((a + 3) & ADDRESS_MASK, v & 0xff);
+      return;
+    }
     if (a + 3 < this.rom.length) {
       this.romWrites++;
       return;
@@ -707,6 +856,20 @@ export class GenesisMemory implements M68kMemoryBus {
     }
     if (a >= this.rom.length && (a + 3 < WORK_RAM_START || a + 3 > ADDRESS_MASK)) {
       if (a + 3 <= ADDRESS_MASK) this.record(this.ioWrites, a, 4);
+      for (let i = 0; i < 4; i++) {
+        const addressByte = (a + i) & ADDRESS_MASK;
+        const valueByte = (v >>> ((3 - i) * 8)) & 0xff;
+        const controllerData = this.controllerIndex(addressByte);
+        if (controllerData >= 0) {
+          this.controllerDataRegisters[controllerData] = valueByte;
+          this.updateControllerPad(controllerData);
+        }
+        const controllerControl = this.controllerControlIndex(addressByte);
+        if (controllerControl >= 0) {
+          this.controllerControlRegisters[controllerControl] = valueByte;
+          this.updateControllerPad(controllerControl);
+        }
+      }
       if (this.sound.is68kSoundAddress(a)) {
         this.sound.write68k16(a, (v >>> 16) & 0xffff);
         this.sound.write68k16((a + 2) & ADDRESS_MASK, v & 0xffff);
@@ -2836,7 +2999,14 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   const maxSteps = options.maxSteps ?? 1000;
   const traceLimit = options.traceLimit ?? 32;
   const maxRecordedWrites = options.maxRecordedWrites ?? 500;
-  const cyclesPerFrame = options.cyclesPerFrame ?? 127856;
+  const vdpRegion: VdpRegion = options.vdpRegion ?? "ntsc";
+  if (vdpRegion !== "ntsc" && vdpRegion !== "pal") {
+    throw new Error("vdpRegion must be 'ntsc' or 'pal'");
+  }
+  const cyclesPerFrame = options.cyclesPerFrame ?? cyclesPerFrameForRegion(vdpRegion);
+  if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
+    throw new Error("cyclesPerFrame must be a positive integer");
+  }
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
     throw new Error("maxSteps must be a positive integer");
   }
@@ -2845,13 +3015,6 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
   }
   if (options.maxFrames !== undefined && (!Number.isInteger(options.maxFrames) || options.maxFrames < 1)) {
     throw new Error("maxFrames must be a positive integer");
-  }
-  if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
-    throw new Error("cyclesPerFrame must be a positive integer");
-  }
-  const vdpRegion: VdpRegion = options.vdpRegion ?? "ntsc";
-  if (vdpRegion !== "ntsc" && vdpRegion !== "pal") {
-    throw new Error("vdpRegion must be 'ntsc' or 'pal'");
   }
   const captureFrames = new Set<number>();
   if (options.captureVdpFrames !== undefined) {
@@ -3058,13 +3221,41 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
     memory.writeInitial(options.frameCounter.address & ADDRESS_MASK, currentFrame, size);
   };
 
+  const applyControllerInput = (index: number, value: number | EmulatorPadInput): void => {
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw new Error(`controller${index + 1} must be a finite number`);
+      memory.controllerPads[index] = null;
+      memory.controllerState[index] = value & 0xff;
+      return;
+    }
+    if (value === null || typeof value !== "object") {
+      throw new Error(`controller${index + 1} input must be a raw byte or { inputMask, type? }`);
+    }
+    if (typeof value.inputMask !== "number" || !Number.isFinite(value.inputMask)) {
+      throw new Error(`controller${index + 1}.inputMask must be a finite number`);
+    }
+    let pad = memory.controllerPads[index];
+    if (!pad) {
+      pad = new GenesisControllerPad({ ...(value.type !== undefined ? { type: value.type } : {}) });
+      memory.controllerPads[index] = pad;
+      if (memory.controllerDataRegisters[index] !== 0 || memory.controllerControlRegisters[index] !== 0) {
+        pad.writePort(memory.controllerDataRegisters[index] ?? 0, memory.controllerControlRegisters[index] ?? 0);
+      }
+    } else if (value.type !== undefined) {
+      pad.setType(value.type);
+    }
+    pad.setButtons(genesisPadButtonsFromInputMask(value.inputMask));
+    memory.controllerState[index] = pad.read();
+  };
+
   const applyFrameInput = (frame: number): void => {
     const input = options.inputFrames?.[frame];
     if (input) {
-      if (input.controller1 !== undefined) memory.controllerState[0] = input.controller1 & 0xff;
-      if (input.controller2 !== undefined) memory.controllerState[1] = input.controller2 & 0xff;
-      if (input.controller3 !== undefined) memory.controllerState[2] = input.controller3 & 0xff;
+      if (input.controller1 !== undefined) applyControllerInput(0, input.controller1);
+      if (input.controller2 !== undefined) applyControllerInput(1, input.controller2);
+      if (input.controller3 !== undefined) applyControllerInput(2, input.controller3);
     }
+    for (const pad of memory.controllerPads) pad?.onFrame();
     writeFrameCounter();
     traceCollector?.recordInput(frame, Array.from(memory.controllerState));
   };
@@ -3345,6 +3536,13 @@ export function runM68kEmulator(rom: Uint8Array, options: EmulatorOptions = {}):
         }
       : {}),
     ...(soundTrace !== undefined ? { soundTrace } : {}),
+    ...(options.includeSramMemory === true && memory.sram
+      ? {
+          sramMemory: {
+            ...memory.sram.toSnapshot(),
+          },
+        }
+      : {}),
     ...(options.includeSoundMemory === true
       ? { soundMemory: { z80RamBase64: memory.sound.getZ80RamBase64() } }
       : {}),

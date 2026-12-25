@@ -160,6 +160,53 @@ describe("EmulatorStateTool", () => {
     expect(missingRom.success).toBe(false);
     expect(missingRom.error).toMatch(/not found/);
   });
+
+  it("12.3: принимает структурированные inputFrames, includeSramMemory и регион PAL", async () => {
+    const header = Buffer.alloc(0x0c);
+    header.write("RA", 0, "ascii");
+    header[2] = 0xe0;
+    header[3] = 0x20;
+    header.writeUInt32BE(0x200000, 4);
+    header.writeUInt32BE(0x203fff, 8);
+    // move.b ($00A10003).l, d0; rts
+    const romPath = writeRom([0x1039, 0x00a1, 0x0003, 0x4e75], { [0x1b0]: header });
+    const tool = new EmulatorStateTool();
+    const result = await tool.execute({
+      romPath,
+      maxSteps: 10,
+      inputFrames: [{ controller1: { inputMask: 0x10, type: "6-button" } }],
+      includeSramMemory: true,
+      vdpRegion: "pal",
+      hardwareTrace: true,
+    });
+    expect(result.success).toBe(true);
+    const data = result.data as {
+      stopReason: string;
+      registers: { d: string[] };
+      sramMemory?: { startAddress: number; endAddress: number; type: string; sha256: string };
+      vdp: { region: string; cyclesPerFrame: number };
+      hardwareTrace?: { input: { changes: Array<{ frame: number; values: number[] }> } };
+    };
+    expect(data.stopReason).toBe("returned");
+    expect(data.registers.d[0]).toBe("0x0000007F"); // TH=1: кнопка A не видна в ?1CBRLDU
+    expect(data.sramMemory).toMatchObject({ startAddress: 0x200000, endAddress: 0x203fff, type: "both" });
+    expect(data.vdp.region).toBe("pal");
+    expect(data.vdp.cyclesPerFrame).toBe(152744);
+    expect(data.hardwareTrace?.input.changes[0]).toEqual({ frame: 0, values: [0x7f, 0, 0] });
+
+    const badMask = await tool.execute({ romPath, inputFrames: [{ controller1: { inputMask: 5000 } }] });
+    expect(badMask.success).toBe(false);
+    expect(badMask.error).toMatch(/inputMask/);
+    const badType = await tool.execute({
+      romPath,
+      inputFrames: [{ controller1: { inputMask: 0, type: "nope" } }],
+    });
+    expect(badType.success).toBe(false);
+    expect(badType.error).toMatch(/type/);
+    const badSramFlag = await tool.execute({ romPath, includeSramMemory: "yes" });
+    expect(badSramFlag.success).toBe(false);
+    expect(badSramFlag.error).toMatch(/includeSramMemory/);
+  });
 });
 
 describe("EmulatorStateTool: MC68000 vector mode (step 9.2)", () => {
