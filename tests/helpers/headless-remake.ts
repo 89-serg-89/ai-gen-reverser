@@ -390,6 +390,9 @@ function makeElement(textContent = ""): FakeElement {
 export interface RemakeDebugSnapshot {
   version: number;
   demoMode: boolean;
+  getMode?: () => "remake" | "fidelity";
+  setMode?: (mode: string) => boolean;
+  getNativeState?: () => Record<string, unknown>;
   getSnapshot(): GameRuntimeSnapshot;
   getPhase(): GamePhase;
   getEvents(): GameEvent[];
@@ -487,6 +490,7 @@ export async function startHeadlessRemake(options: StartHeadlessOptions): Promis
   elements.set("heading", makeElement("Remake Runtime"));
   elements.set("error", makeElement(""));
   elements.set("audio-button", makeElement("🔇 Включить звук"));
+  elements.set("mode-button", makeElement("Режим: Ремейк"));
   const errorElement = elements.get("error")!;
   const rafQueue = new Map<number, (time: number) => void>();
   let rafId = 0;
@@ -525,6 +529,7 @@ export async function startHeadlessRemake(options: StartHeadlessOptions): Promis
     queueMicrotask,
     TextDecoder,
     TextEncoder,
+    WebAssembly,
     URLSearchParams,
     atob: (value: string) => Buffer.from(value, "base64").toString("binary"),
     btoa: (value: string) => Buffer.from(value, "binary").toString("base64"),

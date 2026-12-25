@@ -232,9 +232,17 @@ async function writeLinkedCoreAot(
   const manifestPath = path.join(realDir, "linked-core.json");
   fs.writeFileSync(manifestPath, result.manifestJson, "utf8");
   // Этап 11.5: компактный артефакт точного ядра с картой функций (берётся в Base Pack).
-  const exactCore = buildExactCoreArtifact(result);
+  const exactCore = buildExactCoreArtifact(result, { rom });
   const exactCorePath = path.join(realDir, "exact-core.json");
   fs.writeFileSync(exactCorePath, exactCore.manifestJson, "utf8");
+  if (exactCore.romImage) {
+    const romImagePath = path.join(realDir, ...exactCore.romImage.file.split("/"));
+    const relRom = path.relative(realDir, romImagePath);
+    if (relRom.startsWith("..") || path.isAbsolute(relRom)) {
+      throw new Error(`Exact core ROM image escapes output directory: ${exactCore.romImage.file}`);
+    }
+    fs.writeFileSync(romImagePath, Buffer.from(exactCore.romImage.content));
+  }
   const counts = result.manifest.counts;
   console.log(
     `Linked core (${context}): ${counts.functions} function(s), ${counts.instructions} instruction(s), ${counts.jumpTables} jump table(s), ${counts.indirectSites} indirect site(s), ${counts.dataSegments} data segment(s), ${counts.ramFunctions} RAM function(s)`,

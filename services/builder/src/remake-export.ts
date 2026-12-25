@@ -990,12 +990,21 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
           { file: exactCore.files.typescript.file, mediaType: "text/plain" },
           { file: exactCore.files.wasm.file, mediaType: "application/octet-stream" },
         ];
+        if (exactCore.files.romImage) {
+          fileInputs.push({
+            file: exactCore.files.romImage.file,
+            mediaType: "application/octet-stream",
+          });
+        }
         const refs = new Map<string, ExactCoreFileRef>([
           [exactCore.linkedCore.manifest.file, exactCore.linkedCore.manifest],
           [exactCore.files.linkedIr.file, exactCore.files.linkedIr],
           [exactCore.files.typescript.file, exactCore.files.typescript],
           [exactCore.files.wasm.file, exactCore.files.wasm],
         ]);
+        if (exactCore.files.romImage) {
+          refs.set(exactCore.files.romImage.file, exactCore.files.romImage);
+        }
         const filesToWrite = new Map<
           string,
           { mediaType: CoreMediaType; buffer: Buffer }
@@ -1071,6 +1080,47 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
           memory: { ramBytes: 65536 },
           warnings: [...exactCore.warnings],
         };
+
+        // Этап 12.4: сцена native (точная копия) в паке при наличии exact-core.
+        // Артефакт остаётся base-only; рантайм получает его из встроенных base-ассетов сборки.
+        const nativeConfig = config?.remake?.native;
+        if (nativeConfig?.enabled !== false && exactCore.files.romImage) {
+          const requestedNativeSceneId = nativeConfig?.sceneId ?? "native";
+          if (!identifierPattern.test(requestedNativeSceneId)) {
+            warnings.push(
+              `remake.native.sceneId '${requestedNativeSceneId}': invalid scene id; native scene was not created`,
+            );
+          } else if (scenes.some((scene) => scene.id === requestedNativeSceneId)) {
+            warnings.push(
+              `remake.native.sceneId '${requestedNativeSceneId}': scene already exists; native scene was not created`,
+            );
+          } else {
+            const nativeTitle =
+              nativeConfig?.title ??
+              config?.remake?.title ??
+              config?.name ??
+              manifest.header?.domesticName ??
+              manifest.header?.name ??
+              game;
+            scenes.push({
+              id: requestedNativeSceneId,
+              kind: "native",
+              title: nativeTitle,
+              native: {
+                artifact: "assets/core/exact-core.json",
+                region: nativeConfig?.region ?? "ntsc",
+                controller: nativeConfig?.controller ?? "3-button",
+                exceptionMode: nativeConfig?.exceptionMode ?? "halt",
+                ...(nativeConfig?.entryAddress !== undefined
+                  ? { entryAddress: nativeConfig.entryAddress }
+                  : {}),
+                ...(nativeConfig?.maxFrames !== undefined ? { maxFrames: nativeConfig.maxFrames } : {}),
+                captureAudio: nativeConfig?.captureAudio !== false,
+              },
+              sprites: [],
+            });
+          }
+        }
       }
     } catch (error) {
       // Откатываем уже записанные base-only файлы, чтобы не оставлять мусор без ссылок в base.json.

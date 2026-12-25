@@ -6,6 +6,12 @@ export * from "./core/genesis-controller.js";
 export * from "./core/genesis-sram.js";
 export * from "./core/audio-worklet.js";
 export * from "./core/sound-driver-hle.js";
+export * from "./core/genesis-sound.js";
+export * from "./core/hle-genesis.js";
+export * from "./core/native-core-wasm.js";
+export * from "./core/native-core-session.js";
+export * from "./remake/native-assets.js";
+export * from "./remake/native-audio.js";
 export {
   GenesisAudioHardware,
   Ym2612,

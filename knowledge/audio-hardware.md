@@ -4,9 +4,10 @@
 `packages/runtime/src/core/genesis-audio-core.ts` (самодостаточная фабрика
 `createGenesisAudioCore`), `genesis-audio-hardware.ts` (обёртка, типы,
 покадровая математика), `audio-worklet.ts` (AudioWorklet-процессор и клиент),
-`sound-driver-hle.ts` (HLE Z80-драйвер). Extractor оставляет Z80-интерпретатор
-для эмулятора и тонкие реэкспорты `core/{ym2612,sn76489}.ts`,
-`core/genesis-sound.ts` использует то же железо Runtime.
+`sound-driver-hle.ts` (HLE Z80-драйвер). С этапа 12.4 Z80-интерпретатор и звуковая
+подсистема HLE (`z80.ts`, `genesis-sound.ts`) также принадлежат Runtime; Extractor
+оставляет тонкие реэкспорты `core/{ym2612,sn76489,z80,genesis-sound}.ts`, а
+`genesis-sound.ts` Runtime использует то же железо `GenesisAudioHardware`.
 
 ## Модули и API
 
@@ -34,15 +35,16 @@
     железа; индексация сэмплов детерминирована при любой нарезке вызовов.
   - `pcmToBase64(pcm)`/`buildCapturedPcm(sampleRate, pcm)` — сериализуемый
     снимок захвата (`{ sampleRate, channels: 2, frames, bytes, pcmBase64, pcm }`).
-  - `export { GenesisSound }` (Extractor) использует `GenesisAudioHardware`:
+  - `packages/runtime/src/core/genesis-sound.ts` (`GenesisSound`) использует `GenesisAudioHardware`:
     `sound.audio`, `sound.ym === sound.audio.ym`, `sound.psg === sound.audio.psg`,
     `sound.advanceFrame(frames)`, `sound.scheduleAudioCommands(commands)`,
     прежние `getCapturedPcm`/`getCapturedPcmSlice`/`getAudioCapture`/`summary()`.
     `getAudioCapture()` по-прежнему возвращает `null` при `captureAudio=false`.
 - `services/extractor/src/core/{ym2612,sn76489}.ts` — реэкспорт значений и
   типов из `@ai-gen-reverser/runtime/core/genesis-audio-hardware.js`;
-  `core/genesis-sound.ts` оставляет Z80/handshake/ROM-окно/`soundTrace`, а
-  синтез, фильтр и захват PCM делегирует `GenesisAudioHardware`.
+  `packages/runtime/src/core/genesis-sound.ts` (реэкспорт из Extractor с 12.4)
+  оставляет Z80/handshake/ROM-окно/`soundTrace`, а синтез, фильтр и захват PCM
+  делегирует `GenesisAudioHardware`.
 
 ## `GenesisAudioHardware`
 
@@ -153,7 +155,10 @@ new GenesisAudioHardware({
   ошибка (fallback на `AudioBuffer` здесь не делается; `AudioEngine` этапа
   7.4 сохраняет свой прежний путь).
 - Синтез идёт **внутри** AudioWorkletProcessor; главный поток только
-  планирует команды и запрашивает PCM.
+  планирует команды и запрашивает PCM. С 12.4 звук точной копии в `main.ts` использует
+  захваченный HLE-железом PCM через `ScriptProcessorNode` (`remake/native-audio.ts`, без
+  Blob/ворклета, CSP `script-src 'self'`); подключение AudioWorklet-клиента к `main.ts`
+  остаётся необязательной оптимизацией (ограничения — `knowledge/native-scenes.md`).
 
 ## HLE Z80-драйвер (`HleZ80SoundDriver`)
 

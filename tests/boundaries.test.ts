@@ -413,18 +413,20 @@ describe("Этап 8.1: границы монорепозитория", () => {
 
     const extractorYm = fs.readFileSync(path.join(PACKAGE_DIRS.extractor, "src", "core", "ym2612.ts"), "utf8");
     const extractorPsg = fs.readFileSync(path.join(PACKAGE_DIRS.extractor, "src", "core", "sn76489.ts"), "utf8");
-    const extractorSound = fs.readFileSync(
-      path.join(PACKAGE_DIRS.extractor, "src", "core", "genesis-sound.ts"),
-      "utf8",
-    );
     expect(extractorYm).toContain('from "@ai-gen-reverser/runtime/core/genesis-audio-hardware.js"');
     expect(extractorYm).not.toContain("class Ym2612");
     expect(extractorPsg).toContain('from "@ai-gen-reverser/runtime/core/genesis-audio-hardware.js"');
     expect(extractorPsg).not.toContain("class Sn76489");
-    expect(extractorSound).toContain("GenesisAudioHardware");
-    expect(extractorSound).not.toContain("class Ym2612");
-    expect(extractorSound).not.toContain("class Sn76489");
-    expect(extractorSound).not.toContain("AUDIO_HIGH_PASS_CUTOFF_HZ");
+    const extractorSound = fs.readFileSync(
+      path.join(PACKAGE_DIRS.extractor, "src", "core", "genesis-sound.ts"),
+      "utf8",
+    );
+    const runtimeSound = fs.readFileSync(path.join(PACKAGE_DIRS.runtime, "src", "core", "genesis-sound.ts"), "utf8");
+    expect(runtimeSound).toContain("GenesisAudioHardware");
+    expect(runtimeSound).not.toContain("class Ym2612");
+    expect(runtimeSound).not.toContain("class Sn76489");
+    expect(runtimeSound).not.toContain("AUDIO_HIGH_PASS_CUTOFF_HZ");
+    expect(extractorSound).toContain('from "@ai-gen-reverser/runtime/core/genesis-sound.js"');
   });
 
   it("12.3: ввод/регионы/SRAM/save state в Runtime и contracts, Extractor использует подпути Runtime", () => {
@@ -473,13 +475,71 @@ describe("Этап 8.1: границы монорепозитория", () => {
       path.join(PACKAGE_DIRS.extractor, "src", "core", "m68k-emulator.ts"),
       "utf8",
     );
-    for (const source of [extractorHle, extractorEmulator]) {
-      expect(source).toContain('@ai-gen-reverser/runtime/core/genesis-controller.js');
-      expect(source).toContain('@ai-gen-reverser/runtime/core/genesis-sram.js');
-      expect(source).not.toContain("class GenesisControllerPad");
-      expect(source).not.toContain("class GenesisSram");
-    }
-    expect(extractorHle).toContain('@ai-gen-reverser/runtime/core/genesis-region.js');
+    expect(extractorEmulator).toContain('@ai-gen-reverser/runtime/core/genesis-controller.js');
+    expect(extractorEmulator).toContain('@ai-gen-reverser/runtime/core/genesis-sram.js');
     expect(extractorEmulator).toContain('@ai-gen-reverser/runtime/core/genesis-region.js');
+    expect(extractorEmulator).not.toContain("class GenesisControllerPad");
+    expect(extractorEmulator).not.toContain("class GenesisSram");
+    expect(extractorHle).toContain('@ai-gen-reverser/runtime/core/hle-genesis.js');
+    const runtimeHle = fs.readFileSync(path.join(runtimeCore, "hle-genesis.ts"), "utf8");
+    expect(runtimeHle).toContain("class GenesisHleSystem");
+    expect(runtimeHle).toContain("genesis-controller.js");
+    expect(runtimeHle).toContain("genesis-sram.js");
+    expect(runtimeHle).toContain("./genesis-region.js");
+  });
+
+  it("12.4: точное ядро исполняется в Runtime (HLE + WASM + native-сессия), Extractor — реэкспорт Z80/звука/HLE", () => {
+    const runtimeCore = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "core");
+    const runtimeRemake = path.join(repoRoot, PACKAGE_DIRS.runtime, "src", "remake");
+    const extractorCore = path.join(repoRoot, PACKAGE_DIRS.extractor, "src", "core");
+    const requiredRuntime = [
+      path.join(runtimeCore, "z80.ts"),
+      path.join(runtimeCore, "genesis-sound.ts"),
+      path.join(runtimeCore, "hle-genesis.ts"),
+      path.join(runtimeCore, "native-core-wasm.ts"),
+      path.join(runtimeCore, "native-core-session.ts"),
+      path.join(runtimeRemake, "native-assets.ts"),
+      path.join(runtimeRemake, "native-audio.ts"),
+    ];
+    for (const abs of requiredRuntime) {
+      expect(fs.existsSync(abs), `${path.relative(repoRoot, abs)} отсутствует`).toBe(true);
+      const source = fs.readFileSync(abs, "utf8");
+      expect(source, `${path.relative(repoRoot, abs)} тянет Node-builtins`).not.toMatch(
+        /\b(?:from|import)\s*\(?\s*["'](?:node:|fs|path|crypto|os|child_process|http|https|vm)/,
+      );
+      expect(source, `${path.relative(repoRoot, abs)} содержит DOM/Node-глобалы`).not.toMatch(
+        /\b(?:document|window|navigator|process|Buffer)\b/,
+      );
+    }
+    // Runtime не содержит M68k-эмулятора/интерпретатора: только ABI-загрузчик WASM и HLE-сессия.
+    const sessionSource = fs.readFileSync(path.join(runtimeCore, "native-core-session.ts"), "utf8");
+    expect(sessionSource).toContain("export class NativeCoreSession");
+    expect(sessionSource).not.toMatch(/m68k-emulator|M68kState/);
+    const wasmSource = fs.readFileSync(path.join(runtimeCore, "native-core-wasm.ts"), "utf8");
+    expect(wasmSource).toContain("export function loadNativeCoreWasm");
+    expect(wasmSource).toContain("new WebAssembly.Module");
+    // Extractor оставляет тонкие реэкспорты, без дублирования моделей Z80/звука/HLE.
+    for (const [file, target] of [
+      ["z80.ts", "@ai-gen-reverser/runtime/core/z80.js"],
+      ["genesis-sound.ts", "@ai-gen-reverser/runtime/core/genesis-sound.js"],
+      ["hle-genesis.ts", "@ai-gen-reverser/runtime/core/hle-genesis.js"],
+    ] as const) {
+      const source = fs.readFileSync(path.join(extractorCore, file), "utf8");
+      expect(source).toContain(`export * from "${target}"`);
+      expect(source).not.toContain("export class");
+    }
+    // Main подключает exact-core, VDP-рендер и переключатель fidelity/remake.
+    const mainSource = fs.readFileSync(path.join(runtimeRemake, "main.ts"), "utf8");
+    expect(mainSource).toContain("NativeCoreSession");
+    expect(mainSource).toContain("loadNativeCoreAssets");
+    expect(mainSource).toContain("drawVdpFrameToCanvas");
+    expect(mainSource).toContain('"fidelity"');
+    expect(mainSource).toContain("mode-button");
+    // Контракт: сцена native и образ ROM в exact-core.
+    const remakePackSource = fs.readFileSync(path.join(PACKAGE_DIRS.contracts, "src", "remake-pack.ts"), "utf8");
+    expect(remakePackSource).toContain("export const remakeNativeSceneSchema");
+    expect(remakePackSource).toContain('"native"');
+    const exactCoreSource = fs.readFileSync(path.join(PACKAGE_DIRS.contracts, "src", "exact-core.ts"), "utf8");
+    expect(exactCoreSource).toContain("romImage");
   });
 });

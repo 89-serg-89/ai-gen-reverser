@@ -12,6 +12,7 @@ import { build as viteBuild } from "vite";
 import { exportRemakePack } from "./remake-export.js";
 import { createRemakeModsVitePlugin } from "./remake-mods-bundle.js";
 import type { RemakeAsset, RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
+import type { BasePack } from "@ai-gen-reverser/contracts/base-pack.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export interface RemakeBundleInput {
@@ -52,6 +53,12 @@ export interface RemakeWebBuildManifest {
     assets: number;
     assetBytes: number;
     dataUrlBytes: number;
+    /** Этап 12.4: base-only ассеты точного ядра (ROM-образ/артефакты), встроенные для native-сцен. */
+    baseCore?: {
+      assets: number;
+      assetBytes: number;
+      dataUrlBytes: number;
+    };
   };
   index: RemakeWebBuildFile;
   runtime: RemakeWebBuildFile;
@@ -125,6 +132,40 @@ export function collectRemakeBundleAssets(
       bytes = fs.readFileSync(abs);
     } catch {
       throw new Error(`Remake pack asset is missing: ${asset.path}`);
+    }
+    assetBytes += bytes.length;
+    const dataUrl = `data:${asset.mediaType};base64,${bytes.toString("base64")}`;
+    dataUrlBytes += dataUrl.length;
+    assets[asset.path] = dataUrl;
+  }
+  return { assets, assetBytes, dataUrlBytes };
+}
+
+/**
+ * Этап 12.4: собирает base-only ассеты точного ядра (`kind: "core"`) из каталога Base Pack
+ * в data URL для встраивания в runtime.js (native-сцены исполняют ядро из встроенных ассетов).
+ */
+export function collectBaseCoreBundleAssets(
+  base: BasePack,
+  baseDirAbs: string,
+): { assets: Record<string, string>; assetBytes: number; dataUrlBytes: number } {
+  const assets: Record<string, string> = {};
+  let assetBytes = 0;
+  let dataUrlBytes = 0;
+  for (const asset of base.assets) {
+    if (asset.kind !== "core") continue;
+    if (asset.path.includes("\\") || asset.path.includes("..") || path.isAbsolute(asset.path)) {
+      throw new Error(`Unsafe base core asset path: ${asset.path}`);
+    }
+    const abs = path.resolve(baseDirAbs, ...asset.path.split("/"));
+    if (!isInside(baseDirAbs, abs) || abs === baseDirAbs) {
+      throw new Error(`Base core asset path escapes base directory: ${asset.path}`);
+    }
+    let bytes: Buffer;
+    try {
+      bytes = fs.readFileSync(abs);
+    } catch {
+      throw new Error(`Base core asset is missing: ${asset.path}`);
     }
     assetBytes += bytes.length;
     const dataUrl = `data:${asset.mediaType};base64,${bytes.toString("base64")}`;
@@ -221,7 +262,12 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   }
 
   const collected = collectRemakeBundleAssets(pack, remakeDirAbs);
-  const bundle = { pack, assets: collected.assets };
+  // Этап 12.4: base-only ядро/ROM встраиваются только если в паке есть native-сцена.
+  const hasNativeScene = pack.scenes.some((scene) => scene.kind === "native");
+  const baseCore = hasNativeScene
+    ? collectBaseCoreBundleAssets(exported.basePack, exported.absoluteBaseDir)
+    : { assets: {} as Record<string, string>, assetBytes: 0, dataUrlBytes: 0 };
+  const bundle = { pack, assets: { ...collected.assets, ...baseCore.assets } };
   const runtimeCode = await bundleRemakeRuntime(bundle);
 
   const templatePath = path.resolve(resolveRemakeAppRoot(), "packages", "runtime", "src", "remake", "index.html");
@@ -260,6 +306,15 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
       assets: pack.assets.length,
       assetBytes: collected.assetBytes,
       dataUrlBytes: collected.dataUrlBytes,
+      ...(Object.keys(baseCore.assets).length > 0
+        ? {
+            baseCore: {
+              assets: Object.keys(baseCore.assets).length,
+              assetBytes: baseCore.assetBytes,
+              dataUrlBytes: baseCore.dataUrlBytes,
+            },
+          }
+        : {}),
     },
     index: {
       file: "index.html",

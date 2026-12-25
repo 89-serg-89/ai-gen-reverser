@@ -15,6 +15,8 @@ export const EXACT_CORE_GENERATOR = "ai-gen-reverser/exact-core" as const;
 export const EXACT_CORE_GENERATOR_VERSION = "0.1.0" as const;
 
 export const EXACT_CORE_MANIFEST_FILE = "exact-core.json" as const;
+/** Этап 12.4: имя файла образа ROM ядра в каталоге core (base-only, локально). */
+export const EXACT_CORE_ROM_FILE = "program.linked.rom" as const;
 
 const sha256Schema = z.string().regex(CONTENT_HASH_PATTERN, "expected lowercase hex sha256");
 const safeFilePathSchema = z
@@ -94,6 +96,8 @@ const exactCoreBaseSchema = z
         linkedIr: exactCoreFileRefSchema,
         typescript: exactCoreFileRefSchema,
         wasm: exactCoreFileRefSchema,
+        /** Этап 12.4: образ ROM для HLE-памяти браузерного режима точной копии (base-only, локально). */
+        romImage: exactCoreFileRefSchema.optional(),
       })
       .strict(),
     counts: exactCoreCountsSchema,
@@ -143,6 +147,7 @@ function collectExactCoreIssues(artifact: ExactCoreArtifact): string[] {
   checkFile("files.linkedIr", artifact.files.linkedIr);
   checkFile("files.typescript", artifact.files.typescript);
   checkFile("files.wasm", artifact.files.wasm);
+  if (artifact.files.romImage) checkFile("files.romImage", artifact.files.romImage);
 
   if ((artifact.entryAddress & 1) !== 0) add("entryAddress", "entryAddress must be even");
   if (artifact.counts.functions !== artifact.functions.length) {

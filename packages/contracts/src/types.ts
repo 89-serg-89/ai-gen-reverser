@@ -447,6 +447,24 @@ export interface GameRemakeConfig {
   };
   /** Этап 7.2: спрайты, размещаемые на сценах пака. */
   sceneSprites?: RemakeSceneSpriteConfig[];
+  /** Этап 12.4: сцена `native` (точная копия) в паке при наличии exact-core. */
+  native?: GameNativeSceneConfig;
+}
+
+/** Этап 12.4: настройки автосцены `native` (точная копия ROM в браузерном рантайме). */
+export interface GameNativeSceneConfig {
+  /** Создавать сцену native при наличии exact-core (по умолчанию true). */
+  enabled?: boolean;
+  /** id сцены (по умолчанию "native"). */
+  sceneId?: string;
+  title?: string;
+  region?: "ntsc" | "pal";
+  controller?: "3-button" | "6-button";
+  /** Режим исключений CPU для браузерной сессии точной копии ("halt" по умолчанию). */
+  exceptionMode?: "halt" | "vector";
+  entryAddress?: number;
+  maxFrames?: number;
+  captureAudio?: boolean;
 }
 
 export interface GameConfig {

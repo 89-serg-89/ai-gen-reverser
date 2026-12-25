@@ -55,7 +55,8 @@
         color: #9aa3b2;
         text-align: center;
       }
-      #audio-button {
+      #audio-button,
+      #mode-button {
         display: none;
         padding: 6px 12px;
         border: 1px solid #2f7a5c;
@@ -66,8 +67,17 @@
         font-size: 12px;
         cursor: pointer;
       }
-      #audio-button:hover {
+      #audio-button:hover,
+      #mode-button:hover {
         background: #1f4634;
+      }
+      #mode-button {
+        border-color: #3f5f8a;
+        background: #172a44;
+        color: #bfd8ff;
+      }
+      #mode-button:hover {
+        background: #1e375a;
       }
       #error {
         display: none;
@@ -87,6 +97,7 @@
     <div id="stage"><canvas id="screen" width="320" height="224"></canvas></div>
     <div id="status">Загрузка пака...</div>
     <button id="audio-button" type="button">🔇 Включить звук</button>
+    <button id="mode-button" type="button">Режим: Ремейк</button>
     <div id="error" role="alert"></div>
     <!-- RUNTIME_SCRIPT -->
   </body>

@@ -7,6 +7,7 @@ import {
   EXACT_CORE_GENERATOR,
   EXACT_CORE_GENERATOR_VERSION,
   EXACT_CORE_MANIFEST_FILE,
+  EXACT_CORE_ROM_FILE,
   EXACT_CORE_SCHEMA_VERSION,
   computeExactCoreHash,
   parseExactCoreArtifact,
@@ -19,11 +20,6 @@ import {
   type LinkedCoreCompileResult,
 } from "./m68k-linked-core.js";
 
-export interface ExactCoreArtifactBuildResult {
-  manifest: ExactCoreArtifact;
-  manifestJson: string;
-}
-
 function textBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
@@ -32,9 +28,24 @@ function fileRef(file: string, bytes: Uint8Array): ExactCoreFileRef {
   return { file, bytes: bytes.length, sha256: sha256Hex(bytes) };
 }
 
+export interface ExactCoreArtifactBuildOptions {
+  /** Этап 12.4: образ ROM для HLE-памяти браузерного режима точной копии (локально, base-only). */
+  rom?: Uint8Array;
+  /** Имя файла образа ROM внутри каталога core (по умолчанию `program.linked.rom`). */
+  romFile?: string;
+}
+
+export interface ExactCoreArtifactBuildResult {
+  manifest: ExactCoreArtifact;
+  manifestJson: string;
+  /** Образ ROM, если передан в options (записывается рядом с манифестом). */
+  romImage?: { file: string; content: Uint8Array };
+}
+
 /** Строит `exact-core` v1 из результата `compileLinkedCore` (функции + ссылки на файлы). */
 export function buildExactCoreArtifact(
   compiled: LinkedCoreCompileResult,
+  options: ExactCoreArtifactBuildOptions = {},
 ): ExactCoreArtifactBuildResult {
   const { manifest: linkedManifest, linked, files } = compiled;
   const linkedManifestBytes = textBytes(compiled.manifestJson);
@@ -47,6 +58,16 @@ export function buildExactCoreArtifact(
     const bytes = typeof entry.content === "string" ? textBytes(entry.content) : entry.content;
     return fileRef(file, bytes);
   };
+  let romImage: { file: string; content: Uint8Array } | undefined;
+  let romRef: ExactCoreFileRef | undefined;
+  if (options.rom !== undefined) {
+    if (!(options.rom instanceof Uint8Array) || options.rom.length === 0) {
+      throw new Error("rom image must be a non-empty Uint8Array");
+    }
+    const romFile = options.romFile ?? EXACT_CORE_ROM_FILE;
+    romImage = { file: romFile, content: options.rom };
+    romRef = fileRef(romFile, options.rom);
+  }
 
   const draft: Omit<ExactCoreArtifact, "contentHash"> = {
     schemaVersion: EXACT_CORE_SCHEMA_VERSION,
@@ -63,6 +84,7 @@ export function buildExactCoreArtifact(
       linkedIr: refFor(linkedManifest.files.linkedIr.file),
       typescript: refFor(linkedManifest.files.typescript.file),
       wasm: refFor(linkedManifest.files.wasm.file),
+      ...(romRef !== undefined ? { romImage: romRef } : {}),
     },
     counts: linkedManifest.counts,
     functions: linked.functions
@@ -86,6 +108,7 @@ export function buildExactCoreArtifact(
   return {
     manifest: validated,
     manifestJson: `${JSON.stringify(validated, null, 2)}\n`,
+    ...(romImage !== undefined ? { romImage } : {}),
   };
 }
 

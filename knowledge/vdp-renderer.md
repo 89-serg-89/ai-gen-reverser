@@ -161,8 +161,9 @@ ROM или DOM-глобалы: он принимает состояние VDP (V
   не сохраняет FIFO/адресный регистр/`code`/`pending` и `pendingIrqLevel`.
 - Палитровые циклы применяются в рендере к копии CRAM по `timeMs`, а не
   эмулируют запись CRAM игровым кодом; `renderFrame` без опций неизменен.
-- VDP-рендерер пока не подключён к сцене `native`/режиму точной копии в
-  `main.ts` — это 12.4; звук/AudioWorklet — 12.2, ввод/регионы/сейвы — 12.3 (см. `knowledge/input-regions-saves.md`),
+- С 12.4 VDP-рендерер подключён к сцене `native`/режиму точной копии в `main.ts`
+  (`drawVdpFrameToCanvas`, Canvas 2D) — см. `knowledge/native-scenes.md`; звук/AudioWorklet — 12.2,
+  ввод/регионы/сейвы — 12.3 (см. `knowledge/input-regions-saves.md`),
   производительность/headless-корпус — 12.5.
 - Golden-сверка сравнивает один кадр по квантованным 3-битным цветам и
   непрозрачности, не проверяет звук/RAM/тайминги; оракул доступен только

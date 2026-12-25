@@ -101,20 +101,70 @@ export const remakeSceneSpriteSchema = z.object({
   playing: z.boolean().default(true),
 });
 
-export const remakeSceneSchema = z.object({
-  id: identifierSchema,
-  kind: z.enum(["title", "menu", "level", "cutscene"]),
-  title: z.string().min(1).optional(),
-  /** Фоновая картинка сцены; у level-сцены может отсутствовать, если задан levelId. */
-  background: remakeSceneBackgroundSchema.optional(),
-  /** Этап 7.3: id тайлового уровня из levels[], отрисовываемого рантаймом. */
-  levelId: identifierSchema.optional(),
-  paletteId: identifierSchema.optional(),
-  /** id трека из audio.tracks, который играет в сцене. */
-  music: identifierSchema.optional(),
-  /** Этап 7.2: анимированные спрайты сцены. */
-  sprites: z.array(remakeSceneSpriteSchema).default([]),
+export const remakeNativeSceneSchema = z.object({
+  /** Путь к манифесту exact-core в base-only ассетах (например `assets/core/exact-core.json`). */
+  artifact: assetPathSchema,
+  /** Регион исполнения точного ядра (тайминг кадров). */
+  region: z.enum(["ntsc", "pal"]).default("ntsc"),
+  /** Тип подключаемого геймпада 1 (для TH-протокола). */
+  controller: z.enum(["3-button", "6-button"]).default("3-button"),
+  /** Режим исключений CPU: halt (по умолчанию) или доставка по таблице векторов. */
+  exceptionMode: z.enum(["halt", "vector"]).default("halt"),
+  /** Переопределение точки входа (по умолчанию reset-вектор ROM); адрес должен быть чётным. */
+  entryAddress: z
+    .number()
+    .int()
+    .min(2)
+    .max(0xffffff)
+    .refine((value) => value % 2 === 0, "entryAddress must be even")
+    .optional(),
+  /** Остановить сессию после N исполненных кадров (по умолчанию без ограничения). */
+  maxFrames: z.number().int().min(1).max(1_000_000).optional(),
+  /** Захватывать PCM звукового железа (по умолчанию да). */
+  captureAudio: z.boolean().default(true),
 });
+
+export const remakeSceneSchema = z
+  .object({
+    id: identifierSchema,
+    kind: z.enum(["title", "menu", "level", "cutscene", "native"]),
+    title: z.string().min(1).optional(),
+    /** Фоновая картинка сцены; у level-сцены может отсутствовать, если задан levelId. */
+    background: remakeSceneBackgroundSchema.optional(),
+    /** Этап 7.3: id тайлового уровня из levels[], отрисовываемого рантаймом. */
+    levelId: identifierSchema.optional(),
+    paletteId: identifierSchema.optional(),
+    /** id трека из audio.tracks, который играет в сцене. */
+    music: identifierSchema.optional(),
+    /** Этап 7.2: анимированные спрайты сцены. */
+    sprites: z.array(remakeSceneSpriteSchema).default([]),
+    /** Этап 12.4: сцена точной копии — исполнение скомпилированного ядра на HLE-железе. */
+    native: remakeNativeSceneSchema.optional(),
+  })
+  .superRefine((scene, ctx) => {
+    if (scene.kind === "native") {
+      if (!scene.native) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["native"],
+          message: "native scene requires a 'native' configuration",
+        });
+      }
+      if (scene.background || scene.levelId || scene.sprites.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["kind"],
+          message: "native scene cannot declare background, levelId or sprites",
+        });
+      }
+    } else if (scene.native) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["native"],
+        message: "only scenes with kind 'native' may declare a 'native' configuration",
+      });
+    }
+  });
 
 export const remakeTilesetSchema = z.object({
   id: identifierSchema,
@@ -551,7 +601,11 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   }
   const levelIds = new Set(pack.levels.map((level) => level.id));
   pack.scenes.forEach((scene, index) => {
-    if (!scene.background && !scene.levelId) {
+    if (scene.kind === "native") {
+      if (scene.native && !isSafeRemakeAssetPath(scene.native.artifact)) {
+        issues.push(`scenes[${index}].native.artifact: unsafe path '${scene.native.artifact}'`);
+      }
+    } else if (!scene.background && !scene.levelId) {
       issues.push(`scenes[${index}]: either background or levelId is required`);
     }
     if (scene.background) requireAsset(scene.background.asset, `scenes[${index}].background.asset`);
@@ -629,6 +683,7 @@ export type RemakeAsset = z.infer<typeof remakeAssetSchema>;
 export type RemakePalette = z.infer<typeof remakePaletteSchema>;
 export type RemakeViewport = z.infer<typeof remakeViewportSchema>;
 export type RemakeScene = z.infer<typeof remakeSceneSchema>;
+export type RemakeNativeScene = z.infer<typeof remakeNativeSceneSchema>;
 export type RemakeTileset = z.infer<typeof remakeTilesetSchema>;
 export type RemakeSprite = z.infer<typeof remakeSpriteSchema>;
 export type RemakeSceneSprite = z.infer<typeof remakeSceneSpriteSchema>;

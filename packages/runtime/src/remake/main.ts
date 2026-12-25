@@ -26,6 +26,11 @@ import {
 import { createMapAssetStore, findMissingPackAssets, resolveScene } from "./pack-loader.js";
 import { computeIntegerScale, drawScene, type RemakeDrawContext } from "./renderer.js";
 import { renderLevelFrame } from "./level-renderer.js";
+import { loadNativeCoreAssets } from "./native-assets.js";
+import { loadNativeCoreWasm } from "../core/native-core-wasm.js";
+import { NativeCoreSession } from "../core/native-core-session.js";
+import { drawVdpFrameToCanvas } from "../core/vdp.js";
+import { attachNativeAudioOutput, type NativeAudioOutput } from "./native-audio.js";
 import {
   advanceSceneSprites,
   createSceneSpriteRuntime,
@@ -104,6 +109,7 @@ async function boot(): Promise<void> {
     throw new Error(`В сборке отсутствуют ассеты пака: ${missing.join(", ")}`);
   }
   const titleScene = resolveScene(pack);
+  const nativeScene = pack.scenes.find((scene) => scene.kind === "native" && scene.native) ?? null;
 
   // Фоновые изображения всех сцен пака (title/menu/level-background).
   const images = new Map<string, HTMLImageElement>();
@@ -218,6 +224,13 @@ async function boot(): Promise<void> {
   };
   updateAudioButton();
   const resumeAudio = async () => {
+    if (nativeAudio) {
+      try {
+        await nativeAudio.resume();
+      } catch {
+        // audio can stay suspended until a user gesture
+      }
+    }
     if (!audioOutput || !audioEngine) return;
     try {
       await audioOutput.resume();
@@ -251,6 +264,87 @@ async function boot(): Promise<void> {
       audioEngine.togglePause();
     }
   });
+
+  // Этап 12.4: переключатель режимов fidelity (точная копия) / remake (ремейк).
+  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+  const demoMode = params.get("demo") === "1";
+  const modeButton = document.getElementById("mode-button") as HTMLButtonElement | null;
+  let mode: "remake" | "fidelity" = "remake";
+  let nativeSession: NativeCoreSession | null = null;
+  let nativeAudio: NativeAudioOutput | null = null;
+  let nativeError: string | null = null;
+
+  const ensureNativeSession = (): NativeCoreSession | null => {
+    if (nativeSession) return nativeSession;
+    if (!nativeScene?.native) {
+      nativeError = "в паке нет сцены native";
+      return null;
+    }
+    try {
+      const loaded = loadNativeCoreAssets(nativeScene.native, store);
+      const core = loadNativeCoreWasm(loaded.wasm);
+      nativeSession = new NativeCoreSession(loaded.rom, core, {
+        region: nativeScene.native.region,
+        controller: nativeScene.native.controller,
+        exceptionMode: nativeScene.native.exceptionMode,
+        ...(nativeScene.native.entryAddress !== undefined
+          ? { entryPoint: nativeScene.native.entryAddress }
+          : {}),
+        ...(nativeScene.native.maxFrames !== undefined ? { maxFrames: nativeScene.native.maxFrames } : {}),
+        captureAudio: nativeScene.native.captureAudio !== false,
+      });
+      if (nativeScene.native.captureAudio !== false) {
+        nativeAudio = attachNativeAudioOutput();
+      }
+      nativeError = null;
+      return nativeSession;
+    } catch (error) {
+      nativeError = error instanceof Error ? error.message : String(error);
+      console.warn("Режим точной копии недоступен:", nativeError);
+      return null;
+    }
+  };
+
+  const updateModeButton = (): void => {
+    if (!modeButton) return;
+    if (!nativeScene) {
+      modeButton.style.display = "none";
+      return;
+    }
+    modeButton.style.display = "inline-block";
+    modeButton.textContent = mode === "fidelity" ? "Режим: Точная копия" : "Режим: Ремейк";
+  };
+
+  const setMode = (next: string): boolean => {
+    if (next !== "remake" && next !== "fidelity") return false;
+    if (next === "fidelity") {
+      if (!ensureNativeSession()) {
+        updateModeButton();
+        return false;
+      }
+      mode = "fidelity";
+    } else {
+      // Не оставлять недоигранный PCM точной копии после возврата в ремейк.
+      nativeAudio?.queue.clear();
+      mode = "remake";
+    }
+    updateModeButton();
+    return true;
+  };
+
+  if (modeButton) {
+    modeButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (mode === "fidelity") setMode("remake");
+      else {
+        const ok = setMode("fidelity");
+        if (!ok && nativeError) {
+          statusElement.textContent = `Режим точной копии недоступен: ${nativeError}`;
+        }
+      }
+    });
+  }
+  updateModeButton();
 
   canvas.width = pack.viewport.width;
   canvas.height = pack.viewport.height;
@@ -310,11 +404,10 @@ async function boot(): Promise<void> {
   applyGameEvents(game.boot());
   void resumeAudio();
 
-  const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
-  const demoMode = params.get("demo") === "1";
   const demoScript = createGameDemoScript(pack.game);
   const demoLength = replayLength(demoScript);
   let demoStep = 0;
+  let nativeDemoStep = 0;
 
   const loop = new FixedStepLoop();
   let lastTime = performance.now();
@@ -324,6 +417,12 @@ async function boot(): Promise<void> {
   const debugApi = {
     version: 1,
     demoMode,
+    getMode: () => mode,
+    setMode: (next: string) => setMode(next),
+    getNativeState: () =>
+      nativeSession
+        ? { ...nativeSession.stateSnapshot(), mode, error: nativeError }
+        : { mode, error: nativeError, frame: 0, halted: true, initialized: false },
     getSnapshot: () => game.snapshot(),
     getPhase: () => game.phase,
     getEvents: () => recordedEvents.slice(),
@@ -336,6 +435,14 @@ async function boot(): Promise<void> {
     getModsState: () => (mods.state?.() as Record<string, unknown> | undefined) ?? null,
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
+
+  // ?mode=fidelity|remake (и совместимый ?fidelity=1) выбирает стартовый режим.
+  const requestedMode = params.get("mode") ?? (params.get("fidelity") === "1" ? "fidelity" : null);
+  if (requestedMode === "fidelity" || requestedMode === "remake") {
+    if (!setMode(requestedMode)) {
+      console.warn(`Режим '${requestedMode}' недоступен: ${nativeError ?? "unknown error"}`);
+    }
+  }
 
   const drawLevelScene = (phase: GamePhase) => {
     if (levelAsset) {
@@ -399,6 +506,49 @@ async function boot(): Promise<void> {
     const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
     const activePad = Array.from(pads).find((pad) => pad !== null && pad.connected) ?? null;
     gamepad.setMask(gamepadMask(activePad));
+
+    // Этап 12.4: режим точной копии — скомпилированное ядро на HLE-железе, VDP-кадр на Canvas.
+    if (mode === "fidelity" && nativeSession) {
+      try {
+        let inputMask = keyboard.mask | gamepad.mask;
+        if (demoMode && inputMask === 0) {
+          if (nativeDemoStep < demoLength) inputMask = replayInputAt(demoScript, nativeDemoStep);
+          nativeDemoStep++;
+        }
+        const nativeResult = nativeSession.runFrame(inputMask);
+        const nativePcm = nativeSession.takeCapturedAudio();
+        if (nativePcm.length > 0) nativeAudio?.pushPcm(nativePcm);
+        context.imageSmoothingEnabled = false;
+        context.fillStyle = "#000000";
+        context.fillRect(0, 0, pack.viewport.width, pack.viewport.height);
+        const dx = Math.max(0, Math.floor((pack.viewport.width - nativeResult.rendered.width) / 2));
+        const dy = Math.max(0, Math.floor((pack.viewport.height - nativeResult.rendered.height) / 2));
+        drawVdpFrameToCanvas(
+          context as unknown as Parameters<typeof drawVdpFrameToCanvas>[0],
+          nativeResult.rendered,
+          { dx, dy },
+        );
+        const pressedNative = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
+        const nativeState = nativeSession.stateSnapshot();
+        const nativeStatus = `Game: ${pack.game} · Mode: fidelity (точная копия) · Native frame: ${
+          nativeResult.frame
+        } · PC: 0x${nativeState.pc.toString(16).padStart(6, "0")} · Steps: ${nativeResult.steps} · ${
+          nativeResult.halted ? `Остановлено: ${nativeResult.stopReason}` : "Работает"
+        }${nativeAudio ? ` · Audio [${nativeAudio.state()}]` : ""} · Input: ${
+          pressedNative.length > 0 ? pressedNative.join(", ") : "—"
+        }`;
+        if (nativeStatus !== lastStatus) {
+          statusElement.textContent = nativeStatus;
+          lastStatus = nativeStatus;
+        }
+        requestAnimationFrame(frame);
+        return;
+      } catch (error) {
+        nativeError = error instanceof Error ? error.message : String(error);
+        console.warn("Ошибка режима точной копии, переход в ремейк:", nativeError);
+        setMode("remake");
+      }
+    }
 
     loop.advance(deltaSeconds, (dt) => {
       let inputMask = keyboard.mask | gamepad.mask;
