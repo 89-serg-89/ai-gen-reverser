@@ -153,9 +153,27 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
   return { llm: result.provider, reason: result.reason };
 }
 
+/** Канонизирует существующих предков пути (Windows short names 8.3, symlink/junction). */
+function canonicalizePathSync(target: string): string {
+  const tail: string[] = [];
+  let current = target;
+  while (true) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...tail.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function formatWorkspacePath(absOrRelative: string): string {
+  const workspaceRoot = canonicalizePathSync(getWorkspaceRoot());
   const absolute = path.isAbsolute(absOrRelative) ? absOrRelative : path.resolve(getWorkspaceRoot(), absOrRelative);
-  return path.relative(getWorkspaceRoot(), absolute).split(path.sep).join("/");
+  const canonical = canonicalizePathSync(absolute);
+  return path.relative(workspaceRoot, canonical).split(path.sep).join("/");
 }
 
 async function writeNativeCoreAot(
