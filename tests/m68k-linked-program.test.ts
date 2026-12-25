@@ -255,12 +255,64 @@ describe("m68k linked program (11.2)", () => {
       expect(state.a).toEqual(reference.registers.a);
       expect(state.sr & 0xffff).toBe(reference.registers.sr & 0xffff);
       expect(state.steps).toBe(reference.steps);
-      expect(state.cycles).toBe(reference.cycles);
+      // Этап 12.6: точные такты GPGX для всего linked-прогона (TS и WASM совпадают).
+      expect(state.cycles).toBe(274);
     }
+    expect(tsState.cycles).toBe(wasmState.cycles);
     // reset: jsr 0x300 (d0=7); jsr 0x400 (table -> 0x420 rts); jsr 0x600 (jsr (a0) -> 0x300 d0=7);
     // jsr 0x700 (d0 = data.long 0xaabbccdd)
     expect(tsState.d[0]).toBe(0xaabbccdd);
     expect(tsState.d[0]).toBe(reference.registers.d[0]);
+  });
+
+  it("seeds code entry points from stored pointers and rejects false pointer candidates", () => {
+    const buildPointerRom = (target: number, writeTarget: (rom: Buffer) => void): Buffer => {
+      const rom = Buffer.alloc(0x1000);
+      putLong(rom, 0, 0x00fffffc);
+      putLong(rom, 4, 0x00000200);
+      // 0x200: move.l #target,$00000800.l; rts
+      putWord(rom, 0x200, 0x23fc);
+      putLong(rom, 0x202, target);
+      putLong(rom, 0x206, 0x00000800);
+      putWord(rom, 0x20a, 0x4e75);
+      writeTarget(rom);
+      return rom;
+    };
+
+    // Позитив: граница кода (RTS перед 0x300) + линейный проход до терминатора.
+    const validRom = buildPointerRom(0x300, (rom) => {
+      putWord(rom, 0x2fe, 0x4e75);
+      putWord(rom, 0x300, 0x7007, 0x4e75); // moveq #7,d0; rts
+    });
+    const valid = linkM68kProgram(validRom);
+    const pointerFn = valid.functions.find((fn) => fn.entryAddress === 0x300);
+    expect(pointerFn).toBeDefined();
+    expect(pointerFn!.sources).toContain("pointer");
+    expect(pointerFn!.instructions.map((inst) => inst.kind)).toEqual(["moveq", "rts"]);
+
+    // Негатив: цель указывает на данные/невалидную инструкцию (ILLEGAL).
+    const dataRom = buildPointerRom(0x300, (rom) => {
+      putWord(rom, 0x2fe, 0x4e75);
+      putWord(rom, 0x300, 0x4afc);
+    });
+    const data = linkM68kProgram(dataRom);
+    expect(data.functions.some((fn) => fn.entryAddress === 0x300 && fn.sources.includes("pointer"))).toBe(false);
+
+    // Негатив: указатель в середину инструкции (0x302 внутри move.l #imm,d0).
+    const midRom = buildPointerRom(0x302, (rom) => {
+      putWord(rom, 0x2fe, 0x4e75);
+      putWord(rom, 0x300, 0x203c, 0x1234, 0x5678, 0x4e75);
+    });
+    const mid = linkM68kProgram(midRom);
+    expect(mid.functions.some((fn) => fn.sources.includes("pointer"))).toBe(false);
+
+    // Негатив: линейный проход не находит терминатор за 128 инструкций.
+    const endlessRom = buildPointerRom(0x300, (rom) => {
+      putWord(rom, 0x2fe, 0x4e75);
+      for (let i = 0; i < 130; i++) putWord(rom, 0x300 + i * 2, 0x4e71);
+    });
+    const endless = linkM68kProgram(endlessRom);
+    expect(endless.functions.some((fn) => fn.entryAddress === 0x300 && fn.sources.includes("pointer"))).toBe(false);
   });
 
   it("enforces indirect bounds checks in TS and WASM backends (target-set and code-bounds)", () => {
@@ -451,8 +503,9 @@ describe("m68k linked program (11.2)", () => {
       expect(state.d).toEqual(resetReference.registers.d);
       expect(state.a).toEqual(resetReference.registers.a);
       expect(state.steps).toBe(resetReference.steps);
-      expect(state.cycles).toBe(resetReference.cycles);
+      expect(state.cycles).toBe(98);
     }
+    expect(resetRun.wasmState.cycles).toBe(resetRun.tsState.cycles);
 
     // Отрицательное смещение: d0=2 (байтовый индекс) -> word 0xfffa (-6) -> 0x30c (moveq #7,d0; rts).
     const negativeRun = runBothCores(rom, { pc: 0x300, d: [2, 0, 0, 0, 0, 0, 0, 0] });
@@ -469,8 +522,9 @@ describe("m68k linked program (11.2)", () => {
       expect(state.d[0]).toBe(7);
       expect(state.d).toEqual(negativeReference.registers.d);
       expect(state.steps).toBe(negativeReference.steps);
-      expect(state.cycles).toBe(negativeReference.cycles);
+      expect(state.cycles).toBe(56);
     }
+    expect(negativeRun.wasmState.cycles).toBe(negativeRun.tsState.cycles);
   });
 
   it("merges adjacent jump-table and referenced-data into a mixed data segment", () => {

@@ -34,6 +34,7 @@ import {
   type OracleInputScript,
 } from "@ai-gen-reverser/extractor/oracle/oracle-input.js";
 import { retropadMaskToGenesisControllerByte } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
+import { encodeWavPcm16 } from "@ai-gen-reverser/runtime/core/audio-synth.js";
 import { buildFixtureRom, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 const repoRoot = process.cwd();
@@ -221,14 +222,22 @@ describe("HLE 11.4: vector exceptions", () => {
         exceptions.map((exception) => ({
           step: exception.step,
           frame: exception.frame,
-          cycle: exception.cycle,
           vector: exception.vector,
           framePc: exception.framePc,
           fromPc: exception.fromPc,
           fromSr: exception.fromSr,
         }));
       expect(timingFields(compiled.exceptions)).toEqual(timingFields(dynamic.exceptions));
-      expect(compiled.cycles).toBe(dynamic.cycles);
+      // Этап 12.6: compiled-ядро считает точные такты GPGX (refresh/EA), dynamic M68kState —
+      // прежнюю приближённую модель; сверяем монотонность/границы тактов и шаги,
+      // точные значения — в tests/timing-model.test.ts.
+      for (const result of [compiled, dynamic]) {
+        expect(result.cycles).toBeGreaterThan(0);
+        expect(result.exceptions.every((exception, index) =>
+          index === 0 ? exception.cycle >= 0 : exception.cycle > result.exceptions[index - 1]!.cycle,
+        )).toBe(true);
+        expect(result.exceptions.every((exception) => exception.cycle <= result.cycles)).toBe(true);
+      }
       expect(compiled.steps).toBe(dynamic.steps);
       expect(compiled.registers.d).toEqual(dynamic.registers.d);
       expect(compiled.registers.a).toEqual(dynamic.registers.a);
@@ -417,7 +426,7 @@ function fakeOracleIdentity() {
 interface HleOracleSnapshot {
   frames: { frame: number; width: number; height: number; sha256: string }[];
   ram: Array<{ frame: number; size: number; sha256: string; base64: string }>;
-  audio: { sampleRate: number; frames: number; bytes: number; sha256: string } | null;
+  audio: { sampleRate: number; frames: number; bytes: number; sha256: string; pcmBase64: string } | null;
 }
 
 function runHleForOracle(
@@ -465,6 +474,7 @@ function runHleForOracle(
           frames: result.audio.frames,
           bytes: result.audio.bytes,
           sha256: result.audio.sha256,
+          pcmBase64: result.audio.pcmBase64,
         }
       : null,
   };
@@ -500,15 +510,37 @@ function makeFakeOracleResult(
       state: { size: 0, sha256: null },
     };
   });
-  const audio = hle.audio
-    ? {
-        sampleRate: hle.audio.sampleRate,
-        channels: 2 as const,
-        frames: hle.audio.frames,
-        bytes: hle.audio.bytes,
-        sha256: mutate === "all" ? "e".repeat(64) : hle.audio.sha256,
-      }
-    : { sampleRate: 44100, channels: 2 as const, frames: 0, bytes: 0, sha256: sha256(new Uint8Array(0)) };
+  let audio: OracleRunResult["audio"];
+  if (hle.audio) {
+    const samples = new Int16Array(hle.audio.frames * 2);
+    const source = Buffer.from(hle.audio.pcmBase64, "base64");
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = source.readInt16LE(index * 2);
+    }
+    if (mutate === "all") {
+      // Другой PCM при тех же метаданных: RMS/огибающая/корреляция не совпадают.
+      for (let index = 0; index < samples.length; index++) samples[index] = index % 2 === 0 ? 1200 : -1200;
+    }
+    const bytes = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+    audio = {
+      sampleRate: hle.audio.sampleRate,
+      channels: 2 as const,
+      frames: hle.audio.frames,
+      bytes: hle.audio.bytes,
+      sha256: mutate === "all" ? sha256(bytes) : hle.audio.sha256,
+      wavBase64: Buffer.from(encodeWavPcm16(samples, hle.audio.sampleRate, 2)).toString("base64"),
+    };
+  } else {
+    const bytes = new Uint8Array(0);
+    audio = {
+      sampleRate: 44100,
+      channels: 2 as const,
+      frames: 0,
+      bytes: 0,
+      sha256: sha256(bytes),
+      wavBase64: Buffer.from(encodeWavPcm16(new Int16Array(0), 44100, 2)).toString("base64"),
+    };
+  }
   return {
     schemaVersion: 1,
     oracle: fakeOracleIdentity() as never,
@@ -585,6 +617,10 @@ describe("11.4: differential equivalence bench", () => {
       expect(scenario.frames.entries).toHaveLength(2);
       expect(scenario.ram.snapshots.map((snapshot) => snapshot.frame)).toEqual([0, 1]);
       expect(scenario.audio?.equal).toBe(true);
+      expect(scenario.audio?.reasons).toEqual([]);
+      expect(scenario.audio?.metrics.rmsRatio).toBe(1);
+      expect(scenario.audio?.metrics.envelope.correlation).toBe(1);
+      expect(scenario.audio?.metrics.alignment.correlation).toBe(1);
       expect(scenario.execution.fallback.used).toBe(false);
     }
     expect(report.oracle).toMatchObject({
@@ -625,7 +661,7 @@ describe("11.4: differential equivalence bench", () => {
     expect(report.scenarios).toHaveLength(1);
     const scenario = report.scenarios[0]!;
     expect(scenario.verdict).toBe("divergent");
-    expect(scenario.mismatches).toEqual(["frames", "ram", "audio-hash"]);
+    expect(scenario.mismatches).toEqual(["frames", "ram", "audio"]);
     expect(scenario.frames.matched).toBe(0);
     expect(scenario.frames.firstDivergence?.frame).toBe(0);
     expect(scenario.ram.matched).toBe(0);
@@ -642,6 +678,66 @@ describe("11.4: differential equivalence bench", () => {
       fullyEquivalent: false,
     });
     expect(report.config.fuzz).toEqual({ enabled: false, scenarios: 0, seed: 0x5eed });
+  });
+
+  it("reports individual audio metric reasons (sample-rate/frames/rms) and keeps hash diagnostic", async () => {
+    const rom = loopFixtureRom();
+    const mutateWav = (
+      oracle: OracleRunResult,
+      transform: (samples: Int16Array) => void,
+    ): OracleRunResult => {
+      const audio = oracle.audio;
+      const wav = Buffer.from(audio.wavBase64 ?? "", "base64");
+      const samples = new Int16Array((wav.length - 44) / 2);
+      for (let i = 0; i < samples.length; i++) samples[i] = wav.readInt16LE(44 + i * 2);
+      transform(samples);
+      const nextWav = Buffer.from(encodeWavPcm16(samples, audio.sampleRate, 2));
+      const pcm = nextWav.subarray(44);
+      return {
+        ...oracle,
+        audio: {
+          ...audio,
+          bytes: pcm.length,
+          sha256: sha256(pcm),
+          wavBase64: nextWav.toString("base64"),
+        },
+      };
+    };
+    const cases: Array<{ reason: string; mutate: (oracle: OracleRunResult) => OracleRunResult }> = [
+      {
+        reason: "sample-rate",
+        mutate: (oracle) => ({ ...oracle, audio: { ...oracle.audio, sampleRate: 22050 } }),
+      },
+      {
+        reason: "frames",
+        mutate: (oracle) => ({
+          ...oracle,
+          audio: { ...oracle.audio, frames: oracle.audio.frames + 1000 },
+        }),
+      },
+      {
+        reason: "rms",
+        mutate: (oracle) =>
+          mutateWav(oracle, (samples) => {
+            for (let i = 0; i < samples.length; i++) {
+              samples[i] = Math.max(-32768, Math.min(32767, samples[i]! * 4));
+            }
+          }),
+      },
+    ];
+    for (const { reason, mutate } of cases) {
+      const report = await runEquivalenceBench(
+        { rom, frames: 2, includeAudio: true, maxSteps: 500_000, fuzz: false },
+        {
+          runOracle: async (request) => mutate(makeFakeOracleResult(rom, request)),
+        },
+      );
+      const audio = report.scenarios[0]!.audio!;
+      expect(audio.equal).toBe(false);
+      expect(audio.reasons).toEqual([reason]);
+      expect(report.scenarios[0]!.mismatches).toContain("audio");
+      expect(audio.metrics.rmsOracle).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it("marks missing HLE snapshots and fallback scenarios without failing validation", async () => {

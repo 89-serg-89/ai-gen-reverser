@@ -28,7 +28,7 @@
 - `packages/runtime/src/core/genesis-audio-hardware.ts`:
   - Экземпляры `Ym2612`/`Sn76489`/`GenesisAudioHardware` (единая фабрика),
     константы `GENESIS_M68K_CLOCK_HZ = 53693175/7`, `GENESIS_DEFAULT_AUDIO_SAMPLE_RATE = 44100`,
-    `GENESIS_DEFAULT_CYCLES_PER_FRAME = 127856`, `YM_*`/`PSG_*`.
+    `GENESIS_DEFAULT_CYCLES_PER_FRAME = 128006`, `YM_*`/`PSG_*`.
   - `frameStartSample(frame, sampleRate?, cyclesPerFrame?)` и
     `samplesForCycles(cycles, sampleRate?)` — точная рациональная формула
     `floor(cycles * sampleRate * 7 / 53693175)`, совпадающая с аккумулятором
@@ -51,7 +51,7 @@
 ```ts
 new GenesisAudioHardware({
   sampleRate?: number,          // по умолчанию 44100
-  cyclesPerFrame?: number,      // по умолчанию 127856 (NTSC); целое >= 1
+  cyclesPerFrame?: number,      // по умолчанию 128006 (NTSC); целое >= 1
   captureAudio?: boolean,       // вести буфер PCM (Int16 stereo)
   renderAudio?: boolean,        // синтезировать даже без захвата (AudioWorklet)
   ymClockHz?: number,           // такт YM2612 (по умолчанию 7 670 453 Гц)
@@ -171,7 +171,7 @@ new GenesisAudioHardware({
 SN76489 (и поток DAC), синхронизированные по кадрам.
 
 - Конструктор `new HleZ80SoundDriver(bank, { sampleRate?, cyclesPerFrame?,
-  ymClockHz?, maxSfx? })` (по умолчанию 44100 Гц, 127856 тактов/кадр,
+  ymClockHz?, maxSfx? })` (по умолчанию 44100 Гц, 128006 тактов/кадр,
   7 670 453 Гц, 4 SFX; валидация параметров).
 - `playMusic(songId, { loop?, restart? })` / `stopMusic()` — одна музыка;
   `loop` по умолчанию `song.loop`. `playSfx(songId, { loop? })` /
@@ -228,8 +228,8 @@ SN76489 (и поток DAC), синхронизированные по кадр�
   упрощены; PSG pitch-последовательности `psgInstruments` не применяются,
   PSG-огибающая квантуется по кадрам; FM key-on/off и DAC привязаны к
   сэмплам, а PSG-огибающая — к кадру (последний сэмпл кадра).
-- `cyclesPerFrame` по умолчанию 127856 (NTSC) для standalone-железа; HLE/эмулятор передают региональный тайминг (PAL 152744);
-  точные H/V-прерывания и субстрочная синхронизация — 12.5.
+- `cyclesPerFrame` по умолчанию 128006 (NTSC) для standalone-железа; HLE/эмулятор передают региональный тайминг (PAL 152923);
+  точные H/V-прерывания и субстрочная синхронизация — 12.5/12.6.
 - PCM-захват хранится в памяти (растёт удвоением); поток в файл/сеть не
   пишется; WAV-кодирование — существующий `encodeWavPcm16` (`audio-synth`).
 - `attachGenesisAudioWorklet` требует браузерный `AudioWorklet`; fallback на
@@ -268,3 +268,22 @@ SN76489 (и поток DAC), синхронизированные по кадр�
 - Прежние `tests/audio.test.ts` (SoundBank/SongSynthesizer/AudioEngine — с 12.6 `AudioEngine` использует HLE-тракт),
   `tests/sound-hardware.test.ts` (Z80/YM/PSG/GenesisSound) и
   `tests/hle-genesis.test.ts` проходят без изменения ожиданий.
+
+## Этап 12.6: приближение YM2612/DAC к GPGX
+
+- Модель остаётся детерминированной sample-based (не побитовый синтез): SSG-EG/CH3 special/LFO
+  упрощены; точная эквивалентность PCM с оракулом не заявляется — сравниваются объективные
+  метрики (см. `knowledge/m68k-equivalence.md`).
+- Ladder effect дискретного YM2612 как в GPGX: для каждого из 6 каналов при `out >= 0`
+  добавляется `+4*32`, при `out < 0` — `-(4-muted)*32`; в тишине это DC `+768/32768` (boot-блип
+  после HP-фильтра 14 Гц). Микс масштабируется gain `0.217` (калибровка по RMS с оракулом);
+  панорама L+R включена при сбросе.
+- EG-модель портирована из GPGX (`SL_TABLE`, `EG_RATE_SHIFT/SELECT/INC`, глобальный `egCount`,
+  точные key-on/off); при сбросе сохраняется исходное соответствие слотов регистров
+  (`chWithin = low & 3`, `opGroup = (low >> 2) & 3`).
+- Результат на Dune (420 кадров): PCM-длина 309098 vs 309097 stereo-кадров; boot-блип кадров
+  0–4 RMS совпадает в пределах ~1%; общий RMS ratio ≈0.97 (60 кадров — 0.99), корреляция
+  покадровой огибающей 0.9999 (60 кадров) / 0.99 (420), музыка стартует на кадре 365,
+  best-lag корреляция формы 0.9999 (boot, 60 кадров) / 0.75 (420, музыка).
+- Serial-регистр банка Z80 (`0x6000`): 9-битный сдвиговый регистр — каждая запись сдвигает
+  бит 0 данных в `bit 8` (`bank = ((bank >> 1) | ((v & 1) << 8)) & 0x1ff`), 9 записей задают банк.

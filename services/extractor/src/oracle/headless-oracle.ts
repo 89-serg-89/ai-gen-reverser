@@ -557,16 +557,31 @@ function readOracleMemoryBytes(mod: EmscriptenCoreModule, id: number): Buffer | 
   return Buffer.from(mod.HEAPU8.subarray(pointer, pointer + size));
 }
 
+/**
+ * Этап 12.6: libretro-регион work RAM оракула (GPGX) отдаёт 16-битные слова в порядке
+ * little-endian хоста — приводим к каноническому big-endian порядку байтов 68k.
+ */
+export function normalizeOracleWorkRam(bytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(bytes.length);
+  for (let offset = 0; offset + 1 < bytes.length; offset += 2) {
+    out[offset] = bytes[offset + 1]!;
+    out[offset + 1] = bytes[offset]!;
+  }
+  if ((bytes.length & 1) === 1) out[bytes.length - 1] = bytes[bytes.length - 1]!;
+  return out;
+}
+
 function snapshotMemory(
   mod: EmscriptenCoreModule,
   frame: number,
   includeMemoryData: boolean,
 ): OracleMemorySnapshot {
-  const readRegion = (id: number): OracleMemoryRegionSnapshot => {
+  const readRegion = (id: number, normalizeWorkRam = false): OracleMemoryRegionSnapshot => {
     const size = mod._retro_get_memory_size(id);
     const pointer = mod._retro_get_memory_data(id);
     if (!size || !pointer) return { size: 0, sha256: null };
-    const bytes = Buffer.from(mod.HEAPU8.subarray(pointer, pointer + size));
+    const raw = Buffer.from(mod.HEAPU8.subarray(pointer, pointer + size));
+    const bytes = normalizeWorkRam ? Buffer.from(normalizeOracleWorkRam(raw)) : raw;
     return {
       size,
       sha256: sha256(bytes),
@@ -593,7 +608,7 @@ function snapshotMemory(
   }
   return {
     frame,
-    ram: readRegion(RETRO_MEMORY_SYSTEM_RAM),
+    ram: readRegion(RETRO_MEMORY_SYSTEM_RAM, true),
     vram: readRegion(RETRO_MEMORY_VIDEO_RAM),
     state: { size: stateSize, sha256: stateSha256 },
   };
@@ -917,8 +932,9 @@ export async function runOracle(options: OracleRunOptions): Promise<OracleRunRes
           },
         });
         if (traceRamFrameSet.has(frame)) {
-          const ram = readOracleMemoryBytes(mod, RETRO_MEMORY_SYSTEM_RAM);
-          if (ram) {
+          const rawRam = readOracleMemoryBytes(mod, RETRO_MEMORY_SYSTEM_RAM);
+          if (rawRam) {
+            const ram = Buffer.from(normalizeOracleWorkRam(rawRam));
             traceRamSnapshots.push({
               frame,
               size: ram.length,

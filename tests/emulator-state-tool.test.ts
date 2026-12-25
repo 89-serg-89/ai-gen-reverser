@@ -191,7 +191,7 @@ describe("EmulatorStateTool", () => {
     expect(data.registers.d[0]).toBe("0x0000007F"); // TH=1: кнопка A не видна в ?1CBRLDU
     expect(data.sramMemory).toMatchObject({ startAddress: 0x200000, endAddress: 0x203fff, type: "both" });
     expect(data.vdp.region).toBe("pal");
-    expect(data.vdp.cyclesPerFrame).toBe(152744);
+    expect(data.vdp.cyclesPerFrame).toBe(152923);
     expect(data.hardwareTrace?.input.changes[0]).toEqual({ frame: 0, values: [0x7f, 0, 0] });
 
     const badMask = await tool.execute({ romPath, inputFrames: [{ controller1: { inputMask: 5000 } }] });

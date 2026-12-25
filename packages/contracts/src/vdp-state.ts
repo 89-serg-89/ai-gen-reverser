@@ -148,7 +148,12 @@ export const vdpStateSnapshotSchema = z
 
     // Согласованность производных H/V-счётчиков и положения внутри строки.
     const totalLines = value.frame * value.linesPerFrame + value.line;
-    const lineStart = Math.floor((totalLines * value.cyclesPerFrame) / value.linesPerFrame);
+    // Этап 12.6: региональная сетка GPGX (3420 MCLK/строка) использует ceil-границы.
+    const exactRegionFrame = value.region === "pal" ? 152923 : 128006;
+    const lineStart =
+      value.cyclesPerFrame === exactRegionFrame
+        ? Math.ceil((totalLines * 3420) / 7)
+        : Math.floor((totalLines * value.cyclesPerFrame) / value.linesPerFrame);
     if (value.cycles < lineStart) {
       addIssue(["cycles"], "cycles is before the start of the current line");
     } else if (value.cyclesIntoLine !== value.cycles - lineStart) {

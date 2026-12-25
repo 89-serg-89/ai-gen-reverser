@@ -4,14 +4,20 @@
 
 import {
   GenesisHleSystem,
-  HLE_INTERRUPT_CYCLES,
   HLE_INTERRUPT_VECTOR_BASE,
+  hleInterruptCycles,
   type GenesisHleOptions,
   type HleInterruptDelivery,
   type HleMachineSummary,
   type HleRenderedFrame,
   type HleTimerSpec,
 } from "./hle-genesis.js";
+import {
+  GENESIS_NTSC_RESET_CYCLES,
+  GENESIS_NTSC_RESET_REFRESH_CYCLES,
+  GENESIS_PAL_RESET_CYCLES,
+  GENESIS_PAL_RESET_REFRESH_CYCLES,
+} from "@ai-gen-reverser/runtime/core/genesis-region.js";
 import { bytesToBase64 } from "./vdp.js";
 import { sha256Hex } from "@ai-gen-reverser/contracts/content-hash.js";
 import { M68kState, type M68kMemoryBus } from "./m68k-emulator.js";
@@ -64,6 +70,8 @@ export interface M68kHleAudioCapture {
   frames: number;
   bytes: number;
   sha256: string;
+  /** Этап 12.6: сырой stereo Int16LE PCM в base64 для объективного сравнения с оракулом. */
+  pcmBase64: string;
 }
 
 export interface M68kHleRamCodeRange {
@@ -89,6 +97,8 @@ export interface M68kHleCoreState {
   ssp: number;
   steps: number;
   cycles: number;
+  /** Этап 12.6: порог bus-refresh (GPGX). */
+  refreshCycles: number;
   halted: boolean;
   stopReason: string | null;
 }
@@ -247,8 +257,9 @@ function deliverInterrupt(
     ((((oldSr | 0x2000) & ~0x8000) & ~0x0700) | ((level & 7) << 8)) & 0xffff;
   state.pc = machine.read32(((HLE_INTERRUPT_VECTOR_BASE + level) << 2) & 0xffffff) >>> 0;
   state.steps++;
-  state.cycles += HLE_INTERRUPT_CYCLES;
-  machine.tick(HLE_INTERRUPT_CYCLES);
+  const interruptCycles = hleInterruptCycles(state.cycles);
+  state.cycles += interruptCycles;
+  machine.tick(interruptCycles);
 }
 
 function deliverCpuException(
@@ -472,10 +483,22 @@ export function runM68kHle(
     ssp: initialSsp,
     steps: 0,
     cycles: 0,
+    refreshCycles: 62,
     halted: false,
     stopReason: null,
   };
   state.a[7] = initialSsp >>> 0;
+  // Этап 12.6: как GPGX gen_reset — CPU стартует со смещением внутри кадра 0.
+  const gpgxResetTiming =
+    options.cyclesPerFrame === undefined &&
+    options.entryPoint === undefined &&
+    (options.timers === undefined || options.timers.length === 0);
+  if (gpgxResetTiming) {
+    const resetRegion = options.region ?? "ntsc";
+    state.cycles = resetRegion === "pal" ? GENESIS_PAL_RESET_CYCLES : GENESIS_NTSC_RESET_CYCLES;
+    state.refreshCycles =
+      resetRegion === "pal" ? GENESIS_PAL_RESET_REFRESH_CYCLES : GENESIS_NTSC_RESET_REFRESH_CYCLES;
+  }
 
   const regs = options.initialRegisters;
   if (regs) {
@@ -512,6 +535,7 @@ export function runM68kHle(
     state.a[7] = (state.a[7] - 4) >>> 0;
     machine.writeInitial(state.a[7], 0, 4);
   }
+  if (gpgxResetTiming) machine.tick(state.cycles);
 
   const interrupts: HleInterruptDelivery[] = [];
   let interruptsTruncated = false;
@@ -623,7 +647,9 @@ export function runM68kHle(
     syncToFallback(fb, state);
     const beforeExceptions = fb.exceptions.length;
     const stepResult = fb.step();
-    const fbDelta = stepResult.cycles;
+    let fbDelta = stepResult.cycles;
+    const fbDmaStall = machine.takeCpuStallCycles();
+    if (fbDmaStall > 0) fbDelta += fbDmaStall;
     syncFromFallback(fb, state);
     state.steps++;
     state.cycles += fbDelta;
@@ -775,6 +801,8 @@ export function runM68kHle(
     state.halted = false;
     state.stopReason = null;
     core.run(coreMemory, state, { maxSteps: state.steps + 1 });
+    const dmaStall = machine.takeCpuStallCycles();
+    if (dmaStall > 0) state.cycles += dmaStall;
     const executed = state.steps - stepsBefore;
     const delta = state.cycles - cyclesBefore;
 
@@ -958,6 +986,7 @@ export function runM68kHle(
         frames: capture.pcm.length / 2,
         bytes: bytes.length,
         sha256: sha256Hex(bytes),
+        pcmBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
       };
     }
   }

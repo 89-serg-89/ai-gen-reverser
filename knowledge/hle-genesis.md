@@ -50,7 +50,7 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 
 ## Покадровая синхронизация
 
-- `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(region)`: 127856 NTSC / 152744 PAL; можно задать явно); `frame` увеличивается на границах `k * cyclesPerFrame`, `cyclesUntilNextFrame()` даёт остаток. На границе кадра применяется `inputFrames[frame]` (контроллеры 1..3, см. выше). `reset()` очищает RAM/VDP/звук/контроллеры/IRQ/таймеры/счётчики (SRAM сохраняется) и заново применяет `inputFrames[0]`.
+- `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(region)`: 128006 NTSC / 152923 PAL — точная сетка GPGX; можно задать явно); `frame` увеличивается на границах `k * cyclesPerFrame`, `cyclesUntilNextFrame()` даёт остаток. На границе кадра применяется `inputFrames[frame]` (контроллеры 1..3, см. выше). `reset()` очищает RAM/VDP/звук/контроллеры/IRQ/таймеры/счётчики (SRAM сохраняется) и заново применяет `inputFrames[0]`.
 - При пересечении активной высоты VDP (`line >= activeHeight`) снимается кадр `captureVdpFrames` (`vdpFrames[]`: `frame/width/height/rgbaBase64/displayEnabled/shadowHighlight/h40/spriteOverflow/spriteCollision`).
 - `summary()` — регион, такты/кадр, счётчики I/O, состояние прерываний/таймеров, сводки VDP/звука, предупреждения звука.
 
@@ -83,3 +83,27 @@ node dist/index.js recompile <rom-path> --link --run <frames> [--region ntsc|pal
 - Запасная интерпретация отслеживает самомодификацию RAM-кода только при переданных `ramCodeRanges`; нулевое первое слово RAM-кода и неподдерживаемые кодировки не декодируются статически, но исполняются динамически.
 - Дифференциальная эквивалентность (`equivalence`), формат отчёта и ограничения — `knowledge/m68k-equivalence.md`.
 - Артефакт «точное ядро» (`exact-core` v1) в Base Pack и карта реализаций диспетчера реализованы в 11.5 — см. `knowledge/exact-core-base-pack.md`.
+
+## Этап 12.6: точные тайминги GPGX в HLE
+
+- Региональная сетка: 3420 MCLK/строка, 68k = MCLK/7; границы строк `ceil(line*3420/7)`;
+  NTSC 128006 / PAL 152923 тактов/кадр. Фаза VDP по умолчанию `vblank-first`
+  (`vdpFrameStart: "vblank"`): VBlank-строки идут первыми, VINT на такте 110 (H32) / 113 (H40),
+  активные строки — в конце кадра; при явном `cyclesPerFrame` без опции — прежняя `active`-фаза.
+- Геометрия кадра как в GPGX отстаёт на кадр (`completedOutputWidth/Height`): кадр 0 —
+  256×192 до первой записи регистров режима, далее активный размер; захват HLE рендерит
+  `rgb565`-палитру (как GPGX/libretro).
+- `runM68kHle`/`NativeCoreSession`: старт CPU в кадре 0 на `GENESIS_*_RESET_CYCLES` (сдвиг
+  `gen_reset` + 40 тактов), порог bus-refresh `GENESIS_*_RESET_REFRESH_CYCLES`; в кадре 0
+  VINT не выдаётся. Скомпилированные ядра содержат `refreshCycles` (глобал #25 WASM) и
+  задержку bus-refresh +2 такта при `cycles >= refreshCycles` (значение после инструкции;
+  новый дедлайн `cycles + 128`).
+- Прерывание: `hleInterruptCycles(cycles) = 50..59` (GPGX-зависимость от `cycles % 10`), а не
+  константа 44; повторная синхронизация машины в HLE-цикле использует `syncMachineTo(cycles)`,
+  чтобы не удваивать refresh-тик.
+- DMA 68k→VDP блокирует CPU на `takeCpuStallCycles()`; Fill/Copy идут по строкам
+  (166/204 единиц в blanking, 16/18 в active; copy и 68k→VRAM сдвигают `>>1`), статусный бит 1
+  занят во время DMA. Это устраняет ~кадровое отставание загрузки Dune (VRAM fill 64 КБ).
+- Проверено на Dune: 420 кадров VDP-дайджестов совпадают с оракулом (0 расхождений),
+  RAM-снимки 0 отличий байт, музыка стартует на кадре 365 (как у оракула), `indirect-bounds`
+  больше не возникает (789 скомпилированных функций, fallback не используется).

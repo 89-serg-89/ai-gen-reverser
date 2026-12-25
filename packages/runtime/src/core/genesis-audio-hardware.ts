@@ -48,7 +48,8 @@ export const PSG_CHANNELS = 4;
 /** Тактовая частота M68k Genesis (53693175 / 7 Гц). */
 export const GENESIS_M68K_CLOCK_HZ = 53693175 / 7;
 export const GENESIS_DEFAULT_AUDIO_SAMPLE_RATE = 44100;
-export const GENESIS_DEFAULT_CYCLES_PER_FRAME = 127856;
+/** Этап 12.6: точные 3420 MCLK/строка * 262 / 7 = 128006 тактов M68k (как GPGX). */
+export const GENESIS_DEFAULT_CYCLES_PER_FRAME = 128006;
 
 /**
  * Номер первого PCM-сэмпла кадра `frame` (частота audioSampleRate, тактов

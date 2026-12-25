@@ -36,7 +36,12 @@ const VDP_ADDRESS_END = 0xc0001f;
 
 export const HLE_DEFAULT_CYCLES_PER_FRAME = cyclesPerFrameForRegion("ntsc");
 export const HLE_INTERRUPT_VECTOR_BASE = 24;
-export const HLE_INTERRUPT_CYCLES = 44;
+
+/** Этап 12.6: такты обработки IRQ как в GPGX (50..59 в зависимости от (cycles % 10)). */
+export function hleInterruptCycles(cycles: number): number {
+  const rem = ((cycles % 10) + 10) % 10;
+  return rem === 0 ? 50 : 60 - rem;
+}
 
 /** Этап 12.3: структурированный ввод геймпада (логическая маска InputState + тип). */
 export interface HlePadInput {
@@ -54,6 +59,11 @@ export interface HleInputFrame {
 export interface GenesisHleOptions {
   region?: VdpRegion;
   cyclesPerFrame?: number;
+  /**
+   * Этап 12.6: фаза кадра VDP. По умолчанию "vblank" при региональной сетке
+   * (cyclesPerFrame не задан явно) и "active" при явном cyclesPerFrame.
+   */
+  vdpFrameStart?: "active" | "vblank";
   audioSampleRate?: number;
   captureAudio?: boolean;
   soundTrace?: boolean | SoundTraceOptions;
@@ -459,6 +469,7 @@ export class GenesisHleSystem {
   readonly ioWrites = new Map<string, HleIoAccess>();
   readonly region: VdpRegion;
   readonly cyclesPerFrame: number;
+  readonly vdpFrameStart: "active" | "vblank";
   readonly romMirror: boolean;
   readonly workRamMirror: boolean;
   readonly capturedFrames: HleRenderedFrame[] = [];
@@ -485,10 +496,11 @@ export class GenesisHleSystem {
       throw new Error("cyclesPerFrame must be a positive integer");
     }
     this.cyclesPerFrame = cyclesPerFrame;
+    this.vdpFrameStart = options.vdpFrameStart ?? (options.cyclesPerFrame === undefined ? "vblank" : "active");
     this.romMirror = options.romMirror !== false;
     this.workRamMirror = options.workRamMirror !== false;
     this.sram = GenesisSram.fromRom(rom);
-    this.vdp = new GenesisVdp({ region: this.region, cyclesPerFrame });
+    this.vdp = new GenesisVdp({ region: this.region, cyclesPerFrame, frameStart: this.vdpFrameStart });
     this.vdp.readBus16 = (address: number) => this.dmaRead16(address);
     this.sound = new GenesisSound(rom, {
       ...(options.audioSampleRate !== undefined ? { sampleRate: options.audioSampleRate } : {}),
@@ -1037,7 +1049,11 @@ export class GenesisHleSystem {
   private captureVdpFrame(frameNumber: number): void {
     if (!this.captureFrames.has(frameNumber) || this.capturedFrameNumbers.has(frameNumber)) return;
     this.capturedFrameNumbers.add(frameNumber);
-    const rendered: VdpRenderedFrame = renderVdpFrame(this.vdp, frameNumber);
+    const rendered: VdpRenderedFrame = renderVdpFrame(this.vdp, frameNumber, {
+      width: this.vdp.completedOutputWidth,
+      height: this.vdp.completedOutputHeight,
+      colorSpace: "rgb565",
+    });
     this.capturedFrames.push({
       frame: frameNumber,
       width: rendered.width,
@@ -1073,7 +1089,13 @@ export class GenesisHleSystem {
       this.interrupts.request(fire.source, fire.level, fire.cycle);
     });
     const lineAfter = this.vdp.line;
-    if (this.vdp.frame === vdpFrameBefore && lineAfter >= this.vdp.activeHeight && lineBefore < this.vdp.activeHeight) {
+    if (this.vdpFrameStart === "vblank") {
+      if (this.vdp.frame !== vdpFrameBefore) {
+        for (let frame = vdpFrameBefore; frame < this.vdp.frame; frame++) {
+          this.captureVdpFrame(frame);
+        }
+      }
+    } else if (this.vdp.frame === vdpFrameBefore && lineAfter >= this.vdp.activeHeight && lineBefore < this.vdp.activeHeight) {
       this.captureVdpFrame(this.vdp.frame);
     }
     const framesCompleted: number[] = [];
@@ -1111,6 +1133,11 @@ export class GenesisHleSystem {
 
   cyclesUntilNextFrame(): number {
     return Math.max(1, (this.frame + 1) * this.cyclesPerFrame - this.cycles);
+  }
+
+  /** Этап 12.6: забрать такты простоя CPU из-за DMA 68k→VDP (GPGX m68k.cycles = dma_endCycles). */
+  takeCpuStallCycles(): number {
+    return this.vdp.takeCpuStallCycles();
   }
 
   summary(): HleMachineSummary {

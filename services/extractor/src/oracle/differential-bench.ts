@@ -16,6 +16,7 @@ import {
   type EmulatorOptions,
   type EmulatorResult,
 } from "../core/m68k-emulator.js";
+import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
 import { ORACLE_SPEC } from "./oracle-spec.js";
 import {
   ORACLE_RETROPAD_BUTTONS,
@@ -1855,7 +1856,7 @@ export async function runDifferentialBench(
   }
   const region = options.region ?? "ntsc";
   if (region !== "ntsc" && region !== "pal") throw new Error("region must be 'ntsc' or 'pal'");
-  const cyclesPerFrame = options.cyclesPerFrame ?? 127856;
+  const cyclesPerFrame = options.cyclesPerFrame ?? cyclesPerFrameForRegion(region);
   if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
     throw new Error("cyclesPerFrame must be a positive integer");
   }

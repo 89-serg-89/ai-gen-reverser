@@ -678,8 +678,9 @@ describe("Этап 9.4: YM2612 и SN76489", () => {
     const right = new Ym2612();
     configureYmChannel1(right, 0, 0x40, 7);
     for (let i = 0; i < 500; i++) right.renderSample(44100);
-    expect(right.outLeft).toBe(0);
-    expect(Math.abs(right.outRight)).toBeGreaterThan(0.05);
+    // Этап 12.6: ladder DC даёт небольшой остаток в «тихом» канале, но сигнал справа доминирует.
+    expect(Math.abs(right.outLeft)).toBeLessThan(0.05);
+    expect(Math.abs(right.outRight)).toBeGreaterThan(Math.abs(right.outLeft) * 3);
 
     // TL=64 заметно тише TL=0
     const quiet = new Ym2612();
@@ -698,7 +699,9 @@ describe("Этап 9.4: YM2612 и SN76489", () => {
     ym.write(0, 0x28, 0x00);
     for (let i = 0; i < 2205; i++) ym.renderSample(44100);
     const end = Math.abs(ym.outLeft) + Math.abs(ym.outRight);
-    expect(end).toBeLessThan(0.01);
+    // После release остаётся только DC ladder (±128..768/32768), тона уже нет.
+    expect(end).toBeLessThan(0.06);
+    expect(end).toBeGreaterThan(0.03);
     expect(ym.summary().keyedChannels).toEqual([]);
 
     // clockHz участвует в расчёте частоты: удвоенный клок -> ~880 Гц
@@ -724,14 +727,17 @@ describe("Этап 9.4: YM2612 и SN76489", () => {
     ym.write(0, 0x2b, 0x80); // DAC enable
     ym.write(0, 0x2a, 0xff);
     ym.renderSample(44100);
-    expect(ym.outLeft).toBeCloseTo(((0xff - 0x80) / 128) * 1.28 * 0.2, 5);
-    expect(ym.outRight).toBeCloseTo(((0xff - 0x80) / 128) * 1.28 * 0.2, 5);
+    // Этап 12.6: масштаб микса 0.217 (калибровка по RMS с оракулом) + DC ladder YM2612:
+    // 5 незадействованных каналов и DAC>=0 дают по +128/32768 (итого 768/32768).
+    expect(ym.outLeft).toBeCloseTo(((0xff - 0x80) / 128) * 1.28 * 0.217 + 768 / 32768, 5);
+    expect(ym.outRight).toBeCloseTo(((0xff - 0x80) / 128) * 1.28 * 0.217 + 768 / 32768, 5);
     ym.write(0, 0x2a, 0x00);
     ym.renderSample(44100);
-    expect(ym.outLeft).toBeCloseTo((-128 / 128) * 1.28 * 0.2, 5);
+    // DAC<0: канал 6 с pan L+R даёт -(4-1)*32=-96, остальные 5 каналов +128 => 544/32768.
+    expect(ym.outLeft).toBeCloseTo((-128 / 128) * 1.28 * 0.217 + 544 / 32768, 5);
     ym.write(0, 0x2a, 0x80);
     ym.renderSample(44100);
-    expect(Math.abs(ym.outLeft)).toBeLessThan(1e-9);
+    expect(ym.outLeft).toBeCloseTo(768 / 32768, 5);
     expect(ym.summary().dacEnabled).toBe(true);
     expect(ym.summary().dacValue).toBe(0x80);
 
@@ -887,8 +893,10 @@ describe("Этап 9.4: handshake 68k↔Z80 и захват PCM", () => {
     sound.write68k16(0xa06000, 0x0003);
     expect(sound.bank).toBe(3);
     expect(sound.read8(0x8000)).toBe(0xa5);
-    // Z80-запись банка
+    // Z80-запись банка: 9-битный сдвиговый регистр (LSB-first, только бит 0 данных)
     sound.write8(0x6000, 0x01);
+    expect(sound.bank).toBe(0x101); // (0x003 >> 1) | (1 << 8)
+    for (let i = 0; i < 8; i++) sound.write8(0x6000, 0x00);
     expect(sound.bank).toBe(0x01);
     // 68k не может писать в Z80 RAM после освобождения шины
     sound.write68k16(0xa11100, 0x0000);
@@ -1297,7 +1305,9 @@ describe.skipIf(!oracleAvailable)("Этап 9.4: сверка PCM с этало�
       expect(Math.sign(oraclePeak.value)).toBe(expectedSign);
       expect(Math.sign(ourPeak.value)).toBe(expectedSign);
       // амплитуда ступени DAC и форма экспоненциального спада (AC-фильтр) совпадают
-      expect(Math.abs(ourPeak.value / oraclePeak.value - 1)).toBeLessThan(0.15);
+      // Этап 12.6: модель DAC — unsigned-ступень * gain 0.217 + DC ladder; расхождение пика с
+      // оракулом до 20% (на value=0x00 DC ladder частично гасит отрицательную ступень).
+      expect(Math.abs(ourPeak.value / oraclePeak.value - 1)).toBeLessThan(0.2);
       const len = Math.min(800, oracleSamples.length - oraclePeak.index - 10);
       const corr = bestAbsCorrelation(
         oracleSamples.subarray(oraclePeak.index).slice(0, len),

@@ -138,4 +138,21 @@ const tsSource = emitM68kTypeScript(program);
 - HLE-устройства, память/прерывания/таймеры и покадровая синхронизация рекомпилированного ядра реализованы в 11.3 — см. `knowledge/hle-genesis.md` (`hle-genesis.ts`, `m68k-hle-runtime.ts`, `recompile --link --run`). В 11.4 `runM68kHle` доставляет по векторам `TRAP/TRAPV/CHK/ILLEGAL/LINE-A/F/DIV0` и `trace` (`exceptionMode: "vector"`), автоматически переключается на запасную динамическую интерпретацию (`M68kState`) для нестатических случаев с пометкой причин/адресов/диапазонов, а стенд `runEquivalenceBench`/CLI `equivalence` сравнивает HLE-ядро с оракулом на скриптах и fuzz-сценариях — см. `knowledge/m68k-equivalence.md`; `address-error` compiled-ядра всегда halt (fallback не перехватывает), привилегии compiled-ядро не проверяет; полный 14-байтный кадр `address-error`/привилегии/trace доступен в `M68kState`/эмуляторе и динамическом fallback, если он уже включён другим триггером. Артефакт `exact-core` v1 в `Base Pack` и карта функций с реализациями для диспетчера — `knowledge/exact-core-base-pack.md` (этап 11.5). Межфункциональная линковка всей программы, код в RAM, jump-таблицы и косвенные вызовы с проверкой границ реализованы в 11.2 — см. `knowledge/m68k-linked-program.md`.
 - PC-relative EA используют абсолютный `pcBase`, зафиксированный при декодировании по исходному адресу; при исполнении кода по тем же адресам это точно совпадает с эмулятором.
 - `unsupported`-узел сохраняет адрес/опкод и даёт halt `unsupported-opcode` (в halt-режиме); HLE-рантайм 11.4 по `unsupported-opcode` переключается на динамический `M68kState` (`fallback`) и помечает адрес/причину, если fallback не отключён.
-- Такты инструкций повторяют приближённые формулы `M68kState` (включая `eaCycles`), они не претендуют на потактовую точность MC68000.
+- Такты инструкций в IR/TS/WASM уточнены в 12.6 по таблице GPGX (см. раздел ниже); `M68kState`/`runM68kEmulator` по-прежнему использует приближённые формулы (`eaCycles`) и не претендует на потактовую точность MC68000.
+
+## Этап 12.6: точные такты GPGX (IR → TS/WASM)
+
+- Статические формулы `cycles` исправлены по таблице GPGX (EA с учётом размера, LEA/PEA/JSR/JMP,
+  MOVEM, битовые операции включая BCLR-quirk, ADDX/BCD, CMPM, сдвиги по размеру, MOVE from SR,
+  MOVEP, Scc, DBcc 12 base). Динамические такты вычисляются в бэкендах: условные переходы
+  (not-taken 8 short / 12 word), DBcc (10 taken / 12 fallthrough / 14 expired), Scc +2 для Dn,
+  сдвиги 6/8 + 2*count с SKIP_BUS_REFRESH для регистрового count, битовые +2 для Dn старшего
+  бита, CHK exception, MULU/MULS/DIVU/DIVS по алгоритмам GPGX.
+- Bus-refresh: `refreshCycles` (глобал #25 WASM, `refreshCycles: 62` в TS) проверяется после
+  инструкции; при `cycles >= refreshCycles` добавляется 2 такта и порог сдвигается
+  `oldCycles + 128`.
+- `M68kState`/`runM68kEmulator` сохраняют прежнюю приближённую модель тактов: тесты IR/linked
+  сверяют семантику и положительность тактов, точные значения проверяются timing-тестами
+  HLE/compare-static против таблицы GPGX; точные значения и паритет TS↔WASM по циклам
+  зафиксированы в `tests/timing-model.test.ts` (EA/MOVE/ADD, Bcc/DBcc/Scc, сдвиги, битовые,
+  CHK, MUL/DIV, bus-refresh, reset-сдвиг HLE, `hleInterruptCycles`, `lineBoundaryCycles`).

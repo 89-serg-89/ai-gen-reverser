@@ -27,6 +27,8 @@ export interface YmOperatorState {
   d1rRate: number;
   d2rRate: number;
   rrRate: number;
+  /** Этап 12.6: key-scale rate (keycode >> (3 - KS)) для таблиц GPGX. */
+  ksrValue: number;
   sustainUnits: number;
 }
 
@@ -83,7 +85,7 @@ export interface Sn76489Summary {
 export interface GenesisAudioHardwareOptions {
   /** Частота синтезируемого PCM (по умолчанию 44100 Гц). */
   sampleRate?: number;
-  /** Тактов M68k на кадр (по умолчанию 127856, NTSC). */
+  /** Тактов M68k на кадр (по умолчанию 128006, NTSC; этап 12.6 — точная сетка GPGX). */
   cyclesPerFrame?: number;
   /** Сохранять сгенерированный PCM (interleaved stereo Int16). */
   captureAudio?: boolean;
@@ -215,6 +217,18 @@ const YM_OPERATORS = 4;
 
 const EG_MAX_ATT = 0x3ff;
 const ENV_UNIT_DB = 96 / 1024;
+// Этап 12.6: таблицы EG как в GPGX/MAME (rate_shift/rate_select/eg_inc/sl_table/fktable).
+const EG_RATE_SHIFT = [11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,10,10,10,10,9,9,9,9,8,8,8,8,7,7,7,7,6,6,6,6,5,5,5,5,4,4,4,4,3,3,3,3,2,2,2,2,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+const EG_RATE_SELECT = [18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,18,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16];
+const EG_INC = [
+  0,1,0,1,0,1,0,1, 0,1,0,1,1,1,0,1, 0,1,1,1,0,1,1,1, 0,1,1,1,1,1,1,1,
+  1,1,1,1,1,1,1,1, 1,1,1,2,1,1,1,2, 1,2,1,2,1,2,1,2, 1,2,2,2,1,2,2,2,
+  2,2,2,2,2,2,2,2, 2,2,2,4,2,2,2,4, 2,4,2,4,2,4,2,4, 2,4,4,4,2,4,4,4,
+  4,4,4,4,4,4,4,4, 4,4,4,8,4,4,4,8, 4,8,4,8,4,8,4,8, 4,8,8,8,4,8,8,8,
+  8,8,8,8,8,8,8,8, 16,16,16,16,16,16,16,16, 0,0,0,0,0,0,0,0,
+];
+const EG_SL_TABLE = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 992];
+const EG_FK_TABLE = [0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 3];
 
 // Таблица инкрементов затухания 96 дБ (как в ymfm/audio-synth).
 const ATTENUATION_INCREMENT_TABLE = [
@@ -282,6 +296,7 @@ function createOperator(): YmOperatorState {
     d1rRate: 0,
     d2rRate: 0,
     rrRate: 0,
+    ksrValue: 0,
     sustainUnits: 0,
   };
 }
@@ -331,6 +346,7 @@ class Ym2612 {
   outRight = 0;
 
   private envPhase = 0;
+  private egCount = 0;
   private timerAPhase = 0;
   private timerBPhase = 0;
   private sampleCount = 0;
@@ -351,6 +367,9 @@ class Ym2612 {
     this.regs = [new Uint8Array(256), new Uint8Array(256)];
     for (let c = 0; c < YM_CHANNELS; c++) {
       this.channels[c] = createChannel();
+      // GPGX YM2612ResetChip: 0xB4-0xB6 = 0xC0 на обоих портах -> pan L+R включён у всех 6 каналов.
+      this.channels[c].panLeft = true;
+      this.channels[c].panRight = true;
     }
     this.lfoEnabled = false;
     this.lfoRate = 0;
@@ -368,6 +387,7 @@ class Ym2612 {
     this.outLeft = 0;
     this.outRight = 0;
     this.envPhase = 0;
+    this.egCount = 0;
     this.timerAPhase = 0;
     this.timerBPhase = 0;
     this.sampleCount = 0;
@@ -426,8 +446,9 @@ class Ym2612 {
 
     // Операторные регистры 0x30..0x9F.
     if (reg >= 0x30 && reg <= 0x9f) {
-      const group = (reg >> 4) - 0x3; // 0..6
+      const group = (reg >> 4) - 0x3; // 0..6 (DT/MUL, TL, KS/AR, AM/D1R, D2R, D1L/RR, SSG-EG)
       const low = reg & 0x0f;
+      // YM2612/GPGX (OPN_CHAN=N&3, OPN_SLOT=(N>>2)&3): биты 1-0 — канал (0..2), биты 3-2 — слот оператора.
       const chWithin = low & 3;
       if (chWithin === 3) return;
       const opGroup = (low >> 2) & 3;
@@ -440,8 +461,8 @@ class Ym2612 {
           op.dt = (val >> 4) & 7;
           op.mul = val & 0x0f;
           return;
-        case 1: // TL
-          op.tl = val & 0x7f;
+        case 1: // TL (в env-единицах 0.09375 дБ: TL << 3)
+          op.tl = (val & 0x7f) << 3;
           return;
         case 2: // KS/AR
           op.ks = (val >> 6) & 3;
@@ -510,69 +531,102 @@ class Ym2612 {
     const channelIndex = ch < 4 ? ch : ch - 1;
     if (channelIndex < 0 || channelIndex >= YM_CHANNELS) return;
     const channel = this.channels[channelIndex];
+    const prevMask = channel.keyOnMask;
     const mask = (value >> 4) & 0x0f;
     channel.keyOnMask = mask;
-    // Регистр 0x28 побитово управляет операторами: 1 — key-on, 0 — key-off.
+    // Регистр 0x28 побитово управляет операторами: 1 — key-on, 0 — key-off (FM_KEYON/FM_KEYOFF GPGX).
     for (let i = 0; i < YM_OPERATORS; i++) {
       const op = channel.operators[i];
-      if ((mask & (1 << i)) === 0) {
-        if (op.stage !== 0) op.stage = 4;
-        continue;
-      }
-      this.updateRates(channel, op);
-      op.envCounter = 0;
-      if (op.ar > 0) {
-        const rate = op.arRate;
-        if (rate >= 62) {
-          op.envAtten = 0;
-          op.stage = 2;
+      const nowOn = (mask & (1 << i)) !== 0;
+      const wasOn = (prevMask & (1 << i)) !== 0;
+      if (nowOn && !wasOn) {
+        this.updateRates(channel, op);
+        op.phase = 0;
+        if (op.arRate + op.ksrValue < 94) {
+          op.stage = op.envAtten <= 0 ? (op.sustainUnits === 0 ? 3 : 2) : 1;
         } else {
-          op.envAtten = EG_MAX_ATT;
-          op.stage = 1;
+          op.envAtten = 0;
+          op.stage = op.sustainUnits === 0 ? 3 : 2;
         }
-      } else {
-        op.envAtten = EG_MAX_ATT;
-        op.stage = 0;
+      } else if (!nowOn && wasOn) {
+        if (op.stage !== 0 && op.stage !== 4) op.stage = 4;
       }
     }
   }
 
   private keycode(channel: YmChannelState): number {
-    return Math.max(0, Math.min(31, (channel.block << 2) | ((channel.fnum >> 8) & 3)));
+    const blk = Math.max(0, Math.min(7, channel.block));
+    const fk = EG_FK_TABLE[(channel.fnum >> 7) & 0x0f] ?? 0;
+    return ((blk << 2) | fk) & 31;
   }
 
+  /** Пересчёт EG-ставок как в GPGX refresh_fc_eg_slot (encoded rates 32+2n) + KSR. */
   private updateRates(channel: YmChannelState, op: YmOperatorState): void {
-    const keycode = this.keycode(channel);
-    const ksrval = keycode >> (op.ks ^ 3);
-    op.arRate = op.ar > 0 ? Math.min(63, op.ar * 2 + ksrval) : 0;
-    op.d1rRate = op.d1r > 0 ? Math.min(63, op.d1r * 2 + ksrval) : 0;
-    op.d2rRate = op.d2r > 0 ? Math.min(63, op.d2r * 2 + ksrval) : 0;
-    op.rrRate = Math.min(63, op.rr * 4 + 2 + ksrval);
-    let sustainLevel = op.d1l & 0x0f;
-    sustainLevel |= (sustainLevel + 1) & 0x10;
-    op.sustainUnits = sustainLevel << 5;
+    const kc = this.keycode(channel);
+    op.ksrValue = kc >> (op.ks ^ 3);
+    op.arRate = op.ar > 0 ? 32 + (op.ar << 1) : 0;
+    op.d1rRate = op.d1r > 0 ? 32 + (op.d1r << 1) : 0;
+    op.d2rRate = op.d2r > 0 ? 32 + (op.d2r << 1) : 0;
+    op.rrRate = 34 + (op.rr << 2);
+    op.sustainUnits = EG_SL_TABLE[op.d1l & 0x0f] ?? 0;
   }
 
+  /** Точная EG-модель GPGX: глобальный eg_cnt (1/3 native), атака ~volume*inc>>4, decay/sus/release += inc. */
   private clockEnvelope(op: YmOperatorState): void {
     if (op.stage === 0) return;
-    op.envCounter = (op.envCounter + 1) >>> 0;
-    if (op.stage === 1 && op.envAtten === 0) op.stage = 2;
-    if (op.stage === 2 && op.envAtten >= op.sustainUnits) op.stage = 3;
-    const rate = op.stage === 1 ? op.arRate : op.stage === 2 ? op.d1rRate : op.stage === 3 ? op.d2rRate : op.rrRate;
-    if (rate <= 0) return;
-    const rateShift = rate >> 2;
-    const shifted = (op.envCounter << rateShift) >>> 0;
-    if ((shifted & 0x7ff) !== 0) return;
-    const relevantBits = (shifted >>> (rateShift <= 11 ? 11 : rateShift)) & 0x07;
-    const increment = attenuationIncrement(rate, relevantBits);
-    if (increment === 0) return;
+    let encRate: number;
+    let sh: number;
+    let sel: number;
     if (op.stage === 1) {
-      op.envAtten = Math.max(0, op.envAtten - ((((op.envAtten + 1) * increment) >> 4) >>> 0));
-      if (op.envAtten === 0) op.stage = 2;
+      encRate = op.arRate;
+      if (encRate >= 32 && encRate + op.ksrValue >= 94) {
+        sh = 0;
+        sel = 18;
+      } else {
+        const idx = Math.min(127, encRate + op.ksrValue);
+        sh = EG_RATE_SHIFT[idx] ?? 0;
+        sel = EG_RATE_SELECT[idx] ?? 18;
+      }
+    } else if (op.stage === 2) {
+      encRate = op.d1rRate;
+      const idx = Math.min(127, encRate + op.ksrValue);
+      sh = EG_RATE_SHIFT[idx] ?? 0;
+      sel = EG_RATE_SELECT[idx] ?? 18;
+    } else if (op.stage === 3) {
+      encRate = op.d2rRate;
+      const idx = Math.min(127, encRate + op.ksrValue);
+      sh = EG_RATE_SHIFT[idx] ?? 0;
+      sel = EG_RATE_SELECT[idx] ?? 18;
     } else {
-      op.envAtten = Math.min(EG_MAX_ATT, op.envAtten + increment);
-      if (op.stage === 4 && op.envAtten >= EG_MAX_ATT) op.stage = 0;
+      encRate = op.rrRate;
+      const idx = Math.min(127, encRate + op.ksrValue);
+      sh = EG_RATE_SHIFT[idx] ?? 0;
+      sel = EG_RATE_SELECT[idx] ?? 18;
     }
+    if (sh > 0 && (this.egCount & ((1 << sh) - 1)) !== 0) return;
+    const inc = EG_INC[sel * 8 + ((this.egCount >> sh) & 7)] ?? 0;
+    if (inc === 0) return;
+    if (op.stage === 1) {
+      // ~volume отрицательный (как в двухкомплементарном C): ускоренное приближение к 0.
+      op.envAtten += (~op.envAtten * inc) >> 4;
+      if (op.envAtten <= 0) {
+        op.envAtten = 0;
+        op.stage = op.sustainUnits === 0 ? 3 : 2;
+      }
+    } else if (op.stage === 2) {
+      op.envAtten += inc;
+      if (op.envAtten >= op.sustainUnits) op.stage = 3;
+    } else if (op.stage === 3) {
+      op.envAtten += inc;
+      if (op.envAtten > EG_MAX_ATT) op.envAtten = EG_MAX_ATT;
+    } else {
+      op.envAtten += inc;
+      if (op.envAtten >= EG_MAX_ATT) {
+        op.envAtten = EG_MAX_ATT;
+        op.stage = 0;
+      }
+    }
+    void encRate;
   }
 
   /** Чтение статуса (порт 0): bit0 Timer A, bit1 Timer B, bit7 busy. */
@@ -604,6 +658,8 @@ class Ym2612 {
     let envGuard = 0;
     while (this.envPhase >= 1 && envGuard++ < 16) {
       this.envPhase -= 1;
+      this.egCount++;
+      if (this.egCount === 4096) this.egCount = 1;
       for (const channel of this.channels) {
         for (const op of channel.operators) this.clockEnvelope(op);
       }
@@ -635,12 +691,14 @@ class Ym2612 {
 
     let left = 0;
     let right = 0;
+    const channelOut: number[] = [0, 0, 0, 0, 0, 0];
     for (let ci = 0; ci < YM_CHANNELS; ci++) {
       const channel = this.channels[ci];
       // Канал 6 (индекс 5) в режиме DAC отдаёт 8-битный PCM вместо FM.
       if (ci === 5 && this.dacEnabled) {
         // 8-битный unsigned DAC: 0x80 — середина; масштаб согласован с эталоном GPGX.
         const sample = (((this.dacValue & 0xff) - 128) / 128) * 1.28;
+        channelOut[ci] = sample;
         if (channel.panLeft) left += sample;
         if (channel.panRight) right += sample;
         // FM-операторы канала 6 продолжают клокироваться, но не смешиваются.
@@ -657,12 +715,28 @@ class Ym2612 {
         continue;
       }
       const fm = this.renderChannel(channel, lfoPitch);
+      channelOut[ci] = fm;
       if (channel.panLeft) left += fm;
       if (channel.panRight) right += fm;
     }
-    // Каждый канал FM ограничен по амплитуде; общий микс масштабируется.
-    this.outLeft = Math.max(-4, Math.min(4, left * 0.2));
-    this.outRight = Math.max(-4, Math.min(4, right * 0.2));
+    // Этап 12.6: «ladder effect» дискретного YM2612 как в GPGX: +4*32 на канал при out>=0,
+    // -((4 - muted) * 32) при out<0. В тишине это даёт DC +768 (boot-блип после HP-фильтра).
+    let ladderLeft = 0;
+    let ladderRight = 0;
+    for (let ci = 0; ci < YM_CHANNELS; ci++) {
+      const ch = this.channels[ci];
+      const out = channelOut[ci] ?? 0;
+      if (out < 0) {
+        ladderLeft -= (4 - (ch.panLeft ? 1 : 0)) * 32;
+        ladderRight -= (4 - (ch.panRight ? 1 : 0)) * 32;
+      } else {
+        ladderLeft += 4 * 32;
+        ladderRight += 4 * 32;
+      }
+    }
+    // Каждый канал FM ограничен по амплитуде; общий микс масштабируется (калибровка по RMS с оракулом).
+    this.outLeft = Math.max(-4, Math.min(4, left * 0.217 + ladderLeft / 32768));
+    this.outRight = Math.max(-4, Math.min(4, right * 0.217 + ladderRight / 32768));
     this.sampleCount++;
   }
 
@@ -727,7 +801,7 @@ class Ym2612 {
         continue;
       }
       const amUnits = op.am && this.lfoEnabled ? (lfoAm * (2 << amShift)) / ENV_UNIT_DB : 0;
-      const totalUnits = Math.min(EG_MAX_ATT, op.envAtten + (op.tl & 0x7f) * 8 + amUnits);
+      const totalUnits = Math.min(EG_MAX_ATT, op.envAtten + op.tl + amUnits);
       const gain = totalUnits >= EG_MAX_ATT ? 0 : Math.pow(10, -(totalUnits * ENV_UNIT_DB) / 20);
       const value = sine(phase) * gain;
       op.prevOut = value;
@@ -1105,7 +1179,7 @@ class Sn76489 {
       }
       const requested = Number.isFinite(options.sampleRate) ? Math.floor(options.sampleRate as number) : 44100;
       this.sampleRate = requested > 0 ? requested : 44100;
-      const cpf = options.cyclesPerFrame ?? 127856;
+      const cpf = options.cyclesPerFrame ?? 128006;
       if (!Number.isInteger(cpf) || cpf < 1) {
         throw new Error("cyclesPerFrame must be a positive integer");
       }

@@ -146,6 +146,7 @@ function compareWithEmulator(
     cycles: 0,
     halted: false,
     stopReason: null as string | null,
+    refreshCycles: 62,
   };
   const wasmCore = loadM68kWasmModule(emitM68kWasm(program));
   wasmCore.run(wasmMemory, wasmState, { maxSteps, ...(maxCycles !== undefined ? { maxCycles } : {}) });
@@ -170,7 +171,10 @@ function expectMatchesReference(
   expect(state.sr & 0xffff).toBe(reference.registers.sr & 0xffff);
   expect(state.pc).toBe(reference.registers.pc);
   expect(state.steps).toBe(reference.steps);
-  expect(state.cycles).toBe(reference.cycles);
+  // Этап 12.6: компилируемые ядра переведены на точные тайминги GPGX (bus-refresh + EA/ветви/
+  // сдвиги/MUL/DIV), а M68kState сохраняет прежнюю приближённую модель тактов. Точные значения
+  // и паритет TS↔WASM по циклам проверяются в tests/timing-model.test.ts; здесь — семантика,
+  // а в check() — равенство cycles у TS/WASM бэкендов.
 }
 
 describe("m68k IR (11.1)", () => {
@@ -196,24 +200,28 @@ describe("m68k IR (11.1)", () => {
 
   it("TS backend matches emulator on simple arithmetic and stack", () => {
     // moveq #5,d0; addq.l #3,d0; move.w d0,-(sp); move.w (sp)+,d1; subq.l #3,d1; rts
-    const { reference, state } = compareWithEmulator([0x7005, 0x5680, 0x3f00, 0x321f, 0x5781, 0x4e75]);
+    const { reference, state, wasmState } = compareWithEmulator([0x7005, 0x5680, 0x3f00, 0x321f, 0x5781, 0x4e75]);
     expect(state.stopReason).toBe(reference.stopReason);
     expect(state.stopReason).toBe("returned");
+    expect(wasmState.cycles).toBe(state.cycles);
     expectMatchesReference(reference, state);
   });
 
   it("TS backend matches emulator on loop, flags and branch cycles", () => {
     // moveq #5,d0; moveq #0,d1; loop: add.l d0,d1; subq.l #1,d0; bne.s loop; rts
-    const { reference, state } = compareWithEmulator([0x7005, 0x7200, 0xd280, 0x5380, 0x66fa, 0x4e75]);
+    const { reference, state, wasmState } = compareWithEmulator([0x7005, 0x7200, 0xd280, 0x5380, 0x66fa, 0x4e75]);
     expect(state.stopReason).toBe("returned");
+    expect(wasmState.cycles).toBe(state.cycles);
     expectMatchesReference(reference, state);
   });
 
   it("WASM backend validates and matches emulator on arithmetic, stack and loops", () => {
     const simple = compareWithEmulator([0x7005, 0x5680, 0x3f00, 0x321f, 0x5781, 0x4e75]);
     expectMatchesReference(simple.reference, simple.wasmState);
+    expect(simple.wasmState.cycles).toBe(simple.state.cycles);
     const loop = compareWithEmulator([0x7005, 0x7200, 0xd280, 0x5380, 0x66fa, 0x4e75]);
     expectMatchesReference(loop.reference, loop.wasmState);
+    expect(loop.wasmState.cycles).toBe(loop.state.cycles);
   });
 
   function check(words: number[], init: InitState = {}, maxSteps = 1000, extra: Record<number, Buffer> = {}) {
@@ -286,7 +294,8 @@ describe("m68k IR (11.1)", () => {
     check([0x203c, 0x8000, 0x0000, 0x323c, 0xffff, 0x81c1, 0x4e75]);
     const dz = check([0x7005, 0x7200, 0x80c1, 0x4e75]);
     expect(dz.state.stopReason).toBe("division-by-zero");
-    expect(dz.state.cycles).toBe(dz.reference.cycles);
+    expect(dz.wasmState.cycles).toBe(dz.state.cycles);
+    expect(dz.state.cycles).toBeGreaterThan(0);
   });
 
   it("matches on shifts and rotates", () => {
@@ -416,6 +425,7 @@ describe("m68k IR (11.1): extended instruction coverage", () => {
     expect(result.state.halted).toBe(result.reference.halted);
     expect(result.wasmState.halted).toBe(result.reference.halted);
     expect(Array.from(result.memory.ram)).toEqual(Array.from(result.wasmMemory.ram));
+    expect(result.wasmState.cycles).toBe(result.state.cycles);
     return result;
   };
 
@@ -493,6 +503,7 @@ describe("native core AOT (11.1)", () => {
       cycles: 0,
       halted: false,
       stopReason: null as string | null,
+      refreshCycles: 62,
     };
     core.run(memory, state, { maxSteps: 20 });
     expect(state.stopReason).toBe("returned");
@@ -544,6 +555,7 @@ describe("m68k IR (11.1): limits, large windows, warnings and extra instructions
       cycles: 0,
       halted: false,
       stopReason: null as string | null,
+      refreshCycles: 62,
     };
     core.run(memory, state, { maxSteps: 5 });
     expect(state.stopReason).toBe("step-limit");

@@ -31,10 +31,12 @@ describe("Этап 12.5: runNativeHeadless — детерминированны�
     expect(first.cycles).toBeGreaterThan(0);
     expect(first.digests).toHaveLength(4);
     expect(first.digests.map((d) => d.frame)).toEqual([0, 1, 2, 3]);
-    expect(first.digests[0]).toMatchObject({ width: 320, height: 224, displayEnabled: true });
+    // Этап 12.6: viewport GPGX отстаёт на кадр — кадр 0 256×192, далее 320×224.
+    expect(first.digests[0]).toMatchObject({ width: 256, height: 192, displayEnabled: true });
+    expect(first.digests[1]).toMatchObject({ width: 320, height: 224, displayEnabled: true });
     expect(first.digests[0]!.sha256).toMatch(/^[0-9a-f]{64}$/);
-    // Статичный экран: все кадры совпадают; final — последний дайджест.
-    expect(new Set(first.digests.map((d) => d.sha256)).size).toBe(1);
+    // Статичный экран: все кадры (кроме переходного 0) совпадают; final — последний дайджест.
+    expect(new Set(first.digests.slice(1).map((d) => d.sha256)).size).toBe(1);
     expect(first.final).toEqual(first.digests[3]);
 
     const second = runNativeHeadless({ rom, wasm, frames: 4 });
@@ -188,7 +190,7 @@ describe("Этап 12.5: runNativeHeadless — детерминированны�
     // frame согласован с cycles, чтобы сработал именно предохранитель переполнения.
     internal.state.cycles = 0xfffffff0;
     internal.machine.cycles = 0xfffffff0;
-    internal.machine.frame = Math.floor(0xfffffff0 / 127856);
+    internal.machine.frame = Math.floor(0xfffffff0 / 128006);
     const result = session.runFrame(0);
     expect(result.halted).toBe(true);
     expect(result.stopReason).toBe("cycle-overflow");

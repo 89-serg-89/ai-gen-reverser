@@ -10,6 +10,7 @@
 import { z } from "zod";
 import { canonicalJson, sha256Hex } from "@ai-gen-reverser/contracts/content-hash.js";
 import { encodeWavPcm16 } from "@ai-gen-reverser/runtime/core/audio-synth.js";
+import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
 import { detectSoundDriver, type SoundDriverDetection } from "./sound.js";
 import { analyzeRomCodeMap, type CodeMapDataReference } from "./code-map.js";
 import {
@@ -117,7 +118,13 @@ function resolveOptions(options: SoundMapOptions): ResolvedOptions {
   if (region !== "ntsc" && region !== "pal") {
     throw new SoundMapError("region must be 'ntsc' or 'pal'");
   }
-  const cyclesPerFrame = intInRange(options.cyclesPerFrame, 127_856, 1, 10_000_000, "cyclesPerFrame");
+  const cyclesPerFrame = intInRange(
+    options.cyclesPerFrame,
+    cyclesPerFrameForRegion(region),
+    1,
+    10_000_000,
+    "cyclesPerFrame",
+  );
   const defaultMaxSteps = Math.min(
     MAX_SOUND_MAP_MAX_STEPS,
     Math.max(1_000_000, frames * 1_000_000),

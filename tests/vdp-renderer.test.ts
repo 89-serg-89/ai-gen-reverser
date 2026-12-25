@@ -192,6 +192,8 @@ describe("Этап 12.1: VDP-рендерер Runtime (Canvas/ImageData) из VR
     vdp.writeControl(0x4000 | 0x0100);
     vdp.writeControl(0x0080);
     vdp.writeData(0xab00);
+    // Этап 12.6: DMA Fill продвигается по тактам — сначала завершаем его (8 байт, ~20 тактов).
+    vdp.advance(100);
     // DMA Copy VRAM: 4 байта из 0x0100 в 0x0200
     writeReg(vdp, VDP_REG.DMA_LENGTH_LOW, 4);
     writeReg(vdp, VDP_REG.DMA_SOURCE_LOW, 0x00);
@@ -199,6 +201,8 @@ describe("Этап 12.1: VDP-рендерер Runtime (Canvas/ImageData) из VR
     writeReg(vdp, VDP_REG.DMA_SOURCE_HIGH, 0xc0);
     vdp.writeControl(0x4000 | 0x0200);
     vdp.writeControl(0x0080);
+    // Этап 12.6: DMA Copy продвигается по тактам (rate GPGX) — 4 байта завершаются за ~24 такта.
+    vdp.advance(100);
     expect(vdp.dma.fillOps).toBe(1);
     expect(vdp.dma.copyOps).toBe(1);
     // DMA Copy шагает по назначению автоинкрементом (2): 0x200, 0x202, 0x204, 0x206.
@@ -208,7 +212,8 @@ describe("Этап 12.1: VDP-рендерер Runtime (Canvas/ImageData) из VR
     expect(vdp.vram[0x206]).toBe(0x00);
 
     writeReg(vdp, VDP_REG.MODE2, 0x64); // display + Mode 5
-    vdp.advance(CYCLES_PER_LINE * 37 + 123);
+    // Этап 12.6: точные границы строк (ceil(37*3420/7)); выставляем cyclesIntoLine = 123.
+    vdp.advance(Math.ceil((37 * 3420) / 7) + 123 - vdp.cycles);
     expect(vdp.line).toBe(37);
     expect(vdp.vCounter).toBe(37);
     expect(vdp.hCounter).toBe(Math.min(0xff, Math.floor((123 * 0x100) / vdp.cyclesPerLine)));

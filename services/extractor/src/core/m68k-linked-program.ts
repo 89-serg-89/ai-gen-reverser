@@ -49,7 +49,8 @@ export type M68kLinkedEntrySource =
   | "jump-table"
   | "entry"
   | "ram-trace"
-  | "ram-overlay";
+  | "ram-overlay"
+  | "pointer";
 export type M68kLinkedIndirectCheckKind = "target-set" | "code-bounds";
 export type M68kLinkedDataSegmentKind = "jump-table" | "referenced-data" | "mixed";
 export type M68kLinkedDataReferenceKind = "abs" | "pcrel" | "jump-table";
@@ -212,6 +213,7 @@ export const m68kLinkedEntrySourceSchema = z.enum([
   "entry",
   "ram-trace",
   "ram-overlay",
+  "pointer",
 ]);
 
 const rangeSchema = z
@@ -885,6 +887,33 @@ function sortedUnique(values: Iterable<number>): number[] {
   return [...new Set(values)].sort((a, b) => a - b);
 }
 
+function eaIsMemoryDst(ea: M68kIrEa): boolean {
+  switch (ea.kind) {
+    case "ind":
+    case "postinc":
+    case "predec":
+    case "disp":
+    case "indexed":
+    case "absw":
+    case "absl":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Этап 12.6: адрес ROM, сохраняемый в память (обработчик/колбэк: `LEA sub, aN` +
+ * `MOVE.L aN, <abs>` или `MOVE.L #sub, <abs>`), — кандидат в точку входа функции.
+ */
+function storedCodePointerValue(inst: M68kIrInstruction, constants: Map<number, number>): number | null {
+  if (inst.kind !== "move" || inst.size !== 4 || !eaIsMemoryDst(inst.dst)) return null;
+  if (inst.src.kind === "imm") return inst.src.value & ADDRESS_MASK;
+  if (inst.src.kind === "areg") return constants.get(inst.src.register) ?? null;
+  return null;
+}
+
+
 interface ExtractedJumpTable {
   tableAddress: number;
   entrySize: 2 | 4;
@@ -1336,14 +1365,80 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
   const indirectSites: BuiltIndirectSite[] = [];
   const processedSeeds = new Set<number>();
   const dataRefCandidates: DataRefCandidate[] = [];
+  const pointerCandidates = new Set<number>();
+  const testedPointerCandidates = new Set<number>();
+  const decodedEndKinds = new Map<number, string>();
   let totalInstructions = 0;
   let limitReached = false;
 
   const isHardEntry = (address: number): boolean => seeds.get(address)?.hard === true;
 
+  const isInsideDecodedGlobal = (address: number): boolean => {
+    if (decodedByAddress.has(address)) return true;
+    for (let back = 2; back <= MAX_BYTE_LENGTH; back += 2) {
+      const previous = decodedByAddress.get((address - back) & ADDRESS_MASK);
+      if (previous && previous.address + previous.byteLength > address) return true;
+    }
+    return false;
+  };
+
+  const hasCodeBoundaryBefore = (address: number): boolean => {
+    const prevWord = readU16(readByte, (address - 2) & ADDRESS_MASK);
+    if (prevWord === 0x4e75 || prevWord === 0x4e73 || prevWord === 0x4e77) return true;
+    const kind = decodedEndKinds.get(address);
+    return kind === "rts" || kind === "rte" || kind === "rtr" || kind === "jump";
+  };
+
+  /**
+   * Этап 12.6: адрес, сохранённый в память как указатель на код, считается точкой входа,
+   * только если он лежит в ROM, не разобран, стоит на границе кода (после RTS/RTE/RTR/JMP)
+   * и линейный проход по инструкциям без unsupported/исключений доходит до терминатора.
+   */
+  const isPlausiblePointerCode = (address: number): boolean => {
+    if (!Number.isInteger(address) || (address & 1) !== 0) return false;
+    if (address < CODE_START_MIN || address >= ROM_LIMIT || address >= rom.length) return false;
+    if (owner.has(address) || isInsideDecodedGlobal(address)) return false;
+    if (!hasCodeBoundaryBefore(address)) return false;
+    let cursor = address;
+    for (let step = 0; step < 128; step++) {
+      if (cursor < CODE_START_MIN || cursor >= rom.length || (cursor & 1) !== 0) return false;
+      if (decodedByAddress.has(cursor)) return false;
+      const decoded = decodeM68kIrInstruction(readByte, cursor);
+      const kind = decoded.instruction.kind;
+      if (kind === "unsupported" || kind === "illegal" || kind === "exception") {
+        return false;
+      }
+      if (kind === "rts" || kind === "rte" || kind === "rtr" || kind === "stop" || kind === "trap") {
+        return true;
+      }
+      if (kind === "branch" && decoded.instruction.condition === 0) return true;
+      if (kind === "jump" && !decoded.instruction.isCall) return true;
+      cursor = (cursor + decoded.instruction.byteLength) & ADDRESS_MASK;
+    }
+    return false;
+  };
+
+  const seedPointerCandidates = (): boolean => {
+    let added = false;
+    const pending = [...pointerCandidates]
+      .filter((candidate) => !testedPointerCandidates.has(candidate))
+      .sort((a, b) => a - b);
+    for (const candidate of pending) {
+      testedPointerCandidates.add(candidate);
+      if (owner.has(candidate) || processedSeeds.has(candidate)) continue;
+      if (!isPlausiblePointerCode(candidate)) continue;
+      if (functions.length >= maxFunctions || totalInstructions >= maxInstructions) break;
+      if (pushSeed(candidate, "pointer")) added = true;
+    }
+    return added;
+  };
+
   while (true) {
     const seedAddress = heap.pop();
-    if (seedAddress === undefined) break;
+    if (seedAddress === undefined) {
+      if (seedPointerCandidates()) continue;
+      break;
+    }
     if (processedSeeds.has(seedAddress)) continue;
     processedSeeds.add(seedAddress);
     const seed = seeds.get(seedAddress);
@@ -1472,8 +1567,13 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
         }
         owner.set(address, fnIndex);
         decodedByAddress.set(address, inst);
+        decodedEndKinds.set((inst.address + inst.byteLength) >>> 0, inst.kind);
         fn.instructions.push(inst);
         totalInstructions++;
+
+        // Этап 12.6: указатель на код, сохраняемый в память (LEA sub, aN + MOVE.L aN, abs).
+        const storedPointer = storedCodePointerValue(inst, block.constants);
+        if (storedPointer !== null) pointerCandidates.add(storedPointer & ADDRESS_MASK);
 
         // Статические ссылки на данные (будут отфильтрованы по кодовым диапазонам).
         for (const ea of instructionEas(inst)) {

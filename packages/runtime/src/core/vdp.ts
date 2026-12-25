@@ -19,7 +19,11 @@ import {
   parseVdpStateSnapshot,
   type VdpStateSnapshot,
 } from "@ai-gen-reverser/contracts/vdp-state.js";
-import { GENESIS_NTSC_CYCLES_PER_FRAME, cyclesPerFrameForRegion } from "./genesis-region.js";
+import {
+  GENESIS_NTSC_CYCLES_PER_FRAME,
+  cyclesPerFrameForRegion,
+  lineBoundaryCycles,
+} from "./genesis-region.js";
 
 export type { VdpStateSnapshot } from "@ai-gen-reverser/contracts/vdp-state.js";
 
@@ -79,6 +83,12 @@ export const VDP_ACCESS = {
 export interface VdpOptions {
   region?: VdpRegion;
   cyclesPerFrame?: number;
+  /**
+   * Этап 12.6: фаза кадра. "vblank" — как в GPGX: кадр начинается с VBlank
+   * (строка activeHeight), VINT через ~110 тактов, активные строки 0..h-1 в конце кадра.
+   * "active" (по умолчанию) — прежняя фаза стенда: активные строки с начала кадра.
+   */
+  frameStart?: "active" | "vblank";
 }
 
 export interface VdpDmaStats {
@@ -147,6 +157,11 @@ export interface VdpRenderOptions {
   timeMs?: number;
   /** Палитровые циклы линий CRAM (0..3). */
   paletteCycles?: readonly PaletteCycle[];
+  /** Этап 12.6: явная геометрия кадра (по умолчанию — активный режим VDP). */
+  width?: number;
+  height?: number;
+  /** Этап 12.6: "rgb565" — палитра как у GPGX/libretro (RGB565 + LUT5/6), по умолчанию "rgb8". */
+  colorSpace?: "rgb8" | "rgb565";
 }
 
 /** Минимальный интерфейс Canvas 2D-контекста для вывода кадра VDP. */
@@ -221,6 +236,33 @@ function readColorComponent(color: number, intensity: 0 | 1 | 2): [number, numbe
   const table = COLOR_LUT[intensity];
   return [table[offset], table[offset + 1], table[offset + 2]];
 }
+
+/**
+ * Этап 12.6: палитра для кадров, сверяемых/отображаемых как в оракуле GPGX:
+ * 4-битный уровень (shadow=c, normal=2c, highlight=c+7) → RGB565 (5/6 бит) →
+ * RGB8 через те же LUT5/LUT6, что использует headless-oracle.
+ */
+const COLOR_LUT_RGB565: Uint8Array[] = (() => {
+  const tables = [new Uint8Array(512 * 3), new Uint8Array(512 * 3), new Uint8Array(512 * 3)];
+  for (let intensity = 0; intensity < 3; intensity++) {
+    const table = tables[intensity];
+    for (let c = 0; c < 512; c++) {
+      const r = c & 7;
+      const g = (c >> 3) & 7;
+      const b = (c >> 6) & 7;
+      const level = (component: number): number =>
+        intensity === 0 ? component : intensity === 1 ? component * 2 : component + 7;
+      // GPGX/libretro расширяет 4-битный уровень до RGB565 репликацией старших битов.
+      const red5 = (level(r) << 1) | (level(r) >> 3);
+      const green6 = (level(g) << 2) | (level(g) >> 2);
+      const blue5 = (level(b) << 1) | (level(b) >> 3);
+      table[c * 3 + 0] = Math.round((red5 * 255) / 31);
+      table[c * 3 + 1] = Math.round((green6 * 255) / 63);
+      table[c * 3 + 2] = Math.round((blue5 * 255) / 31);
+    }
+  }
+  return tables;
+})();
 
 // LUT-функции режима shadow/highlight (порт color_update_m5 / make_lut_*_ste из GPGX):
 // байт слоя = P pp cccc (bit6 priority, bits5-4 palette, bits3-0 color);
@@ -392,6 +434,15 @@ export class GenesisVdp {
   cyclesIntoLine = 0;
   /** Кол-во завершённых строк развёртки (служебное для точных границ кадров). */
   private totalLines = 0;
+  /** Этап 12.6: фаза кадра и регистр 1 (MODE2) записан — режим VDP сконфигурирован (viewport GPGX). */
+  private readonly vblankFirst: boolean;
+  private modeRegisterWritten = false;
+  private lastVintFrame = -1;
+  /** Геометрия кадра, зафиксированная на его начале (viewport GPGX отстаёт на кадр). */
+  private frameOutputWidth = VDP_H32_WIDTH;
+  private frameOutputHeight = 192;
+  private lastCompletedOutputWidth = VDP_H32_WIDTH;
+  private lastCompletedOutputHeight = 192;
 
   dma: VdpDmaStats = { transfers: 0, fillOps: 0, copyOps: 0, wordsTransferred: 0 };
   interrupts: VdpInterruptStats = { vblankCount: 0, hblankCount: 0 };
@@ -405,6 +456,20 @@ export class GenesisVdp {
   private vblankPending = false;
   private hblankPending = false;
   private dmaFillPending = false;
+  private activeDma: {
+    kind: "fill" | "copy";
+    remaining: number;
+    original: number;
+    unitAcc: number;
+    autoInc: number;
+    access: number;
+    fillByte: number;
+    fillWord: number;
+    copySource: number;
+  } | null = null;
+  /** Этап 12.6: циклы, на которые 68k обязан ждать DMA 68k→VDP (GPGX m68k.cycles = dma_endCycles). */
+  private cpuStallCycles = 0;
+  private dmaBusyUntilCycle = 0;
   private spriteOverflowFlag = false;
   private spriteCollisionFlag = false;
   private hIntCounter = 0;
@@ -426,14 +491,33 @@ export class GenesisVdp {
     this.cyclesPerFrame = cyclesPerFrame;
     this.linesPerFrame = this.region === "pal" ? VDP_PAL_LINES : VDP_NTSC_LINES;
     this.cyclesPerLine = Math.max(1, Math.ceil(cyclesPerFrame / this.linesPerFrame));
+    this.vblankFirst = options.frameStart === "vblank";
+    if (this.vblankFirst) {
+      this.line = this.activeHeight;
+      this.vblankActive = true;
+    }
+  }
+
+  /** Граница строки n (в тактах M68k от начала кадра): для региональной сетки — точно как GPGX (ceil(n*3420/7)). */
+  private boundaryAt(lineIndex: number): number {
+    if (this.cyclesPerFrame === cyclesPerFrameForRegion(this.region)) {
+      return lineBoundaryCycles(lineIndex);
+    }
+    // Явный cyclesPerFrame — прежняя детерминированная сетка (floor), совместимость стендов.
+    return Math.floor((lineIndex * this.cyclesPerFrame) / this.linesPerFrame);
   }
 
   private lineEndBoundary(): number {
-    return Math.floor(((this.totalLines + 1) * this.cyclesPerFrame) / this.linesPerFrame);
+    return this.boundaryAt(this.totalLines + 1);
   }
 
   private lineStartBoundary(): number {
-    return Math.floor((this.totalLines * this.cyclesPerFrame) / this.linesPerFrame);
+    return this.boundaryAt(this.totalLines);
+  }
+
+  /** Такты от начала кадра до VINT (GPGX: 770 MCLK / 7 = 110, H40 788/7 = 113). */
+  private vintDelayCycles(): number {
+    return this.h40 ? 113 : 110;
   }
 
   /** Сброс VDP в исходное состояние (память видео очищается). */
@@ -448,15 +532,24 @@ export class GenesisVdp {
     this.addrLatch = 0;
     this.cycles = 0;
     this.frame = 0;
-    this.line = 0;
+    this.line = this.vblankFirst ? this.activeHeight : 0;
     this.totalLines = 0;
+    this.modeRegisterWritten = false;
+    this.lastVintFrame = -1;
+    this.frameOutputWidth = VDP_H32_WIDTH;
+    this.frameOutputHeight = 192;
+    this.lastCompletedOutputWidth = VDP_H32_WIDTH;
+    this.lastCompletedOutputHeight = 192;
     this.cyclesIntoLine = 0;
     this.dma = { transfers: 0, fillOps: 0, copyOps: 0, wordsTransferred: 0 };
     this.interrupts = { vblankCount: 0, hblankCount: 0 };
-    this.vblankActive = false;
+    this.vblankActive = this.vblankFirst;
     this.vblankPending = false;
     this.hblankPending = false;
     this.dmaFillPending = false;
+    this.activeDma = null;
+    this.cpuStallCycles = 0;
+    this.dmaBusyUntilCycle = 0;
     this.spriteOverflowFlag = false;
     this.spriteCollisionFlag = false;
     this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
@@ -490,6 +583,32 @@ export class GenesisVdp {
 
   get activeHeight(): number {
     return this.v30 ? VDP_V30_HEIGHT : VDP_V28_HEIGHT;
+  }
+
+  /**
+   * Этап 12.6: геометрия кадра как в GPGX — по умолчанию (до записи регистра 1)
+   * 256×192, затем размер активного режима, зафиксированный на границе кадра.
+   */
+  get outputWidth(): number {
+    return this.frameOutputWidth;
+  }
+
+  get outputHeight(): number {
+    return this.frameOutputHeight;
+  }
+
+  /** Геометрия завершённого кадра (для захвата HLE в фазе vblank-first). */
+  get completedOutputWidth(): number {
+    return this.vblankFirst ? this.lastCompletedOutputWidth : this.frameOutputWidth;
+  }
+
+  get completedOutputHeight(): number {
+    return this.vblankFirst ? this.lastCompletedOutputHeight : this.frameOutputHeight;
+  }
+
+  /** Фаза кадра vblank-first (GPGX-совместимая). */
+  get vblankFirstPhase(): boolean {
+    return this.vblankFirst;
   }
 
   get planeAColumns(): number {
@@ -553,9 +672,16 @@ export class GenesisVdp {
     const value = word & 0xffff;
     this.busWrite(value);
     if (this.dmaFillPending) {
-      this.performDmaFill(value);
       this.dmaFillPending = false;
+      this.startDmaFill(value);
     }
+  }
+
+  /** Этап 12.6: забрать накопленные циклы ожидания DMA 68k→VDP (для CPU-циклов сессии). */
+  takeCpuStallCycles(): number {
+    const stall = this.cpuStallCycles;
+    this.cpuStallCycles = 0;
+    return stall;
   }
 
   /** Чтение status-порта (0xC00004). Очищает флаги SOVR/SCOL и ожидающие прерывания. */
@@ -621,7 +747,9 @@ export class GenesisVdp {
   /** Текущее слово статуса (без побочных эффектов). */
   currentStatusWord(): number {
     let status = this.region === "pal" ? 0x0001 : 0x0000;
-    if (this.dmaFillPending) status |= 0x0002;
+    if (this.dmaFillPending || this.activeDma !== null || this.cycles < this.dmaBusyUntilCycle) {
+      status |= 0x0002;
+    }
     if (this.inHBlank()) status |= 0x0004;
     if (this.vblankActive || !this.displayEnabled) status |= 0x0008;
     if (this.oddFrame) status |= 0x0010;
@@ -662,13 +790,44 @@ export class GenesisVdp {
       throw new Error("VDP advance delta must be a non-negative integer");
     }
     if (delta === 0) return 0;
-    this.cycles += delta;
-    while (this.cycles >= this.lineEndBoundary()) {
-      this.totalLines++;
-      this.cyclesIntoLine = this.cycles - this.lineStartBoundary();
-      this.advanceLine();
+    const target = this.cycles + delta;
+    while (this.cycles < target) {
+      const boundary = this.lineEndBoundary();
+      const step = Math.min(target, boundary) - this.cycles;
+      if (step > 0) {
+        this.cycles += step;
+        this.advanceDmaProgress(step);
+      }
+      if (this.cycles >= this.lineEndBoundary()) {
+        this.totalLines++;
+        this.cyclesIntoLine = this.cycles - this.lineStartBoundary();
+        this.advanceLine();
+      } else if (step <= 0) {
+        break;
+      }
     }
     this.cyclesIntoLine = this.cycles - this.lineStartBoundary();
+    if (this.vblankFirst) {
+      // GPGX: VINT возникает на такте 110 (H32) / 113 (H40) от начала кадра (строка 192).
+      const frameIndex = Math.floor(this.totalLines / this.linesPerFrame);
+      if (this.lastVintFrame < frameIndex) {
+        const frameStart =
+          this.cyclesPerFrame === cyclesPerFrameForRegion(this.region)
+            ? frameIndex * this.cyclesPerFrame
+            : this.boundaryAt(frameIndex * this.linesPerFrame);
+        if (this.cycles >= frameStart + this.vintDelayCycles()) {
+          this.lastVintFrame = frameIndex;
+          // GPGX: после сброса VDP стартует уже после VBLANK — в кадре 0 VINT не возникает.
+          if (frameIndex >= 1) {
+            this.vblankPending = true;
+            if ((this.regs[VDP_REG.MODE2] & 0x20) !== 0) {
+              this.interrupts.vblankCount++;
+              this.raiseIrq(6);
+            }
+          }
+        }
+      }
+    }
     return this.consumeInterrupt();
   }
 
@@ -682,13 +841,69 @@ export class GenesisVdp {
 
   private advanceLine(): void {
     const previousLine = this.line;
+    const activeHeight = this.activeHeight;
+    if (this.vblankFirst) {
+      // GPGX-фаза: кадр = VBlank (строки h..L-1) + активные строки 0..h-1.
+      const wrapped = this.totalLines % this.linesPerFrame;
+      const frameStart = wrapped === 0;
+      const vdpLine = (activeHeight + wrapped) % this.linesPerFrame;
+      this.line = vdpLine;
+      if (frameStart) {
+        this.lastCompletedOutputWidth = this.frameOutputWidth;
+        this.lastCompletedOutputHeight = this.frameOutputHeight;
+        this.frame++;
+        this.oddFrame = !this.oddFrame;
+        if (this.modeRegisterWritten) {
+          this.frameOutputWidth = this.activeWidth;
+          this.frameOutputHeight = this.activeHeight;
+        } else {
+          this.frameOutputWidth = VDP_H32_WIDTH;
+          this.frameOutputHeight = 192;
+        }
+        this.vblankActive = true;
+        this.vblankPending = false;
+        this.hblankPending = false;
+        this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
+      }
+      if (vdpLine === 0) {
+        this.vblankActive = false;
+        this.hblankPending = false;
+        this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
+      }
+      if (vdpLine < activeHeight) {
+        // HInt только на активных строках (GPGX).
+        if (this.hIntCounter <= 0) {
+          this.hIntCounter = this.regs[VDP_REG.HINT_RATE];
+          if ((this.regs[VDP_REG.MODE1] & 0x10) !== 0) {
+            this.hblankPending = true;
+            this.interrupts.hblankCount++;
+            this.raiseIrq(4);
+          }
+        } else {
+          this.hIntCounter--;
+        }
+        if (this.displayEnabled) {
+          const evaluated = this.evaluateSpriteLine(vdpLine);
+          if (evaluated.overflow) this.spriteOverflowFlag = true;
+          if (evaluated.collision) this.spriteCollisionFlag = true;
+        }
+      }
+      void previousLine;
+      return;
+    }
     this.line = this.totalLines % this.linesPerFrame;
     if (this.line === 0) {
       this.frame++;
       this.oddFrame = !this.oddFrame;
+      if (this.modeRegisterWritten) {
+        this.frameOutputWidth = this.activeWidth;
+        this.frameOutputHeight = this.activeHeight;
+      } else {
+        this.frameOutputWidth = VDP_H32_WIDTH;
+        this.frameOutputHeight = 192;
+      }
     }
 
-    const activeHeight = this.activeHeight;
     if (this.line === 0) {
       this.vblankActive = false;
       this.hblankPending = false;
@@ -746,6 +961,7 @@ export class GenesisVdp {
         this.hIntCounter = v;
         break;
       case VDP_REG.MODE2:
+        this.modeRegisterWritten = true;
         if ((old & 0x04) === 0 && (v & 0x04) !== 0) {
           // Вход в Mode 5: сбрасываем ожидание второго слова команды.
           this.controlPending = false;
@@ -793,7 +1009,7 @@ export class GenesisVdp {
         break;
       }
       case 3: {
-        this.performDmaCopy(length);
+        this.startDmaCopy(length);
         break;
       }
       default: {
@@ -803,8 +1019,127 @@ export class GenesisVdp {
     }
   }
 
+  /** Единиц DMA на строку (GPGX dma_timing с учётом display-off = blanking и типа DMA). */
+  private dmaUnitsPerLine(kind: "fill" | "copy" | "68k", dma68kType: number): number {
+    const blanking = this.vblankActive || !this.displayEnabled;
+    const base = blanking ? (this.h40 ? 204 : 166) : (this.h40 ? 18 : 16);
+    const shift = kind === "fill" ? 0 : kind === "copy" ? 1 : dma68kType & 1;
+    return Math.max(1, base >> shift);
+  }
+
+  /** Этап 12.6: прогресс активного DMA Fill/Copy при продвижении VDP (как dma_update в GPGX). */
+  private advanceDmaProgress(cycles: number): void {
+    const dma = this.activeDma;
+    if (!dma || cycles <= 0) return;
+    const rate = this.dmaUnitsPerLine(dma.kind, 0);
+    dma.unitAcc += cycles * rate * 7;
+    let units = Math.floor(dma.unitAcc / 3420);
+    if (units <= 0) return;
+    dma.unitAcc -= units * 3420;
+    if (units > dma.remaining) units = dma.remaining;
+    if (dma.kind === "fill") this.applyDmaFillUnits(dma, units);
+    else this.applyDmaCopyUnits(dma, units);
+    dma.remaining -= units;
+    if (dma.remaining <= 0) {
+      if (dma.kind === "fill") {
+        const sourceWords =
+          (((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) + dma.original) & 0xffff;
+        this.regs[VDP_REG.DMA_SOURCE_LOW] = sourceWords & 0xff;
+        this.regs[VDP_REG.DMA_SOURCE_MID] = (sourceWords >> 8) & 0xff;
+      } else {
+        this.regs[VDP_REG.DMA_SOURCE_LOW] = dma.copySource & 0xff;
+        this.regs[VDP_REG.DMA_SOURCE_MID] = (dma.copySource >> 8) & 0xff;
+      }
+      this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
+      this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
+      this.activeDma = null;
+    }
+  }
+
+  private applyDmaFillUnits(
+    dma: NonNullable<GenesisVdp["activeDma"]>,
+    units: number,
+  ): void {
+    const autoInc = dma.autoInc;
+    const access = dma.access & 0x0f;
+    if (access === VDP_ACCESS.VRAM_WRITE) {
+      for (let i = 0; i < units; i++) {
+        this.vram[this.addr & ADDRESS_MASK_16] = dma.fillByte;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    } else if (access === VDP_ACCESS.CRAM_WRITE) {
+      const packed = packCramWord(dma.fillWord) & 0x1ff;
+      for (let i = 0; i < units; i++) {
+        this.cram[(this.addr >> 1) & 0x3f] = packed;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    } else if (access === VDP_ACCESS.VSRAM_WRITE) {
+      const value = dma.fillWord & 0xffff;
+      for (let i = 0; i < units; i++) {
+        this.vsram[((this.addr >> 1) & 0x3f) % VDP_VSRAM_WORDS] = value;
+        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+      }
+    }
+  }
+
+  private applyDmaCopyUnits(
+    dma: NonNullable<GenesisVdp["activeDma"]>,
+    units: number,
+  ): void {
+    let source = dma.copySource;
+    const autoInc = dma.autoInc;
+    for (let i = 0; i < units; i++) {
+      const byte = this.vram[source & ADDRESS_MASK_16] ?? 0;
+      this.vram[this.addr & ADDRESS_MASK_16] = byte;
+      source = (source + 1) & ADDRESS_MASK_16;
+      this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
+    }
+    dma.copySource = source;
+  }
+
+  private startDmaFill(lastWriteWord: number): void {
+    const lengthRaw = ((this.regs[VDP_REG.DMA_LENGTH_HIGH] << 8) | this.regs[VDP_REG.DMA_LENGTH_LOW]) & 0xffff;
+    const length = lengthRaw === 0 ? 0x10000 : lengthRaw;
+    this.activeDma = {
+      kind: "fill",
+      remaining: length,
+      original: length,
+      unitAcc: 0,
+      autoInc: this.regs[VDP_REG.AUTO_INCREMENT],
+      access: this.code & 0x0f,
+      fillByte: (lastWriteWord >> 8) & 0xff,
+      fillWord: lastWriteWord & 0xffff,
+      copySource: 0,
+    };
+    this.dma.fillOps++;
+    this.dma.wordsTransferred += length;
+  }
+
+  private startDmaCopy(length: number): void {
+    const source = ((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) & 0xffff;
+    this.activeDma = {
+      kind: "copy",
+      remaining: length,
+      original: length,
+      unitAcc: 0,
+      autoInc: this.regs[VDP_REG.AUTO_INCREMENT],
+      access: this.code & 0x0f,
+      fillByte: 0,
+      fillWord: 0,
+      copySource: source,
+    };
+    this.dma.copyOps++;
+    this.dma.wordsTransferred += length;
+  }
+
   private performDma68k(length: number): void {
     if (!this.readBus16) return;
+    // 68k→VDP DMA блокирует CPU на время передачи (GPGX m68k.cycles = dma_endCycles).
+    const dma68kType = (this.code & 0x06) !== 0 ? 0 : 1;
+    const rate = this.dmaUnitsPerLine("68k", dma68kType);
+    const stall = Math.max(1, Math.ceil((length * 3420) / (rate * 7)));
+    this.cpuStallCycles += stall;
+    this.dmaBusyUntilCycle = Math.max(this.dmaBusyUntilCycle, this.cycles + stall);
     const high = this.regs[VDP_REG.DMA_SOURCE_HIGH] & 0x7f;
     let source = (((high << 17) | (((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) << 1)) >>> 0) & ADDRESS_MASK;
     let words = 0;
@@ -825,56 +1160,6 @@ export class GenesisVdp {
 
   private dmaBusWrite(word: number): void {
     this.busWrite(word & 0xffff);
-  }
-
-  private performDmaFill(lastWriteWord: number): void {
-    const lengthRaw = ((this.regs[VDP_REG.DMA_LENGTH_HIGH] << 8) | this.regs[VDP_REG.DMA_LENGTH_LOW]) & 0xffff;
-    const length = lengthRaw === 0 ? 0x10000 : lengthRaw;
-    const autoInc = this.regs[VDP_REG.AUTO_INCREMENT];
-    const access = this.code & 0x0f;
-    if (access === VDP_ACCESS.VRAM_WRITE) {
-      const fillByte = (lastWriteWord >> 8) & 0xff;
-      for (let i = 0; i < length; i++) {
-        this.vram[this.addr & ADDRESS_MASK_16] = fillByte;
-        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
-      }
-    } else if (access === VDP_ACCESS.CRAM_WRITE) {
-      const packed = packCramWord(lastWriteWord) & 0x1ff;
-      for (let i = 0; i < length; i++) {
-        this.cram[(this.addr >> 1) & 0x3f] = packed;
-        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
-      }
-    } else if (access === VDP_ACCESS.VSRAM_WRITE) {
-      const value = lastWriteWord & 0xffff;
-      for (let i = 0; i < length; i++) {
-        this.vsram[((this.addr >> 1) & 0x3f) % VDP_VSRAM_WORDS] = value;
-        this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
-      }
-    }
-    this.dma.fillOps++;
-    this.dma.wordsTransferred += length;
-    const sourceWords = (((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) + length) & 0xffff;
-    this.regs[VDP_REG.DMA_SOURCE_LOW] = sourceWords & 0xff;
-    this.regs[VDP_REG.DMA_SOURCE_MID] = (sourceWords >> 8) & 0xff;
-    this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
-    this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
-  }
-
-  private performDmaCopy(length: number): void {
-    let source = ((this.regs[VDP_REG.DMA_SOURCE_MID] << 8) | this.regs[VDP_REG.DMA_SOURCE_LOW]) & 0xffff;
-    const autoInc = this.regs[VDP_REG.AUTO_INCREMENT];
-    for (let i = 0; i < length; i++) {
-      const byte = this.vram[source & ADDRESS_MASK_16];
-      this.vram[this.addr & ADDRESS_MASK_16] = byte;
-      source = (source + 1) & ADDRESS_MASK_16;
-      this.addr = (this.addr + autoInc) & ADDRESS_MASK_16;
-    }
-    this.dma.copyOps++;
-    this.dma.wordsTransferred += length;
-    this.regs[VDP_REG.DMA_SOURCE_LOW] = source & 0xff;
-    this.regs[VDP_REG.DMA_SOURCE_MID] = (source >> 8) & 0xff;
-    this.regs[VDP_REG.DMA_LENGTH_LOW] = 0;
-    this.regs[VDP_REG.DMA_LENGTH_HIGH] = 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -1160,6 +1445,9 @@ export class GenesisVdp {
       this.vsram[i] = ((vsramBytes[i * 2] << 8) | vsramBytes[i * 2 + 1]) & 0xffff;
     }
     this.regs.set(snapshot.registers);
+    this.modeRegisterWritten = (this.regs[VDP_REG.MODE2] ?? 0) !== 0;
+    this.frameOutputWidth = this.modeRegisterWritten ? this.activeWidth : VDP_H32_WIDTH;
+    this.frameOutputHeight = this.modeRegisterWritten ? this.activeHeight : 192;
     this.cycles = snapshot.cycles;
     this.frame = snapshot.frame;
     this.line = snapshot.line;
@@ -1207,9 +1495,15 @@ export class GenesisVdp {
    * Опции 12.1: палитровые циклы применяются к копии CRAM (исходная CRAM не меняется).
    */
   renderFrame(frameNumber = this.frame, options: VdpRenderOptions = {}): VdpRenderedFrame {
-    const width = this.activeWidth;
-    const height = this.activeHeight;
+    const width = options.width ?? this.activeWidth;
+    const height = options.height ?? this.activeHeight;
     const rgba = new Uint8Array(width * height * 4);
+    const colorTables = options.colorSpace === "rgb565" ? COLOR_LUT_RGB565 : COLOR_LUT;
+    const renderColorComponent = (color: number, intensity: 0 | 1 | 2): [number, number, number] => {
+      const offset = (color & 0x1ff) * 3;
+      const table = colorTables[intensity];
+      return [table[offset], table[offset + 1], table[offset + 2]];
+    };
     const displayEnabled = this.displayEnabled;
     const shadowHighlight = this.shadowHighlight;
     const backdrop = this.regs[VDP_REG.BACKGROUND_COLOR] & 0x3f;
@@ -1221,7 +1515,7 @@ export class GenesisVdp {
     // Регистр 0, бит 2: без него CRAM ограничена 1 битом на канал (маска 0x49, как в GPGX color_update_m5).
     const paletteMask = (this.regs[VDP_REG.MODE1] & 0x04) !== 0 ? 0x1ff : 0x49;
     if (!displayEnabled) {
-      const [r, g, b] = readColorComponent(cram[backdrop] & paletteMask, 1);
+      const [r, g, b] = renderColorComponent(cram[backdrop] & paletteMask, 1);
       for (let i = 0; i < width * height; i++) {
         rgba[i * 4] = r;
         rgba[i * 4 + 1] = g;
@@ -1364,7 +1658,7 @@ export class GenesisVdp {
       for (let x = 0; x < width; x++) {
         const dst = rowOffset + x * 4;
         if (blankLeft && x < 8) {
-          const [r, g, b] = readColorComponent(cram[backdrop] & paletteMask, 1);
+          const [r, g, b] = renderColorComponent(cram[backdrop] & paletteMask, 1);
           rgba[dst] = r;
           rgba[dst + 1] = g;
           rgba[dst + 2] = b;
@@ -1423,7 +1717,7 @@ export class GenesisVdp {
           intensity = (mergedByte & 0x80) !== 0 ? 2 : (mergedByte & 0x40) !== 0 ? 1 : 0;
         }
 
-        const [r, g, bl] = readColorComponent(cram[colorIndex & 0x3f] & paletteMask, intensity);
+        const [r, g, bl] = renderColorComponent(cram[colorIndex & 0x3f] & paletteMask, intensity);
         rgba[dst] = r;
         rgba[dst + 1] = g;
         rgba[dst + 2] = bl;

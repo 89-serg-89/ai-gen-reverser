@@ -90,7 +90,7 @@ builder   → { contracts, runtime, sdk, studio }
 ## Ввод, регионы, SRAM, save states, reset (Этап 12.3)
 
 - `packages/runtime/src/core/genesis-controller.ts` — модель геймпада Genesis 3/6 кнопок (раскладка бит как в GPGX, TH-протокол, счётчик фаз/таймаут, сериализация состояния) и перевод маски `InputState` ↔ раскладка геймпада; `packages/runtime/src/remake/input.ts` расширен до 12-битной маски (`x/y/z/mode`, клавиши `KeyV/B/N/M`, gamepad 4..7) без изменения младших 8 бит для `GameRuntime`.
-- `packages/runtime/src/core/genesis-region.ts` — NTSC/PAL тайминг (488 тактов/строка; `127856`/`152744` тактов/кадр), `cyclesPerFrameForRegion`; используется VDP/HLE/эмулятором по умолчанию.
+- `packages/runtime/src/core/genesis-region.ts` — NTSC/PAL тайминг по сетке GPGX (3420 MCLK/строка, 68k=MCLK/7; `128006`/`152923` тактов/кадр, `lineBoundaryCycles`, reset/bus-refresh константы), `cyclesPerFrameForRegion`; используется VDP/HLE/эмулятором по умолчанию.
 - `packages/runtime/src/core/genesis-sram.ts` — разбор заголовка `"RA"`/диапазона SRAM, 64 КБ память (`address & 0xffff`), снимки base64+SHA-256; в HLE и `GenesisMemory` SRAM приоритетнее ROM-зеркала и переживает `reset()`; HLE `summary().sram`, эмулятор `includeSramMemory`.
 - `packages/contracts/src/remake-save-state.ts` — zod-схема `remake-save-state` v1, валидация/JSON round-trip; `GameRuntime.saveState()/loadState()/reset()`. HLE/эмулятор получили `reset()` (SRAM сохраняется); HLE/эмулятор принимают структурированные `inputFrames` (`{ inputMask, type? }`) и порты управления `0xA10009/0B/0D`.
 - Подробности форматов, протокола и ограничений — `knowledge/input-regions-saves.md`.

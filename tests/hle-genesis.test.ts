@@ -273,8 +273,9 @@ describe("HLE Genesis (11.3): interrupt controller and timers", () => {
     expect(machine.interrupts.pending().some((r) => r.source === "vdp")).toBe(false);
     // Снятый кадр 0 детерминирован.
     expect(machine.capturedFrames).toHaveLength(1);
-    expect(machine.capturedFrames[0]).toMatchObject({ frame: 0, width: 256, height: 224 });
-    expect(Buffer.from(machine.capturedFrames[0]!.rgbaBase64, "base64").length).toBe(256 * 224 * 4);
+    // Этап 12.6: viewport GPGX отстаёт на кадр — кадр 0 ещё 256×192.
+    expect(machine.capturedFrames[0]).toMatchObject({ frame: 0, width: 256, height: 192 });
+    expect(Buffer.from(machine.capturedFrames[0]!.rgbaBase64, "base64").length).toBe(256 * 192 * 4);
   });
 });
 
@@ -308,7 +309,8 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
     const rom = buildVblankRom();
     const { tsCore, wasmCore } = compileCoreForRom(rom);
     const options = {
-      maxFrames: 2,
+      // Этап 12.6 (GPGX): в кадре 0 VINT нет, первый VBlank IRQ — в начале кадра 1.
+      maxFrames: 3,
       maxSteps: 300000,
       captureVdpFrames: [0],
       sentinelReturn: false,
@@ -319,15 +321,16 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
     for (const result of [tsResult, wasmResult]) {
       expect(result.stopReason).toBe("frame-limit");
       expect(result.halted).toBe(false);
-      expect(result.frames).toBe(2);
+      expect(result.frames).toBe(3);
       expect(result.interrupts.length).toBeGreaterThanOrEqual(2);
       expect(result.interrupts.every((entry) => entry.level === 6 && entry.vector === 30)).toBe(true);
       expect(result.machine.vdp.interrupts.vblankCount).toBeGreaterThanOrEqual(2);
       expect(result.registers.d[1]).toBeGreaterThanOrEqual(2); // addq.l #1,d1 в обработчике
       expect(result.vdpFrames).toHaveLength(1);
-      expect(result.vdpFrames[0]).toMatchObject({ frame: 0, width: 320, height: 224, displayEnabled: true });
+      // Этап 12.6: viewport GPGX отстаёт на кадр — кадр 0 ещё 256×192.
+      expect(result.vdpFrames[0]).toMatchObject({ frame: 0, width: 256, height: 192, displayEnabled: true });
       const rgba = Buffer.from(result.vdpFrames[0]!.rgbaBase64, "base64");
-      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([238, 0, 0, 255]);
+      expect([rgba[0], rgba[1], rgba[2], rgba[3]]).toEqual([239, 0, 0, 255]);
       expect(result.warnings.some((warning) => warning.includes("approximate"))).toBe(true);
     }
     expect(wasmResult.registers.d).toEqual(tsResult.registers.d);
@@ -341,12 +344,12 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
   it("wakes STOP on VBlank interrupt and reaches the frame limit", () => {
     const rom = buildStopVblankRom();
     const { tsCore, wasmCore } = compileCoreForRom(rom);
-    const options = { maxFrames: 2, maxSteps: 100000, sentinelReturn: false };
+    const options = { maxFrames: 3, maxSteps: 100000, sentinelReturn: false };
     const tsResult = runM68kHle(rom, tsCore, options);
     const wasmResult = runM68kHle(rom, wasmCore, options);
     for (const result of [tsResult, wasmResult]) {
       expect(result.stopReason).toBe("frame-limit");
-      expect(result.frames).toBe(2);
+      expect(result.frames).toBe(3);
       expect(result.interrupts.length).toBeGreaterThanOrEqual(2);
       expect(result.registers.d[1]).toBeGreaterThanOrEqual(2);
       expect(result.machine.vdp.interrupts.vblankCount).toBeGreaterThanOrEqual(2);
@@ -402,7 +405,12 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
       maxSteps: 1000,
       sentinelReturn: false,
       initialRegisters: { usp: 0x00ff4000 },
-      timers: [{ id: "user-timer", periodCycles: 40, level: 3, delayCycles: 20, periodic: true }],
+      // Два одноразовых таймера: после обоих RTE программа гарантированно снова в user-режиме,
+      // независимо от фазы доставки прерываний (этап 12.6 — точные тайминги GPGX).
+      timers: [
+        { id: "user-timer-a", periodCycles: 40, level: 3, delayCycles: 20, periodic: false },
+        { id: "user-timer-b", periodCycles: 40, level: 3, delayCycles: 80, periodic: false },
+      ],
     };
     const tsResult = runM68kHle(rom, tsCore, options);
     const wasmResult = runM68kHle(rom, wasmCore, options);
@@ -456,7 +464,9 @@ describe("HLE runtime (11.3): recompiled linked core on HLE devices", () => {
     expect(pal.frames).toBe(2);
     expect(pal.machine.region).toBe("pal");
     expect(pal.vdpFrames.map((frame) => frame.frame)).toEqual([0, 1]);
-    expect(pal.vdpFrames[0]).toMatchObject({ width: 256, height: 224 });
+    // Этап 12.6: viewport GPGX отстаёт на кадр и без записи регистров режима остаётся 256×192.
+    expect(pal.vdpFrames[0]).toMatchObject({ width: 256, height: 192 });
+    expect(pal.vdpFrames[1]).toMatchObject({ width: 256, height: 192 });
     // Цикл-лимит останавливает прогон и не считается halted.
     const limited = runM68kHle(loopRom, loopCore.tsCore, {
       maxCycles: 50,

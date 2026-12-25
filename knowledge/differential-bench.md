@@ -112,7 +112,7 @@ node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrak
 - `runDifferentialBench(options, deps?)` — `options { rom, frames, input?, snapshotFrames?,
   region?, cyclesPerFrame?, maxSteps?, useCache?, cacheDir?, maxRamDiffRanges?,
   maxAudioLagSamples?, alignmentWindowFrames? }`. По умолчанию `region: "ntsc"`,
-  `cyclesPerFrame: 127856`, `useCache: true`, `audioSampleRate: 44100`, эмулятор запускается
+  `cyclesPerFrame: 128006` (NTSC по умолчанию, PAL 152923), `useCache: true`, `audioSampleRate: 44100`, эмулятор запускается
   в `exceptionMode: "vector"` с `maxFrames`, `captureVdpFrames[0..frames-1]`, `snapshots`
   `{ atFrame: frame + 1, label: "frame_<f>" }`, `captureAudio: true`,
   `hardwareTrace: { includeRamData: false, includeVdpDeltaData: false, ramSnapshots: [] }`;

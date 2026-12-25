@@ -17,8 +17,9 @@ import {
 } from "@ai-gen-reverser/extractor/core/vdp.js";
 import { GenesisMemory, runM68kEmulator } from "@ai-gen-reverser/extractor/core/m68k-emulator.js";
 
-const CYCLES_PER_FRAME = 127856;
-const CYCLES_PER_LINE = 488;
+const CYCLES_PER_FRAME = 128006;
+// Этап 12.6: точные границы строк GPGX (3420 MCLK/7 ≈ 488.57 такта) — шаг ceil(CF/262)=489.
+const CYCLES_PER_LINE = Math.ceil(CYCLES_PER_FRAME / 262);
 
 function writeReg(vdp: GenesisVdp, reg: number, value: number): void {
   vdp.writeControl(0x8000 | ((reg & 0x1f) << 8) | (value & 0xff));
@@ -70,7 +71,10 @@ function writeCram(vdp: GenesisVdp, entries: Record<number, number>): void {
 
 /** Записывает тайл 4bpp: 8 строк по 8 hex-цифр (0..f). */
 function advanceToLine(vdp: GenesisVdp, targetLine: number): void {
-  const targetCycles = Math.floor((targetLine * vdp.cyclesPerFrame) / vdp.linesPerFrame);
+  const exact = vdp.cyclesPerFrame === (vdp.region === "pal" ? 152923 : 128006);
+  const targetCycles = exact
+    ? Math.ceil((targetLine * 3420) / 7)
+    : Math.floor((targetLine * vdp.cyclesPerFrame) / vdp.linesPerFrame);
   if (targetCycles > vdp.cycles) vdp.advance(targetCycles - vdp.cycles);
 }
 
@@ -334,6 +338,8 @@ describe("Этап 9.3: VDP DMA", () => {
     vdp.writeData(0xaa55); // первая запись + запуск fill (16 байт, шаг 2)
     expect(vdp.vram[0x0100]).toBe(0xaa);
     expect(vdp.vram[0x0101]).toBe(0x55);
+    // Этап 12.6: DMA Fill идёт со скоростью GPGX (166 байт/строку при выключенном display) — ждём завершения.
+    vdp.advance(100);
     for (let i = 0; i < 16; i++) {
       expect(vdp.vram[0x0102 + i * 2]).toBe(0xaa);
       if (i < 15) expect(vdp.vram[0x0103 + i * 2]).toBe(0);
@@ -351,6 +357,7 @@ describe("Этап 9.3: VDP DMA", () => {
     vdp.writeControl(0xc000); // CRAM DMA dest 0
     vdp.writeControl(0x0080);
     vdp.writeData(0x000e);
+    vdp.advance(100);
     const expected = packCramWord(0x000e);
     expect(vdp.cram[0]).toBe(expected);
     for (let i = 1; i <= 4; i++) expect(vdp.cram[i]).toBe(expected);
@@ -432,6 +439,7 @@ describe("Этап 9.3: VDP DMA", () => {
     writeReg(vdp, VDP_REG.DMA_SOURCE_HIGH, 0xc0); // DMD=11 copy
     vdp.writeControl(0x4000 | 0x0200);
     vdp.writeControl(0x0080); // dest VRAM 0x200
+    vdp.advance(100); // Этап 12.6: DMA Copy завершается по тактам (rate GPGX)
     expect(vdp.vram[0x0200]).toBe(0x11);
     expect(vdp.vram[0x0202]).toBe(0x22);
     expect(vdp.vram[0x0204]).toBe(0x33);
@@ -457,6 +465,7 @@ describe("Этап 9.3: VDP DMA", () => {
     expect(vdp.summary().flags.dmaFillPending).toBe(true);
     vdp.writeData(0x1234);
     expect(vdp.vsram[0]).toBe(0x1234);
+    vdp.advance(100); // Этап 12.6: DMA Fill продвигается по тактам
     for (let i = 1; i <= 4; i++) expect(vdp.vsram[i]).toBe(0x1234);
     expect(vdp.dma.fillOps).toBe(1);
     expect(vdp.dma.wordsTransferred).toBe(4);

@@ -41,6 +41,7 @@ import {
 } from "@ai-gen-reverser/runtime/index.js";
 import { renderVdpFrame } from "@ai-gen-reverser/runtime/core/vdp.js";
 import { buildRemakeRuntimeCode, startHeadlessRemake } from "./helpers/headless-remake.js";
+import { buildSyntheticRemakeFixture } from "./helpers/remake-fixture.js";
 import { makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
 function sha256(buffer: Buffer | Uint8Array): string {
@@ -283,7 +284,8 @@ describe("Этап 12.4: NativeCoreSession (WASM-ядро на HLE-железе)
         expect(result.rendered.rgba.length).toBe(result.rendered.width * result.rendered.height * 4);
         // Кадр не чёрный: CRAM[0] = красный, backdrop залит этим цветом.
         const first = Array.from(result.rendered.rgba.slice(0, 3));
-        expect(first).toEqual([238, 0, 0]);
+        // Этап 12.6: рендер точной копии — RGB565-палитра как у GPGX (нормальный уровень: 239).
+        expect(first).toEqual([239, 0, 0]);
         expect(result.rendered.rgba[3]).toBe(255);
       }
     }
@@ -296,7 +298,7 @@ describe("Этап 12.4: NativeCoreSession (WASM-ядро на HLE-железе)
     expect(hle.frames).toBe(3);
 
     // Прямой рендер из VDP сессии совпадает с последним кадром сессии.
-    const direct = renderVdpFrame(session.machine.vdp);
+    const direct = renderVdpFrame(session.machine.vdp, undefined, { colorSpace: "rgb565" });
     expect(Buffer.from(direct.rgba).equals(Buffer.from(session.runFrame(0).rendered.rgba))).toBe(
       true,
     );
@@ -400,10 +402,14 @@ describe("Этап 12.4: NativeCoreSession — прерывания, STOP, ис�
     ]);
     const { core } = compileSessionCore(rom);
     const session = new NativeCoreSession(new Uint8Array(rom), core, { region: "ntsc" });
+    // Этап 12.6 (GPGX): в кадре 0 VINT ещё не приходит; STOP будится VBlank'ом в кадре 1.
     const first = session.runFrame(0);
     expect(first.halted).toBe(false);
-    expect(first.interrupts.length).toBeGreaterThan(0);
-    expect(first.interrupts[0]).toMatchObject({ level: 6, vector: 30 });
+    expect(first.interrupts).toHaveLength(0);
+    const second = session.runFrame(0);
+    expect(second.halted).toBe(false);
+    expect(second.interrupts.length).toBeGreaterThan(0);
+    expect(second.interrupts[0]).toMatchObject({ level: 6, vector: 30 });
     expect(session.machine.read16(0xff0000)).toBeGreaterThan(0);
 
     // STOP с маской 7 непробуждаем VBlank (level 6) — сессия честно останавливается.
@@ -463,6 +469,9 @@ describe("Этап 12.4: NativeCoreSession — прерывания, STOP, ис�
     writeWords(rom, 0x400, [0x4e73]);
     const { core } = compileSessionCore(rom);
     const session = new NativeCoreSession(new Uint8Array(rom), core);
+    // Этап 12.6 (GPGX): нечётный SP обнаруживается при доставке VBlank-прерывания (кадр 1).
+    const firstFrame = session.runFrame(0);
+    expect(firstFrame.halted).toBe(false);
     const result = session.runFrame(0);
     expect(result.halted).toBe(true);
     expect(result.stopReason).toBe("address-error");
@@ -760,7 +769,7 @@ describe("Этап 12.4: экспорт native-сцены, сборка web и �
       const pixels = PNG.sync.read(shot);
       expect(pixels.width).toBe(320);
       expect(pixels.height).toBe(224);
-      expect(Array.from(pixels.data.slice(0, 4))).toEqual([238, 0, 0, 255]);
+      expect(Array.from(pixels.data.slice(0, 4))).toEqual([239, 0, 0, 255]);
       const hashA = fidelity.screenshotHash();
       // Детерминированность: повторный запуск в том же режиме даёт тот же кадр.
       const second = await startHeadlessRemake({
@@ -865,6 +874,46 @@ describe("Этап 12.4: экспорт native-сцены, сборка web и �
       expect(toggled.debug().setMode?.("bogus" as never)).toBe(false);
     } finally {
       toggled.dispose();
+    }
+  }, 120000);
+
+  it("режимы fidelity/remake изолируют звук: музыка ремейка на паузе в fidelity и возобновляется при возврате", async () => {
+    const fixture = buildSyntheticRemakeFixture();
+    const rom = buildScreenRom();
+    const coreAssets = exactCoreDataUrls(rom).urls;
+    const pack = parseRemakePack({
+      ...fixture.pack,
+      scenes: [
+        ...fixture.pack.scenes,
+        { id: "native", kind: "native", native: { artifact: "assets/core/exact-core.json" } },
+      ],
+    });
+    const bundle = { pack, assets: { ...fixture.assetDataUrls, ...coreAssets } };
+    const code = await buildRemakeRuntimeCode(bundle);
+    const headless = await startHeadlessRemake({ bundle, code, search: "" });
+    try {
+      expect(headless.getError()).toBe("");
+      // Boot-title сцена с music: "mainTheme" запускает музыку ремейка.
+      expect(headless.debug().getAudioState()).toMatchObject({
+        musicSongId: "mainTheme",
+        musicPaused: false,
+      });
+      expect(headless.debug().setMode?.("fidelity")).toBe(true);
+      expect(headless.debug().getMode?.()).toBe("fidelity");
+      // В точной копии музыка ремейка ставится на паузу (не продолжает играть поверх PCM).
+      expect(headless.debug().getAudioState()).toMatchObject({
+        musicSongId: "mainTheme",
+        musicPaused: true,
+      });
+      expect(headless.debug().setMode?.("remake")).toBe(true);
+      // Возврат в ремейк возобновляет ту же музыку; очередь PCM точной копии очищается.
+      expect(headless.debug().getAudioState()).toMatchObject({
+        musicSongId: "mainTheme",
+        musicPaused: false,
+      });
+      expect(headless.debug().getNativeState?.()).toMatchObject({ halted: false });
+    } finally {
+      headless.dispose();
     }
   }, 120000);
 

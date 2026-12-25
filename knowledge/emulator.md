@@ -25,7 +25,7 @@ node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis 
 - `maxRecordedWrites` — лимит записей RAM в результате, `0..1000` (по умолчанию `100`);
 - `registers` — начальные `d0..d7`, `a0..a7`, `sr`, `usp` (числа или hex-строки), переопределяют векторы ROM;
 - `initialMemory` — начальные записи `[{ address, value, size? }]` (`size`: `1|2|4`, по умолчанию `4`);
-- Этап 7.5/12.3: `maxFrames` + `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(vdpRegion)`: 127856 NTSC / 152744 PAL) — покадровый режим, останов `frame-limit`;
+- Этап 7.5/12.3/12.6: `maxFrames` + `cyclesPerFrame` (по умолчанию `cyclesPerFrameForRegion(vdpRegion)`: 128006 NTSC / 152923 PAL — точная сетка GPGX) — покадровый режим, останов `frame-limit`;
 - `inputFrames` — инъекция состояния контроллеров по кадрам `[{ controller1?, controller2?, controller3? }]`:
   число — сырой байт порта данных, объект `{ inputMask, type?: "3-button"|"6-button" }` —
   структурированный геймпад с TH-протоколом (`GenesisControllerPad`); регистры портов
@@ -206,8 +206,12 @@ fill (запускается следующей записью data-порта: 
 длину, статистика — `vdp.dma` (`transfers`, `fillOps`, `copyOps`, `wordsTransferred`).
 
 **Тайминг, счётчики, прерывания.** Время идёт через `vdp.advance(deltaCycles)` из шага CPU
-(общие границы кадров с эмулятором: NTSC 262 строки / PAL 313 строк, `cyclesPerFrame` по умолчанию
-для региона — 127856 NTSC / 152744 PAL, см. `knowledge/input-regions-saves.md`). H/V-счётчики и `vCounter` вычисляются из номера строки/такта внутри строки (с заворотом
+(общие границы кадров: NTSC 262 строки / PAL 313 строк, `cyclesPerFrame` по умолчанию
+для региона — 128006 NTSC / 152923 PAL, границы строк `ceil(line*3420/7)`, см.
+`knowledge/input-regions-saves.md`). Модель тактов `M68kState` в `m68k-emulator.ts` остаётся
+приближённой (этап 12.6 перевёл на точные такты GPGX скомпилированные ядра/HLE); VDP-рендерер
+Runtime поддерживает `frameStart: "vblank"` и асинхронный DMA, эмулятор использует VDP с
+параметрами региона. H/V-счётчики и `vCounter` вычисляются из номера строки/такта внутри строки (с заворотом
 V-счётчика NTSC/PAL и режимом V30 по `reg1 & 0x08`); H-счётчик/тайминг HBlank — приближённая линейная
 модель (не такт-в-такт кремний). VBlank на строке 224/240: флаг `vblankPending` (бит 7 статуса),
 активность VBlank (бит 3), при `reg1 & 0x20` — IRQ уровня 6; HBlank: счётчик `reg10` (каждые

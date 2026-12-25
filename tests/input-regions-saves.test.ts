@@ -114,8 +114,8 @@ function enterMission(runtime: GameRuntime): void {
 
 describe("Этап 12.3: регионы NTSC/PAL", () => {
   it("задаёт детерминированный тайминг 488 тактов/строка для обоих регионов", () => {
-    expect(GENESIS_NTSC_CYCLES_PER_FRAME).toBe(127856);
-    expect(GENESIS_PAL_CYCLES_PER_FRAME).toBe(152744);
+    expect(GENESIS_NTSC_CYCLES_PER_FRAME).toBe(128006);
+    expect(GENESIS_PAL_CYCLES_PER_FRAME).toBe(152923);
     expect(cyclesPerFrameForRegion("ntsc")).toBe(GENESIS_NTSC_CYCLES_PER_FRAME);
     expect(cyclesPerFrameForRegion("pal")).toBe(GENESIS_PAL_CYCLES_PER_FRAME);
     expect(nominalFpsForRegion("ntsc")).toBeGreaterThan(59.9);
@@ -127,14 +127,14 @@ describe("Этап 12.3: регионы NTSC/PAL", () => {
   it("VDP/HLE/эмулятор используют региональный cyclesPerFrame по умолчанию", () => {
     const ntsc = new GenesisVdp({ region: "ntsc" });
     const pal = new GenesisVdp({ region: "pal" });
-    expect(ntsc.cyclesPerFrame).toBe(127856);
-    expect(pal.cyclesPerFrame).toBe(152744);
+    expect(ntsc.cyclesPerFrame).toBe(128006);
+    expect(pal.cyclesPerFrame).toBe(152923);
     expect(ntsc.linesPerFrame).toBe(262);
     expect(pal.linesPerFrame).toBe(313);
 
     const hlePal = new GenesisHleSystem(Buffer.alloc(0x200), { region: "pal" });
-    expect(hlePal.cyclesPerFrame).toBe(152744);
-    expect(hlePal.vdp.cyclesPerFrame).toBe(152744);
+    expect(hlePal.cyclesPerFrame).toBe(152923);
+    expect(hlePal.vdp.cyclesPerFrame).toBe(152923);
     const hleExplicit = new GenesisHleSystem(Buffer.alloc(0x200), { region: "pal", cyclesPerFrame: 1000 });
     expect(hleExplicit.cyclesPerFrame).toBe(1000);
 
@@ -151,11 +151,11 @@ describe("Этап 12.3: регионы NTSC/PAL", () => {
     expect(palRun.frames).toBe(2);
     expect(palRun.vdp.region).toBe("pal");
     expect(palRun.vdp.linesPerFrame).toBe(313);
-    expect(palRun.vdp.cyclesPerFrame).toBe(152744);
+    expect(palRun.vdp.cyclesPerFrame).toBe(152923);
     const directPal = new GenesisMemory(rom, { vdpRegion: "pal" });
-    expect(directPal.vdp.cyclesPerFrame).toBe(152744);
-    expect(directPal.sound.audio.cyclesPerFrame).toBe(152744);
-    expect(hlePal.sound.audio.cyclesPerFrame).toBe(152744);
+    expect(directPal.vdp.cyclesPerFrame).toBe(152923);
+    expect(directPal.sound.audio.cyclesPerFrame).toBe(152923);
+    expect(hlePal.sound.audio.cyclesPerFrame).toBe(152923);
   });
 });
 

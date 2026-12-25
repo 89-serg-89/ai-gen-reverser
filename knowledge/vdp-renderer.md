@@ -59,7 +59,7 @@ ROM или DOM-глобалы: он принимает состояние VDP (V
   "region": "ntsc",                 // "ntsc" | "pal"
   "frame": 12, "line": 37,
   "cycles": 123456, "cyclesIntoLine": 123,
-  "cyclesPerLine": 488, "cyclesPerFrame": 127856, "linesPerFrame": 262,
+  "cyclesPerLine": 489, "cyclesPerFrame": 128006, "linesPerFrame": 262,
   "hCounter": 64, "vCounter": 37,
   "hIntCounter": 0, "oddFrame": false, "status": 512,
   "registers": [0, 4, /* ... 24 байта 0..255 */],
@@ -172,3 +172,27 @@ ROM или DOM-глобалы: он принимает состояние VDP (V
   непрозрачности, не проверяет звук/RAM/тайминги; оракул доступен только
   локально (`workspace/oracle/` или `ORACLE_PACKAGE_PATH`), иначе тесты
   скипаются, а CLI возвращает код 1.
+
+## Этап 12.6: точная сетка, vblank-first, геометрия и DMA по тактам
+
+- Региональная сетка: `cyclesPerFrame = 128006` (NTSC) / `152923` (PAL), границы строк
+  `ceil(line*3420/7)`, `cyclesPerLine = ceil(cyclesPerFrame/linesPerFrame) = 489`;
+  явный `cyclesPerFrame` сохраняет floor-сетку.
+- `frameStart: "vblank"` (по умолчанию для региональной сетки через HLE): кадр идёт
+  VBlank-строками (192..261), VINT на +110 (H32) / +113 (H40) тактов, затем активные строки;
+  в кадре 0 VINT подавляется (после сброса VDP уже в vblank). `frameStart: "active"` —
+  прежняя фаза для явного `cyclesPerFrame`.
+- Геометрия завершённого кадра лагает на 1 кадр: до записи регистров режима — 256×192,
+  после — активный размер (`outputWidth/Height`, `completedOutputWidth/Height`); рендер HLE
+  использует `colorSpace: "rgb565"` (5/6 бит, нормальный уровень 15 → 239; по умолчанию
+  `rgb8` — 238).
+- DMA Fill/Copy асинхронны: прогресс начисляется при `advance`/`advanceCycles`
+  (`dmaUnitsPerLine`: blanking 166/204, active 16/18; copy и 68k→VRAM делят на 2),
+  статусный бит 1 (`busy`) активен во время DMA/`dmaBusyUntilCycle`; 68k→VDP DMA выставляет
+  CPU-простой (`takeCpuStallCycles`). В тестах после запуска fill/copy нужно продвигать VDP.
+- Снимок `vdp-state` v1 валидирует `cyclesIntoLine`/`hCounter` по ceil-границе строки для
+  региональной сетки (для явного `cyclesPerFrame` — floor). Ограничение снимка v1: фаза
+  `frameStart` (`vblank`/`active`) и состояние активного DMA (`activeDma`: remaining/unitAcc/
+  источник) в схему не входят; снимок VDP в `vblank-first` или посреди асинхронного Fill/Copy
+  не гарантирует корректный round-trip (создавайте снимок после завершения DMA и в совместимой
+  активной фазе); при необходимости расширить схему в следующих версиях.

@@ -31,8 +31,8 @@
     "wasm": { "file": "program.linked.wasm", "bytes": 2873375, "sha256": "..." }
   },
   "counts": {
-    "functions": 777, "instructions": 31342, "codeRegions": 333,
-    "jumpTables": 62, "indirectSites": 55, "dataSegments": 273, "ramFunctions": 0
+    "functions": 789, "instructions": 32054, "codeRegions": 352,
+    "jumpTables": 63, "indirectSites": 61, "dataSegments": 279, "ramFunctions": 0
   },
   "functions": [
     {
@@ -71,7 +71,7 @@
 ## Тесты и ограничения 11.5
 
 - `tests/exact-core.test.ts`: сборка/валидация `exact-core` v1 и подмена `contentHash`/пути/дубль функций; слияние core-функций с открытой логикой, `resolveBasePackFunctionMap`, `validateBasePack`; экспорт `exact-core` в Base Pack (base-only файлы, отсутствие в `RemakePack`, сборка `assembleRemakePack`, персистентная карта); повреждённый `exact-core` (несовпадение SHA-256 wasm) пропускается с предупреждением.
-- Локальная проверка Dune (`workspace/roms/dune/...`, не в git): `linked-core` — 777 функций/31342 инструкции/62 jump-таблицы/55 косвенных сайтов/273 сегмента данных, `recompile --link --run 120` без fallback; Base Pack содержит 777 `core.functions`, 3 из них с `implementation: "open"` (`readJoystickInput`, `waitForVBlank`, `runGameSessionLoop`), остальные `native`. `equivalence` на 60 кадрах idle: 59/60 совпавших кадров, RAM 1/2 снимка — HLE-тайминги/звук по-прежнему приближённые (см. `knowledge/m68k-equivalence.md`); полное совпадение Dune с оракулом остаётся контрольной точкой T4 и уточняется в следующих работах.
+- Локальная проверка Dune (`workspace/roms/dune/...`, не в git): после 12.6 `linked-core` — 789 функций/32054 инструкции/352 codeRegions/63 jump-таблицы/61 косвенный сайт/279 сегментов данных (было 777/31342/333/62/55/273 в 11.5); Base Pack при переэкспорте содержит `core.functions` по числу функций ядра, 3 из них с `implementation: "open"` (`readJoystickInput`, `waitForVBlank`, `runGameSessionLoop`), остальные `native`. `equivalence` на 60 кадрах idle: кадры 60/60, RAM 1/1, аудио `equal` по метрикам (см. `knowledge/m68k-equivalence.md`); T4 на Dune закрыта в 12.6 с оговоркой о приближённой sample-based модели звука и `M68kState`-тактах. Исторические цифры 11.5 (777 функций, 59/60 кадров, RAM 1/2) оставлены в `docs/history.md`.
 - `files.romImage?` (этап 12.4) — образ ROM `program.linked.rom` для HLE-памяти браузерной точной копии; пишется `writeLinkedCoreAot` при переданном ROM и переносится в Base Pack base-only ассетом (см. `knowledge/native-scenes.md`). `buildExactCoreArtifact(compiled, { rom })` возвращает `romImage`; старые артефакты без него валидны.
 - Браузерный Runtime исполняет точное ядро в режиме точной копии (`NativeCoreSession` + `loadNativeCoreWasm` поверх перенесённой в Runtime HLE-системы, 12.4); диспетчер/открытая логика браузерного Runtime — следующие шаги этапа 12+.
 - Ограничения линкера/`exact-core` наследуются из 11.2–11.4: эвристики jump-таблиц/A-регистров, авто-векторы `TRAP #n` вне 0..31, 24-битные адреса, fallback для нестатических случаев; `exact-core` хранит только скомпилированные функции (fallback-путь динамический и в карту не входит).

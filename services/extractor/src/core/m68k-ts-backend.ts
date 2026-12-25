@@ -300,6 +300,61 @@ function _writeMem(
   else if (size === 2) memory.write16(a, masked & 0xffff);
   else memory.write32(a, masked >>> 0);
 }
+
+/** Этап 12.6: динамические такты MULU/MULS (GPGX: 38 + 2*N). */
+function _mulCycles(signed: boolean, raw: number): number {
+  let src = raw & 0xffff;
+  if (signed) src = (((src << 1) ^ src) & 0xffff) >>> 0;
+  let res = 38;
+  while (src !== 0) {
+    res += (src & 1) * 2;
+    src = src >>> 1;
+  }
+  return res;
+}
+
+/** Этап 12.6: динамические такты DIVU/DIVS (GPGX UseDivuCycles/UseDivsCycles). */
+function _divCycles(signed: boolean, dividend: number, divisor: number): number {
+  if (!signed) {
+    const q = Math.floor(dividend / divisor);
+    if (q > 0xffff) return 10;
+    let dst = dividend >>> 0;
+    let src = ((divisor & 0xffff) << 16) >>> 0;
+    let mcycles = 76;
+    for (let i = 0; i < 15; i++) {
+      if ((dst | 0) < 0) {
+        dst = ((dst << 1) >>> 0) - src >>> 0;
+      } else {
+        dst = (dst << 1) >>> 0;
+        mcycles += 4;
+        if (dst >= src) {
+          dst = (dst - src) >>> 0;
+          mcycles -= 2;
+        }
+      }
+    }
+    return mcycles;
+  }
+  let mcycles = 12;
+  if (dividend < 0) mcycles += 2;
+  const ad = Math.abs(dividend);
+  const as = Math.abs(divisor);
+  if (Math.floor(ad / 65536) < as) {
+    let q = Math.floor(ad / as);
+    mcycles += 110;
+    if (divisor >= 0) {
+      if (dividend >= 0) mcycles -= 2;
+      else mcycles += 2;
+    }
+    for (let i = 0; i < 15; i++) {
+      q = Math.floor(q / 2);
+      if ((q & 1) === 0) mcycles += 2;
+    }
+  } else {
+    mcycles += 4;
+  }
+  return mcycles;
+}
 `;
 
 export interface M68kTsBackendOptions {
@@ -468,6 +523,8 @@ export interface M68kCoreState {
   ssp: number;
   steps: number;
   cycles: number;
+  /** Этап 12.6: порог bus-refresh (GPGX: +2 такта при пересечении, новый порог = cycles + 128). */
+  refreshCycles: number;
   halted: boolean;
   stopReason: string | null;
 }
@@ -487,6 +544,7 @@ export function createM68kCoreState(overrides: Partial<M68kCoreState> = {}): M68
     ssp: 0,
     steps: 0,
     cycles: 0,
+    refreshCycles: 62,
     halted: false,
     stopReason: null,
     ...overrides,
@@ -546,6 +604,9 @@ ${body.join("\n")}
     const lines: string[] = [];
     const addr = hex(inst.address);
     const header = `      case ${addr}: { // ${inst.text}`;
+    lines.push(
+      "if (state.cycles >= state.refreshCycles) { state.refreshCycles = state.cycles + 128; state.cycles += 2; }",
+    );
     lines.push(`state.pc = ${hex(inst.nextAddress)};`);
     this.emitBody(inst, lines);
     const filtered = lines.filter((line) => line.length > 0);
@@ -555,6 +616,31 @@ ${body.join("\n")}
   private addCycles(lines: string[], expr: string | number): void {
     if (typeof expr === "number") lines.push(`state.cycles += ${expr};`);
     else lines.push(`state.cycles += ${expr};`);
+  }
+
+  /** Такты EA (word/long) по таблице MC68000 — для динамических MUL/DIV/CHK/битовых. */
+  private eaTime(ea: M68kIrEa, size: 2 | 4 = 2): number {
+    switch (ea.kind) {
+      case "dreg":
+      case "areg":
+        return 0;
+      case "ind":
+      case "postinc":
+        return 4;
+      case "predec":
+        return 6;
+      case "disp":
+      case "absw":
+      case "pcdisp":
+        return size === 4 ? 12 : 8;
+      case "indexed":
+      case "pcindexed":
+        return size === 4 ? 14 : 10;
+      case "absl":
+        return size === 4 ? 16 : 12;
+      case "imm":
+        return size === 4 ? 8 : 4;
+    }
   }
 
   private halt(lines: string[], reason: string): void {
@@ -811,7 +897,7 @@ ${body.join("\n")}
         }
         lines.push(`state.d[${reg}] = ${result};`);
         lines.push(`_setLogicFlags(state, ${result}, 4);`);
-        this.addCycles(lines, inst.cycles);
+        lines.push(`state.cycles += ${this.eaTime(inst.src)} + _mulCycles(${inst.signed}, ${raw});`);
         return;
       }
       case "div": {
@@ -850,7 +936,7 @@ ${body.join("\n")}
           lines.push(`  _setFlag(state, 0x4, ((${q}) & 0xffff) === 0);`);
           lines.push("}");
         }
-        this.addCycles(lines, inst.cycles);
+        lines.push(`state.cycles += ${this.eaTime(inst.src)} + _divCycles(${inst.signed}, ${dividend}, ${divisor});`);
         return;
       }
       case "shift": {
@@ -875,7 +961,10 @@ ${body.join("\n")}
           const r = this.tmp("_r");
           lines.push(`const ${r} = _shiftValue(state, ${typeCode}, ${left}, state.d[${reg}], ${size}, ${count});`);
           lines.push(`state.d[${reg}] = ((state.d[${reg}] & ~${mask}) | (${r} & ${mask})) >>> 0;`);
-          lines.push(`state.cycles += 6 + 2 * ${count};`);
+          lines.push(`state.cycles += ${size === 4 ? 8 : 6} + 2 * ${count};`);
+          if (inst.countKind === "register") {
+            lines.push(`if (${count} !== 0 && state.cycles >= state.refreshCycles) state.refreshCycles += 128;`);
+          }
         }
         return;
       }
@@ -883,11 +972,13 @@ ${body.join("\n")}
         const res = this.resolveEa(inst.dst, 1, lines);
         const bitNumber =
           inst.dynamic && inst.bitReg !== undefined ? `(state.d[${inst.bitReg}] >>> 0)` : `${inst.bit ?? 0}`;
+        let dnBitName: string | null = null;
         if (res.kind === "d") {
           const reg = res.reg ?? 0;
           const bit = this.tmp("_bit");
           const value = this.tmp("_val");
           const old = this.tmp("_old");
+          dnBitName = bit;
           lines.push(`const ${bit} = (${bitNumber}) & 31;`);
           lines.push(`const ${value} = state.d[${reg}] >>> 0;`);
           lines.push(`const ${old} = (${value} >>> ${bit}) & 1;`);
@@ -907,6 +998,9 @@ ${body.join("\n")}
           else if (inst.operation === "bset") this.writeResolved(res, 1, `(${value}) | (1 << ${bit})`, lines);
         }
         this.addCycles(lines, inst.cycles);
+        if (dnBitName !== null && inst.operation !== "btst") {
+          lines.push(`if (${dnBitName} >= 16) state.cycles += 2;`);
+        }
         return;
       }
       case "moveToCcr": {
@@ -1076,6 +1170,7 @@ ${body.join("\n")}
         lines.push(`_setFlag(state, 0x8, ${value} < 0);`);
         lines.push(`if (${value} < 0 || ${value} > ${bound}) {`);
         this.addCycles(lines, inst.cycles);
+        lines.push(`  state.cycles += ${value} < 0 ? 30 : 28;`);
         lines.push("  state.stopReason = \"trap\"; state.halted = true;");
         lines.push("} else {");
         this.addCycles(lines, inst.cycles);
@@ -1096,7 +1191,7 @@ ${body.join("\n")}
           lines.push(`  state.pc = ${hex(inst.target)};`);
           this.addCycles(lines, 10);
           lines.push("} else {");
-          this.addCycles(lines, 8);
+          this.addCycles(lines, inst.width === "w" ? 12 : 8);
           lines.push("}");
         }
         return;
@@ -1105,14 +1200,15 @@ ${body.join("\n")}
         lines.push(`if (!_condition(state, ${inst.condition})) {`);
         lines.push(`  const _low = ((state.d[${inst.register}] & 0xffff) - 1) & 0xffff;`);
         lines.push(`  state.d[${inst.register}] = ((state.d[${inst.register}] & 0xffff0000) | _low) >>> 0;`);
-        lines.push(`  if (_low !== 0xffff) { state.pc = ${hex(inst.target)}; state.cycles += 12; } else { state.cycles += 8; }`);
-        lines.push("} else { state.cycles += 8; }");
+        lines.push(`  if (_low !== 0xffff) { state.pc = ${hex(inst.target)}; state.cycles += 10; } else { state.cycles += 14; }`);
+        lines.push("} else { state.cycles += 12; }");
         return;
       }
       case "scc": {
         lines.push(`const _ccv = _condition(state, ${inst.condition});`);
         this.writeOperand(inst.dst, 1, "_ccv ? 0xff : 0x00", lines);
         this.addCycles(lines, inst.cycles);
+        if (inst.dst.kind === "dreg") lines.push("if (_ccv) state.cycles += 2;");
         return;
       }
       case "jump": {

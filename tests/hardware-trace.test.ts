@@ -316,7 +316,7 @@ describe("Этап 9.5: HardwareTrace из встроенного эмулято
       frames: 3,
       steps: first.steps,
       cycles: first.cycles,
-      cyclesPerFrame: 127856,
+      cyclesPerFrame: 128006,
       region: "ntsc",
       audioSampleRate: 44100,
       stopReason: "frame-limit",

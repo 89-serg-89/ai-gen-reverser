@@ -312,24 +312,128 @@ function isDataAlterable(mode: number, reg: number): boolean {
   return mode !== 1 && !(mode === 7 && reg >= 2) && !(mode === 7 && reg === 4);
 }
 
-function eaModeCycles(mode: number): number {
+/** Число тактов расчёта эффективного адреса (и чтения/записи через него) MC68000. */
+function eaCycles(mode: number, reg: number, size: number): number {
+  let base = 0;
   switch (mode) {
     case 0:
     case 1:
-      return 0;
+      base = 0;
+      break;
     case 2:
     case 3:
-      return 4;
+      base = 4;
+      break;
     case 4:
-      return 6;
+      base = 6;
+      break;
     case 5:
+      base = 8;
+      break;
+    case 6:
+      base = 10;
+      break;
     case 7:
+      switch (reg) {
+        case 0:
+          base = 8;
+          break;
+        case 1:
+          base = 12;
+          break;
+        case 2:
+          base = 8;
+          break;
+        case 3:
+          base = 10;
+          break;
+        case 4:
+          base = 4;
+          break;
+        default:
+          base = 0;
+      }
+      break;
+    default:
+      base = 0;
+  }
+  // Длинный операнд в памяти/непосредственный требует дополнительного шинного цикла (4 такта).
+  if (size === 4 && mode >= 2) base += 4;
+  return base;
+}
+
+/** Запись в память: predecrement-адресация у MOVE на 2 такта дешевле чтения. */
+function eaWriteCycles(mode: number, reg: number, size: number): number {
+  const cycles = eaCycles(mode, reg, size);
+  return mode === 4 ? cycles - 2 : cycles;
+}
+
+/** Этап 12.6: такты LEA/PEA (официальная таблица MC68000: indexed — 12, abs.L — 12). */
+function leaCycles(mode: number, reg: number): number {
+  switch (mode) {
+    case 2:
+      return 4;
+    case 5:
       return 8;
     case 6:
-      return 10;
+      return 12;
+    case 7:
+      switch (reg) {
+        case 0:
+        case 2:
+          return 8;
+        case 1:
+        case 3:
+          return 12;
+        default:
+          return 0;
+      }
     default:
       return 0;
   }
+}
+
+/** Этап 12.6: такты управления JMP/JSR (JMP: (An)=8, d/abs.W/PC=10, abs.L=12, indexed=14). */
+function jumpCycles(mode: number, reg: number, isCall: boolean): number {
+  let base: number;
+  if (mode === 2) base = 8;
+  else if (mode === 5) base = 10;
+  else if (mode === 6) base = 14;
+  else if (mode === 7 && reg === 0) base = 10;
+  else if (mode === 7 && reg === 1) base = 12;
+  else if (mode === 7 && reg === 2) base = 10;
+  else if (mode === 7 && reg === 3) base = 14;
+  else base = 8;
+  return isCall ? base + 8 : base;
+}
+
+function isMemoryEaMode(mode: number, reg: number): boolean {
+  return (
+    mode === 2 ||
+    mode === 3 ||
+    mode === 4 ||
+    mode === 5 ||
+    mode === 6 ||
+    (mode === 7 && (reg === 0 || reg === 1 || reg === 2 || reg === 3))
+  );
+}
+
+/** Базовые такты ALU op<ea>,Dn (ADD/SUB/AND/OR): byte/word 4, long 6/8 для direct/imm. */
+function aluErBase(model: "add" | "cmp" | "logic", size: number, eaMode: number, eaReg: number): number {
+  if (size !== 4) return model === "cmp" ? 4 : 4;
+  if (model === "cmp") return 6;
+  if (model === "logic") return eaMode <= 1 || (eaMode === 7 && eaReg === 4) ? 8 : 6;
+  return eaMode <= 1 || (eaMode === 7 && eaReg === 4) ? 8 : 6;
+}
+
+/** Базовые такты ALU Dn,<M> без EA. */
+function aluReBase(operation: "add" | "sub" | "logic" | "eor", size: number): number {
+  if (operation === "eor") return size === 4 ? 12 : 8;
+  return size === 4 ? 12 : 8;
+}
+
+function eaModeCycles(mode: number): number {
+  return eaCycles(mode, 0, 2);
 }
 
 /** Дополнительные такты эффективного адреса (как в эмуляторе M68kState). */
@@ -646,7 +750,7 @@ class IrDecoder {
         mnemonic: `${entry.mnemonic}.${suffix}`,
         text: `${entry.mnemonic}.${suffix} #${hex(immediate & sizeMask(size), size * 2)}, ${this.eaText(dst)}`,
         size,
-        cycles: 8 + eaModeCycles(mode),
+      cycles: mode === 0 ? (entry.op === "cmp" ? (size === 4 ? 14 : 8) : (size === 4 ? 16 : 8)) : (entry.op === "cmp" ? (size === 4 ? 12 : 8) : (size === 4 ? 20 : 12)) + eaCycles(mode, reg, size),
       };
     }
 
@@ -678,7 +782,7 @@ class IrDecoder {
         mnemonic: `movep.${suffix}`,
         text,
         size,
-        cycles: 16,
+        cycles: size === 4 ? 24 : 16,
       };
     }
 
@@ -701,7 +805,12 @@ class IrDecoder {
         mnemonic: bitOperation,
         text: `${bitOperation} d${bitReg}, ${this.eaText(dst)}`,
         size: 1,
-        cycles: 6 + (dst.kind === "dreg" ? 0 : 4),
+        cycles:
+          dst.kind === "dreg"
+            ? bitOperation === "bclr"
+              ? 8
+              : 6
+            : (bitOperation === "btst" ? 4 : 8) + eaCycles(mode, eaReg, 1),
       };
     }
     const bit = this.fetch16();
@@ -715,7 +824,12 @@ class IrDecoder {
       mnemonic: bitOperation,
       text: `${bitOperation} #${hex(bit & (dst.kind === "dreg" ? 31 : 7), 2)}, ${this.eaText(dst)}`,
       size: 1,
-      cycles: dst.kind === "dreg" ? 6 : 8 + eaModeCycles(eaMode),
+      cycles:
+        dst.kind === "dreg"
+          ? bitOperation === "bclr"
+            ? 12
+            : 10
+          : (bitOperation === "btst" ? 8 : 12) + eaCycles(eaMode, eaReg, 1),
     };
   }
 
@@ -740,7 +854,7 @@ class IrDecoder {
         mnemonic: `movea.${suffix}`,
         text: `movea.${suffix} ${this.eaText(src)}, a${destReg}`,
         size,
-        cycles: 4 + eaModeCycles(srcMode),
+        cycles: 4 + eaCycles(srcMode, srcReg, size),
       };
     }
     if (!isDataAlterable(destMode, destReg)) {
@@ -758,11 +872,13 @@ class IrDecoder {
       mnemonic: `move.${suffix}`,
       text: `move.${suffix} ${this.eaText(src)}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(srcMode) + eaModeCycles(destMode),
+      cycles:
+        4 + eaCycles(srcMode, srcReg, size) + eaWriteCycles(destMode, destReg, size),
     };
   }
 
   private decodeMoveq(op: number, sizeBox: { value: M68kIrSize }): DecodedInstruction {
+    if ((op & 0x0100) !== 0) throw new IrDecodeFailure(`invalid MOVEQ encoding ${hex(op, 4)}`);
     const reg = (op >> 9) & 7;
     const raw = op & 0xff;
     const immediate = signExtend8(raw) >>> 0;
@@ -793,7 +909,7 @@ class IrDecoder {
         mnemonic: "chk.w",
         text: `chk.w ${this.eaText(src)}, d${reg}`,
         size: 2,
-        cycles: 10 + eaModeCycles(mode),
+        cycles: 10 + eaCycles(mode, eaReg, 2),
       };
     }
     if ((op & 0xffc0) === 0x40c0) {
@@ -808,7 +924,7 @@ class IrDecoder {
         mnemonic: "move.w",
         text: `move.w sr, ${this.eaText(dst)}`,
         size: 2,
-        cycles: 6 + eaModeCycles(mode),
+        cycles: mode === 0 ? 6 : 8 + eaCycles(mode, reg, 2),
       };
     }
     if ((op & 0xffc0) === 0x44c0) {
@@ -822,7 +938,7 @@ class IrDecoder {
         mnemonic: "move.w",
         text: `move.w ${this.eaText(src)}, ccr`,
         size: 2,
-        cycles: 12 + eaModeCycles(mode),
+        cycles: 12 + eaCycles(mode, reg, 2),
       };
     }
     if ((op & 0xffc0) === 0x46c0) {
@@ -836,7 +952,7 @@ class IrDecoder {
         mnemonic: "move.w",
         text: `move.w ${this.eaText(src)}, sr`,
         size: 2,
-        cycles: 12 + eaModeCycles(mode),
+        cycles: 12 + eaCycles(mode, reg, 2),
       };
     }
     if ((op & 0xfff8) === 0x4e50) {
@@ -956,7 +1072,7 @@ class IrDecoder {
         mnemonic: isCall ? "jsr" : "jmp",
         text: `${isCall ? "jsr" : "jmp"} ${this.eaText(target)}`,
         size: 4,
-        cycles: isCall ? 16 : 8,
+        cycles: jumpCycles(mode, reg, isCall),
       };
     }
     if ((op & 0xfff8) === 0x4880) {
@@ -1000,7 +1116,11 @@ class IrDecoder {
       const ea = this.decodeEa(mode, reg, size);
       const count = popcount16(mask);
       const suffix = size === 4 ? "l" : "w";
-      const cycles = toMemory ? 8 + count * 4 : 12 + count * 4;
+      // MOVEM.W: 4 такта/регистр; MOVEM.L: 8 тактов/регистр (длинное слово — 2 шинных цикла).
+      const perRegister = size === 4 ? 8 : 4;
+      const cycles = toMemory
+        ? (mode === 4 ? 8 : 4 + eaCycles(mode, reg, 2)) + count * perRegister
+        : 8 + eaCycles(mode, reg, 2) + count * perRegister;
       return {
         kind: "movem",
         direction: toMemory ? "toMemory" : "fromMemory",
@@ -1041,7 +1161,7 @@ class IrDecoder {
         mnemonic: "pea",
         text: `pea ${this.eaText(src)}`,
         size: 4,
-        cycles: 12 + eaModeCycles(mode),
+        cycles: 8 + leaCycles(mode, reg),
       };
     }
     if ((op & 0xf1c0) === 0x41c0) {
@@ -1060,7 +1180,7 @@ class IrDecoder {
         mnemonic: "lea",
         text: `lea ${this.eaText(src)}, a${areg}`,
         size: 4,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: leaCycles(mode, reg),
       };
     }
     if ((op & 0xff00) === 0x4a00 && (op & 0x00c0) !== 0x00c0) {
@@ -1079,7 +1199,7 @@ class IrDecoder {
         mnemonic: `tst.${sizeSuffix(size)}`,
         text: `tst.${sizeSuffix(size)} ${this.eaText(dst)}`,
         size,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: 4 + eaCycles(mode, reg, size),
       };
     }
     if ((op & 0xffc0) === 0x4ac0) {
@@ -1098,7 +1218,7 @@ class IrDecoder {
         mnemonic: "tas",
         text: `tas ${this.eaText(dst)}`,
         size: 1,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: dst.kind === "dreg" ? 4 : 10 + eaCycles(mode, reg, 1),
       };
     }
     if ((op & 0xffc0) === 0x4800) {
@@ -1116,7 +1236,7 @@ class IrDecoder {
         mnemonic: "nbcd",
         text: `nbcd ${this.eaText(dst)}`,
         size: 1,
-        cycles: 6 + eaModeCycles(mode),
+        cycles: dst.kind === "dreg" ? 6 : 8 + eaCycles(mode, reg, 1),
       };
     }
     const group4 = op & 0xff00;
@@ -1139,7 +1259,7 @@ class IrDecoder {
         mnemonic: `${operation}.${sizeSuffix(size)}`,
         text: `${operation}.${sizeSuffix(size)} ${this.eaText(dst)}`,
         size,
-        cycles: 6 + eaModeCycles(mode),
+        cycles: mode === 0 ? (size === 4 ? 6 : 4) : (size === 4 ? 12 : 8) + eaCycles(mode, reg, size),
       };
     }
     throw new IrDecodeFailure(`group 4 opcode ${hex(op, 4)}`);
@@ -1165,7 +1285,7 @@ class IrDecoder {
           mnemonic: name,
           text: `${name} d${reg}, ${hex(target)}`,
           size: 2,
-          cycles: 8,
+          cycles: 12,
         };
       }
       if (mode === 1 || (mode === 7 && reg >= 2)) {
@@ -1180,7 +1300,7 @@ class IrDecoder {
         mnemonic: name,
         text: `${name} ${this.eaText(dst)}`,
         size: 1,
-        cycles: 6 + eaModeCycles(mode),
+        cycles: mode === 0 ? 6 : 8 + eaCycles(mode, reg, 1),
       };
     }
 
@@ -1217,7 +1337,7 @@ class IrDecoder {
       mnemonic: `${name}.${sizeSuffix(size)}`,
       text: `${name}.${sizeSuffix(size)} #${data}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(mode),
+      cycles: mode === 0 ? (size === 4 ? 8 : 4) : (size === 4 ? 12 : 8) + eaCycles(mode, reg, size),
     };
   }
 
@@ -1268,7 +1388,8 @@ class IrDecoder {
       mnemonic: `b${CONDITION_NAMES[cc]}.${width}`,
       text: `b${CONDITION_NAMES[cc]}.${width} ${hex(target)}`,
       size: 2,
-      cycles: 8,
+      // Взятый переход (для невзятых бэкенды вычитают/добавляют 2 такта по ширине).
+      cycles: 10,
     };
   }
 
@@ -1290,7 +1411,7 @@ class IrDecoder {
           ? `${operation} d${srcReg}, d${dstReg}`
           : `${operation} -(a${srcReg}), -(a${dstReg})`,
       size: 1,
-      cycles: 6 + (eaMode === "register" ? 0 : 8),
+      cycles: eaMode === "register" ? 6 : 18,
     };
   }
 
@@ -1312,7 +1433,7 @@ class IrDecoder {
         mnemonic: signed ? "divs.w" : "divu.w",
         text: `${signed ? "divs.w" : "divu.w"} ${this.eaText(src)}, d${reg}`,
         size: 2,
-        cycles: (signed ? 154 : 140) + eaModeCycles(mode),
+        cycles: (signed ? 122 : 76) + eaCycles(mode, eaReg, 2),
       };
     }
     const direction = (opmode & 4) !== 0;
@@ -1330,7 +1451,7 @@ class IrDecoder {
         mnemonic: `or.${sizeSuffix(size)}`,
         text: `or.${sizeSuffix(size)} ${this.eaText(src)}, d${reg}`,
         size,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: aluErBase("logic", size, mode, eaReg) + eaCycles(mode, eaReg, size),
       };
     }
     if (!isDataAlterable(mode, eaReg)) throw new IrDecodeFailure("OR with invalid destination");
@@ -1343,7 +1464,7 @@ class IrDecoder {
       mnemonic: `or.${sizeSuffix(size)}`,
       text: `or.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(mode),
+      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase("logic", size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1367,7 +1488,7 @@ class IrDecoder {
         mnemonic: `${isSub ? "suba" : "adda"}.${size === 2 ? "w" : "l"}`,
         text: `${isSub ? "suba" : "adda"}.${size === 2 ? "w" : "l"} ${this.eaText(src)}, a${reg}`,
         size,
-        cycles: 8 + eaModeCycles(mode),
+        cycles: (size === 4 ? (mode <= 1 || (mode === 7 && eaReg === 4) ? 8 : 6) : 8) + eaCycles(mode, eaReg, size),
       };
     }
 
@@ -1391,7 +1512,14 @@ class IrDecoder {
             ? `${opName}.${sizeSuffix(size)} d${srcReg}, d${dstReg}`
             : `${opName}.${sizeSuffix(size)} -(a${srcReg}), -(a${dstReg})`,
         size,
-        cycles: 4 + (eaMode === "register" ? 0 : 8),
+        cycles:
+          eaMode === "register"
+            ? size === 4
+              ? 8
+              : 4
+            : size === 4
+              ? 30
+              : 18,
       };
     }
 
@@ -1409,7 +1537,7 @@ class IrDecoder {
         mnemonic: `${name}.${sizeSuffix(size)}`,
         text: `${name}.${sizeSuffix(size)} ${this.eaText(src)}, d${reg}`,
         size,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: aluErBase("add", size, mode, eaReg) + eaCycles(mode, eaReg, size),
       };
     }
     if (!isDataAlterable(mode, eaReg)) throw new IrDecodeFailure(`${name} with invalid destination`);
@@ -1422,7 +1550,7 @@ class IrDecoder {
       mnemonic: `${name}.${sizeSuffix(size)}`,
       text: `${name}.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(mode),
+      cycles: mode === 0 ? aluErBase("add", size, 0, eaReg) : aluReBase("add", size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1444,7 +1572,7 @@ class IrDecoder {
         mnemonic: `cmpa.${size === 2 ? "w" : "l"}`,
         text: `cmpa.${size === 2 ? "w" : "l"} ${this.eaText(src)}, a${reg}`,
         size,
-        cycles: 6 + eaModeCycles(mode),
+        cycles: 6 + eaCycles(mode, eaReg, size),
       };
     }
 
@@ -1463,7 +1591,7 @@ class IrDecoder {
         mnemonic: `cmp.${sizeSuffix(size)}`,
         text: `cmp.${sizeSuffix(size)} ${this.eaText(src)}, d${reg}`,
         size,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: aluErBase("cmp", size, mode, eaReg) + eaCycles(mode, eaReg, size),
       };
     }
     if (mode === 1) {
@@ -1474,7 +1602,7 @@ class IrDecoder {
         mnemonic: `cmpm.${sizeSuffix(size)}`,
         text: `cmpm.${sizeSuffix(size)} (a${eaReg})+, (a${reg})+`,
         size,
-        cycles: 12,
+        cycles: size === 4 ? 20 : 12,
       };
     }
     if (!isDataAlterable(mode, eaReg)) throw new IrDecodeFailure("EOR with invalid destination");
@@ -1487,7 +1615,7 @@ class IrDecoder {
       mnemonic: `eor.${sizeSuffix(size)}`,
       text: `eor.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(mode),
+      cycles: mode === 0 ? (size === 4 ? 8 : 4) : aluReBase("eor", size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1551,7 +1679,7 @@ class IrDecoder {
         mnemonic: signed ? "muls.w" : "mulu.w",
         text: `${signed ? "muls.w" : "mulu.w"} ${this.eaText(src)}, d${reg}`,
         size: 2,
-        cycles: (signed ? 70 : 38) + eaModeCycles(mode),
+        cycles: 38 + eaCycles(mode, eaReg, 2),
       };
     }
     const direction = (opmode & 4) !== 0;
@@ -1569,7 +1697,7 @@ class IrDecoder {
         mnemonic: `and.${sizeSuffix(size)}`,
         text: `and.${sizeSuffix(size)} ${this.eaText(src)}, d${reg}`,
         size,
-        cycles: 4 + eaModeCycles(mode),
+        cycles: aluErBase("logic", size, mode, eaReg) + eaCycles(mode, eaReg, size),
       };
     }
     if (!isDataAlterable(mode, eaReg)) throw new IrDecodeFailure("AND with invalid destination");
@@ -1582,7 +1710,7 @@ class IrDecoder {
       mnemonic: `and.${sizeSuffix(size)}`,
       text: `and.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: 4 + eaModeCycles(mode),
+      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase("logic", size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1611,7 +1739,7 @@ class IrDecoder {
         mnemonic: `${type}${direction === "left" ? "l" : "r"}.w`,
         text: `${type}${direction === "left" ? "l" : "r"}.w ${this.eaText(dst)}`,
         size: 2,
-        cycles: 8 + eaModeCycles(mode),
+        cycles: 8 + eaCycles(mode, reg, 2),
       };
     }
     const countField = (op >> 9) & 7;
@@ -1637,7 +1765,7 @@ class IrDecoder {
         mnemonic: `${type}${direction === "left" ? "l" : "r"}.${sizeSuffix(size)}`,
         text: `${type}${direction === "left" ? "l" : "r"}.${sizeSuffix(size)} d${countField}, d${reg}`,
         size,
-        cycles: 6,
+        cycles: size === 4 ? 8 : 6,
       };
     }
     const count = countField === 0 ? 8 : countField;
@@ -1652,7 +1780,7 @@ class IrDecoder {
       mnemonic: `${type}${direction === "left" ? "l" : "r"}.${sizeSuffix(size)}`,
       text: `${type}${direction === "left" ? "l" : "r"}.${sizeSuffix(size)} #${count}, d${reg}`,
       size,
-      cycles: 6 + 2 * count,
+      cycles: (size === 4 ? 8 : 6) + 2 * count,
     };
   }
 }

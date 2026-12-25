@@ -224,7 +224,7 @@ describe("Этап 12.2: звуковое железо Runtime и реэкспо
     expect(new core.Ym2612().summary().writes).toBe(0);
     expect(new core.Sn76489().summary().writes).toBe(0);
     expect(GENESIS_DEFAULT_AUDIO_SAMPLE_RATE).toBe(44100);
-    expect(GENESIS_DEFAULT_CYCLES_PER_FRAME).toBe(127856);
+    expect(GENESIS_DEFAULT_CYCLES_PER_FRAME).toBe(128006);
     expect(GENESIS_M68K_CLOCK_HZ).toBeCloseTo(53693175 / 7, 6);
   });
 
@@ -275,7 +275,7 @@ describe("Этап 12.2: звуковое железо Runtime и реэкспо
   it("конструктор проверяет параметры и учитывает аргументы по умолчанию", () => {
     const defaults = new GenesisAudioHardware();
     expect(defaults.sampleRate).toBe(44100);
-    expect(defaults.cyclesPerFrame).toBe(127856);
+    expect(defaults.cyclesPerFrame).toBe(128006);
     expect(defaults.captureAudio).toBe(false);
     expect(defaults.renderAudio).toBe(false);
     expect(defaults.summary().pendingCommands).toBe(0);
@@ -444,9 +444,17 @@ describe("Этап 12.2: команды железному тракту", () => 
     hardware.schedule(psgToneCommands(5));
     const block = hardware.renderBlock(60);
     expect(block.left.length).toBe(60);
-    expect(Array.from(block.left.slice(0, 5)).every((v) => v === 0)).toBe(true);
-    expect(Array.from(block.right.slice(0, 5)).every((v) => v === 0)).toBe(true);
-    expect(block.left.slice(6).some((v) => Math.abs(v) > 0.01)).toBe(true);
+    // Этап 12.6: YM2612 DAC ladder даёт постоянный DC-сдвиг (+768), поэтому «тишина» — это
+    // экспоненциально спадающий после HP-фильтра baseline, а не нули.
+    const baseLeft = block.left[0]!;
+    const baseRight = block.right[0]!;
+    expect(baseLeft).toBeGreaterThan(0.02);
+    expect(Math.abs(baseLeft - baseRight)).toBeLessThan(0.001);
+    // HP-фильтр (14 Гц) экспоненциально спадает от +768/32768; до команды PSG значения положительны и убывают.
+    expect(Array.from(block.left.slice(0, 5)).every((v, i, arr) => v > 0 && (i === 0 || v < arr[i - 1]!))).toBe(true);
+    expect(Array.from(block.right.slice(0, 5)).every((v, i, arr) => v > 0 && (i === 0 || v < arr[i - 1]!))).toBe(true);
+    expect(block.left[5]).toBeGreaterThan(baseLeft * 2);
+    expect(block.left.slice(6).some((v) => Math.abs(v - baseLeft) > 0.01)).toBe(true);
     expect(hardware.generatedSamples).toBe(60);
     expect(hardware.hasPendingCommands()).toBe(false);
     expect(hardware.lastLeft).not.toBe(0);
@@ -591,7 +599,8 @@ describe("Этап 12.2: AudioWorklet (YM2612 + PSG + DAC, запись PCM)", (
       offset += size;
     }
     expect(left.slice(10).some((v) => Math.abs(v) > 0.005)).toBe(true);
-    expect(left.slice(0, 4).every((v) => v === 0)).toBe(true);
+    // Этап 12.6: baseline — DC ladder YM2612 после HP (не нули), до команды PSG на 5-м сэмпле затухает.
+    expect(left.slice(0, 4).every((v, i, arr) => v > 0 && (i === 0 || v < arr[i - 1]!))).toBe(true);
     expect(right.every((v) => Number.isFinite(v))).toBe(true);
 
     processor.port.onmessage({ data: { type: "capture", id: 9 } });
@@ -655,12 +664,14 @@ describe("Этап 12.2: AudioWorklet (YM2612 + PSG + DAC, запись PCM)", (
     const outL1 = new Float32Array(128);
     const outR1 = new Float32Array(128);
     processor.process([], [[outL1, outR1]]);
-    expect(outL1.every((v) => v === 0)).toBe(true);
+    // До команды PSG (atSample=130) блок — только DC ladder baseline (спад HP).
+    expect(outL1.every((v, i) => v > 0 && (i === 0 || v <= outL1[i - 1]!))).toBe(true);
+    expect(outL1[0]).toBeGreaterThan(0.02);
     const outL2 = new Float32Array(128);
     const outR2 = new Float32Array(128);
     processor.process([], [[outL2, outR2]]);
-    expect(outL2.slice(0, 2).every((v) => v === 0)).toBe(true);
-    expect(outL2.slice(3).some((v) => Math.abs(v) > 0.005)).toBe(true);
+    expect(outL2.slice(0, 2).every((v) => v > 0 && v <= outL1[outL1.length - 1]!)).toBe(true);
+    expect(outL2.slice(3).some((v) => Math.abs(v) > 0.01)).toBe(true);
     expect(harness.messages).toContainEqual({ type: "scheduled", id: 10, pending: 4 });
 
     processor.port.onmessage({ data: { type: "clear-capture", id: 11 } });

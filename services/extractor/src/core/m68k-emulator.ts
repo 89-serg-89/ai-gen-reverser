@@ -243,7 +243,7 @@ export interface EmulatorOptions {
   sentinelReturn?: boolean;
   /** Этап 7.5: пошагово-покадровый режим — остановиться после maxFrames кадров. */
   maxFrames?: number;
-  /** Этап 7.5: приблизительное число тактов на кадр (по умолчанию 127856 — NTSC 60 Гц). */
+  /** Этап 7.5: приблизительное число тактов на кадр (по умолчанию cyclesPerFrameForRegion(vdpRegion): 128006 NTSC / 152923 PAL). */
   cyclesPerFrame?: number;
   /** Этап 7.5: инъекция состояния контроллеров по кадрам (индекс = номер кадра). */
   inputFrames?: EmulatorInputFrame[];

@@ -9,6 +9,7 @@ import { z } from "zod";
 import { canonicalJson, sha256Hex } from "@ai-gen-reverser/contracts/content-hash.js";
 import { hardwareTraceSourceSchema, type HardwareTrace } from "./hardware-trace.js";
 import { runM68kEmulator, type EmulatorInputFrame } from "./m68k-emulator.js";
+import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
 import { GenesisVdp, VDP_REG, bytesToBase64, vdpColorToRgb, type VdpRegion } from "./vdp.js";
 
 export const VDP_ASSETS_SCHEMA_VERSION = 1 as const;
@@ -1902,7 +1903,7 @@ export function extractVdpAssetsFromRom(rom: Uint8Array, options: VdpAssetsRomOp
   const frames = intInRange(options.frames, DEFAULT_VDP_ASSETS_FRAMES, 1, MAX_VDP_ASSETS_FRAMES, "frames");
   const region: VdpRegion = options.region ?? "ntsc";
   if (region !== "ntsc" && region !== "pal") throw new VdpAssetsError("region must be 'ntsc' or 'pal'");
-  const cyclesPerFrame = options.cyclesPerFrame ?? 127856;
+  const cyclesPerFrame = options.cyclesPerFrame ?? cyclesPerFrameForRegion(region);
   if (!Number.isInteger(cyclesPerFrame) || cyclesPerFrame < 1) {
     throw new VdpAssetsError("cyclesPerFrame must be a positive integer");
   }

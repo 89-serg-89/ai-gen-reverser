@@ -28,7 +28,7 @@ export interface GenesisSoundOptions {
   captureAudio?: boolean;
   /** Тактовая частота YM2612 (по умолчанию 7 670 453 Гц). */
   ymClockHz?: number;
-  /** Тактов M68k на кадр (для покадровой синхронизации; по умолчанию 127856). */
+  /** Тактов M68k на кадр (для покадровой синхронизации; по умолчанию 128006 — сетка GPGX NTSC). */
   cyclesPerFrame?: number;
   /** Этап 10.4: трассировка чтений ROM через банковое окно Z80 (для sound-map). */
   soundTrace?: boolean | SoundTraceOptions;
@@ -293,13 +293,13 @@ export class GenesisSound implements Z80Bus {
       return;
     }
     if (a === 0x6000) {
-      this.bank = (this.bank & 0x100) | v;
+      // Этап 12.6: банк-регистр Z80 — 9-битный сдвиговый регистр (Sega Technical Overview):
+      // каждая запись сдвигает в него бит 0 данных, 9 записей LSB-first задают банк.
+      this.bank = ((this.bank >> 1) | ((v & 1) << 8)) & 0x1ff;
       if (this.soundTrace) this.soundTrace.bankWrites++;
       return;
     }
     if (a === 0x6001) {
-      this.bank = (this.bank & 0xff) | ((v & 1) << 8);
-      if (this.soundTrace) this.soundTrace.bankWrites++;
       return;
     }
     if (a >= 0x4000 && a <= 0x4003) {

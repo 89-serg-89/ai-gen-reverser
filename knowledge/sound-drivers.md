@@ -59,7 +59,7 @@ without `compression`, heuristic Kosinski probing runs only when `size` is omitt
 | `0x4001`       | YM2612 port 0 data register                              |
 | `0x4002`       | YM2612 port 1 address register (usually DAC / ch6 FM)   |
 | `0x4003`       | YM2612 port 1 data register                              |
-| `0x6000`       | Z80 bank register (32 KB ROM window at `0x8000`)         |
+| `0x6000`       | Z80 bank register (9-битный сдвиговый: каждая запись сдвигает бит 0 данных в bit 8; 32 KB ROM window at `0x8000`) |
 | `0x7F11`       | SN76489 PSG write (3 square channels + noise)            |
 | `0x8000-0xFFFF`| Banked 32 KB window into 68k ROM                         |
 

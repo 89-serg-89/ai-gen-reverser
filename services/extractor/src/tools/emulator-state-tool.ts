@@ -275,7 +275,7 @@ export class EmulatorStateTool implements Tool {
       cyclesPerFrame: {
         type: "number",
         description:
-          "Этап 7.5/12.3: тактов на кадр; по умолчанию cyclesPerFrameForRegion(vdpRegion) — 127856 для NTSC / 152744 для PAL",
+          "Этап 7.5/12.6: тактов на кадр; по умолчанию cyclesPerFrameForRegion(vdpRegion) — 128006 для NTSC / 152923 для PAL (точная сетка GPGX)",
       },
       inputFrames: {
         type: "array",

@@ -25,6 +25,7 @@ import { runOracle, type OracleRunOptions, type OracleRunResult } from "./headle
 import {
   collectUnsupportedInputButtons,
   compareFrameDigests,
+  diffAudioPcm,
   diffRamBytes,
   retropadMaskToGenesisControllerByte,
   type RamBytesDiff,
@@ -47,6 +48,22 @@ export const STEPS_PER_EQUIVALENCE_FRAME = 250_000;
 export const DEFAULT_EQUIVALENCE_MAX_RAM_DIFF_RANGES = 64;
 export const MAX_EQUIVALENCE_SCRIPTS = 16;
 export const DEFAULT_EQUIVALENCE_AUDIO_SAMPLE_RATE = 44100;
+
+/**
+ * Этап 12.6: объективные допуски аудио-эквивалентности. Звук HLE — детерминированная
+ * sample-based модель YM2612/SN76489/DAC, поэтому побайтовое равенство PCM с оракулом
+ * не является критерием: сравниваются частота, число кадров, RMS, огибающая по кадрам
+ * и кросс-корреляция формы с выравниванием по лагу. SHA-256 остаётся диагностикой.
+ */
+export const EQUIVALENCE_AUDIO_TOLERANCE = {
+  framesRelative: 0.005,
+  framesMinSlack: 2,
+  rmsRatioMin: 0.6,
+  rmsRatioMax: 1.6,
+  envelopeCorrelationMin: 0.5,
+  lagCorrelationMin: 0.5,
+  silenceRmsThreshold: 1,
+} as const;
 
 const sha256Pattern = /^[0-9a-f]{64}$/;
 
@@ -161,11 +178,54 @@ export interface EquivalenceAudioSide {
   sha256: string;
 }
 
+export interface EquivalenceAudioToleranceReport {
+  framesRelative: number;
+  framesMinSlack: number;
+  rmsRatioMin: number;
+  rmsRatioMax: number;
+  envelopeCorrelationMin: number;
+  lagCorrelationMin: number;
+  silenceRmsThreshold: number;
+}
+
+export interface EquivalenceAudioEnvelopeReport {
+  /** Число видеокадров (бакетов) в огибающей. */
+  frames: number;
+  correlation: number;
+  firstAudibleFrame: {
+    oracle: number | null;
+    hle: number | null;
+  };
+}
+
+export interface EquivalenceAudioAlignmentReport {
+  bestLagSamples: number;
+  correlation: number;
+  windowStartSample: number;
+  windowFrames: number;
+}
+
+export interface EquivalenceAudioMetricsReport {
+  comparedFrames: number;
+  /** RMS в единицах Int16-сэмплов (LPCM), усреднённый по обоим каналам. */
+  rmsOracle: number;
+  rmsHle: number;
+  rmsRatio: number;
+  maxAbsDelta: number;
+  meanAbsDelta: number;
+  envelope: EquivalenceAudioEnvelopeReport;
+  alignment: EquivalenceAudioAlignmentReport;
+}
+
 export interface EquivalenceAudioReport {
   oracle: EquivalenceAudioSide;
   hle: EquivalenceAudioSide;
   equal: boolean;
   framesRatio: number;
+  tolerance: EquivalenceAudioToleranceReport;
+  metrics: EquivalenceAudioMetricsReport;
+  /** Причины, по которым `equal = false` (пусто при эквивалентном аудио). */
+  reasons: string[];
 }
 
 export interface EquivalenceFallbackReport {
@@ -580,11 +640,87 @@ function compareRamReport(
   };
 }
 
+function readPcmInt16Le(bytes: Uint8Array, offset: number): number {
+  const low = bytes[offset] ?? 0;
+  const high = bytes[offset + 1] ?? 0;
+  return (((low | (high << 8)) << 16) >> 16);
+}
+
+function decodeOracleAudioPcm(audio: OracleRunResult["audio"]): Uint8Array {
+  if (!audio.wavBase64) {
+    throw new EquivalenceBenchError("includeAudio requires oracle WAV PCM (includeAudioWav: true)");
+  }
+  const wav = Buffer.from(audio.wavBase64, "base64");
+  if (wav.length < 44) throw new EquivalenceBenchError(`oracle WAV is too short (${wav.length} bytes)`);
+  if (wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") {
+    throw new EquivalenceBenchError("oracle WAV has invalid RIFF/WAVE header");
+  }
+  if (wav.toString("ascii", 36, 40) !== "data") {
+    throw new EquivalenceBenchError("oracle WAV has no data chunk at offset 36");
+  }
+  const dataBytes = wav.readUInt32LE(40);
+  if (wav.length < 44 + dataBytes) {
+    throw new EquivalenceBenchError(`oracle WAV truncated: expected ${44 + dataBytes} bytes, got ${wav.length}`);
+  }
+  if (dataBytes !== audio.bytes) {
+    throw new EquivalenceBenchError(`oracle WAV PCM ${dataBytes} bytes != reported ${audio.bytes}`);
+  }
+  return new Uint8Array(wav.buffer, wav.byteOffset + 44, dataBytes);
+}
+
+function computeRmsEnvelope(pcm: Uint8Array, videoFrames: number): number[] {
+  const totalFrames = Math.floor(pcm.length / 4);
+  const buckets = Math.max(1, videoFrames);
+  const envelope: number[] = [];
+  for (let bucket = 0; bucket < buckets; bucket++) {
+    const start = Math.floor((bucket * totalFrames) / buckets);
+    const end = Math.floor(((bucket + 1) * totalFrames) / buckets);
+    let sumSq = 0;
+    let count = 0;
+    for (let frame = start; frame < end; frame++) {
+      const offset = frame * 4;
+      const left = readPcmInt16Le(pcm, offset);
+      const right = readPcmInt16Le(pcm, offset + 2);
+      sumSq += left * left + right * right;
+      count += 2;
+    }
+    envelope.push(count > 0 ? Math.sqrt(sumSq / count) : 0);
+  }
+  return envelope;
+}
+
+function pearsonCorrelation(a: readonly number[], b: readonly number[]): number {
+  const length = Math.min(a.length, b.length);
+  if (length === 0) return 0;
+  let meanA = 0;
+  let meanB = 0;
+  for (let index = 0; index < length; index++) {
+    meanA += a[index]!;
+    meanB += b[index]!;
+  }
+  meanA /= length;
+  meanB /= length;
+  let sumAB = 0;
+  let sumAA = 0;
+  let sumBB = 0;
+  for (let index = 0; index < length; index++) {
+    const da = a[index]! - meanA;
+    const db = b[index]! - meanB;
+    sumAB += da * db;
+    sumAA += da * da;
+    sumBB += db * db;
+  }
+  if (sumAA <= 0 || sumBB <= 0) return 0;
+  return sumAB / Math.sqrt(sumAA * sumBB);
+}
+
 function buildAudioReport(
   oracle: OracleRunResult["audio"],
   hle: M68kHleRunResult["audio"],
+  videoFrames: number,
 ): EquivalenceAudioReport | null {
   if (!hle) return null;
+  const tolerance: EquivalenceAudioToleranceReport = { ...EQUIVALENCE_AUDIO_TOLERANCE };
   const oracleSide: EquivalenceAudioSide = {
     sampleRate: oracle.sampleRate,
     channels: 2,
@@ -599,16 +735,83 @@ function buildAudioReport(
     bytes: hle.bytes,
     sha256: hle.sha256,
   };
-  const equal =
-    oracleSide.sampleRate === hleSide.sampleRate &&
-    oracleSide.frames === hleSide.frames &&
-    oracleSide.bytes === hleSide.bytes &&
-    oracleSide.sha256 === hleSide.sha256;
+  const oraclePcm = decodeOracleAudioPcm(oracle);
+  const hlePcm = new Uint8Array(Buffer.from(hle.pcmBase64, "base64"));
+  // maxLag 2048 сэмплов (~46 мс при 44.1 кГц), окно 4096 сэмплов — как в differential-bench.
+  const pcmDiff = diffAudioPcm(oraclePcm, hlePcm, {
+    maxLagSamples: 2048,
+    alignmentWindowFrames: 4096,
+  });
+  const oracleEnvelope = computeRmsEnvelope(oraclePcm, videoFrames);
+  const hleEnvelope = computeRmsEnvelope(hlePcm, videoFrames);
+  const envelopeThreshold = tolerance.silenceRmsThreshold;
+  const oracleEnvelopeSilent = oracleEnvelope.every((value) => value <= envelopeThreshold);
+  const hleEnvelopeSilent = hleEnvelope.every((value) => value <= envelopeThreshold);
+  let envelopeCorrelation: number;
+  if (oracleEnvelopeSilent && hleEnvelopeSilent) envelopeCorrelation = 1;
+  else if (oracleEnvelopeSilent !== hleEnvelopeSilent) envelopeCorrelation = 0;
+  else envelopeCorrelation = roundRatio(pearsonCorrelation(oracleEnvelope, hleEnvelope));
+  const firstAudible = (envelope: number[]): number | null => {
+    const index = envelope.findIndex((value) => value > envelopeThreshold);
+    return index >= 0 ? index : null;
+  };
+  const bothSilent =
+    pcmDiff.rmsOracle <= tolerance.silenceRmsThreshold &&
+    pcmDiff.rmsEmulator <= tolerance.silenceRmsThreshold;
+
+  const reasons: string[] = [];
+  if (oracleSide.sampleRate !== hleSide.sampleRate) reasons.push("sample-rate");
+  const allowedFrameDelta = Math.max(
+    tolerance.framesMinSlack,
+    Math.ceil(oracleSide.frames * tolerance.framesRelative),
+  );
+  if (Math.abs(hleSide.frames - oracleSide.frames) > allowedFrameDelta) reasons.push("frames");
+  let rmsRatio = 1;
+  if (bothSilent) {
+    rmsRatio = 1;
+  } else if (
+    pcmDiff.rmsOracle <= tolerance.silenceRmsThreshold ||
+    pcmDiff.rmsEmulator <= tolerance.silenceRmsThreshold
+  ) {
+    rmsRatio = 0;
+    reasons.push("rms");
+  } else {
+    rmsRatio = roundRatio(pcmDiff.rmsEmulator / pcmDiff.rmsOracle);
+    if (rmsRatio < tolerance.rmsRatioMin || rmsRatio > tolerance.rmsRatioMax) reasons.push("rms");
+  }
+  if (envelopeCorrelation < tolerance.envelopeCorrelationMin) reasons.push("envelope");
+  const alignmentCorrelation = bothSilent ? 1 : roundRatio(pcmDiff.alignment.correlation);
+  if (alignmentCorrelation < tolerance.lagCorrelationMin) reasons.push("waveform");
+  const equal = reasons.length === 0;
   return {
     oracle: oracleSide,
     hle: hleSide,
     equal,
     framesRatio: oracleSide.frames > 0 ? roundRatio(hleSide.frames / oracleSide.frames) : 0,
+    tolerance,
+    metrics: {
+      comparedFrames: pcmDiff.comparedFrames,
+      rmsOracle: pcmDiff.rmsOracle,
+      rmsHle: pcmDiff.rmsEmulator,
+      rmsRatio,
+      maxAbsDelta: pcmDiff.maxAbsDelta,
+      meanAbsDelta: pcmDiff.meanAbsDelta,
+      envelope: {
+        frames: Math.max(1, videoFrames),
+        correlation: envelopeCorrelation,
+        firstAudibleFrame: {
+          oracle: firstAudible(oracleEnvelope),
+          hle: firstAudible(hleEnvelope),
+        },
+      },
+      alignment: {
+        bestLagSamples: pcmDiff.alignment.bestLagSamples,
+        correlation: alignmentCorrelation,
+        windowStartSample: pcmDiff.alignment.windowStartSample,
+        windowFrames: pcmDiff.alignment.windowFrames,
+      },
+    },
+    reasons,
   };
 }
 
@@ -635,7 +838,7 @@ function classifyScenario(
   const ramOk = ram.compared > 0 && ram.matched === ram.compared && snapshotsOk;
   if (frames.compared === 0 || frames.matched < frames.compared) mismatches.push("frames");
   if (!ramOk) mismatches.push("ram");
-  if (audio && !audio.equal) mismatches.push("audio-hash");
+  if (audio && !audio.equal) mismatches.push("audio");
   if (ram.snapshots.some((snapshot) => snapshot.status !== "compared")) {
     mismatches.push("missing-ram-snapshot");
   }
@@ -756,7 +959,7 @@ export async function runEquivalenceBench(
       input: scenario.input,
       snapshotFrames,
       includeMemoryData: true,
-      includeAudioWav: false,
+      includeAudioWav: includeAudio,
     });
     if (!oracleInfo) oracleInfo = buildEquivalenceOracleInfo(oracleResult);
     const framesReport = compareFramesReport(
@@ -771,7 +974,7 @@ export async function runEquivalenceBench(
       maxRamDiffRanges,
     );
     const audioReport = includeAudio
-      ? buildAudioReport(oracleResult.audio, hle.audio)
+      ? buildAudioReport(oracleResult.audio, hle.audio, frames)
       : null;
     const fallback = mapFallbackReport(hle.fallback);
     const { verdict, mismatches } = classifyScenario(
@@ -990,12 +1193,62 @@ const audioSideSchema = z
   })
   .strict();
 
+const audioToleranceSchema = z
+  .object({
+    framesRelative: z.number().nonnegative(),
+    framesMinSlack: z.number().int().nonnegative(),
+    rmsRatioMin: z.number().nonnegative(),
+    rmsRatioMax: z.number().nonnegative(),
+    envelopeCorrelationMin: z.number().min(-1).max(1),
+    lagCorrelationMin: z.number().min(-1).max(1),
+    silenceRmsThreshold: z.number().nonnegative(),
+  })
+  .strict();
+
+const audioEnvelopeSchema = z
+  .object({
+    frames: z.number().int().positive(),
+    correlation: z.number().min(-1).max(1),
+    firstAudibleFrame: z
+      .object({
+        oracle: z.number().int().nonnegative().nullable(),
+        hle: z.number().int().nonnegative().nullable(),
+      })
+      .strict(),
+  })
+  .strict();
+
+const audioAlignmentSchema = z
+  .object({
+    bestLagSamples: z.number().int(),
+    correlation: z.number().min(-1).max(1),
+    windowStartSample: z.number().int().nonnegative(),
+    windowFrames: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const audioMetricsSchema = z
+  .object({
+    comparedFrames: z.number().int().nonnegative(),
+    rmsOracle: z.number().nonnegative(),
+    rmsHle: z.number().nonnegative(),
+    rmsRatio: z.number().nonnegative(),
+    maxAbsDelta: z.number().int().nonnegative(),
+    meanAbsDelta: z.number().nonnegative(),
+    envelope: audioEnvelopeSchema,
+    alignment: audioAlignmentSchema,
+  })
+  .strict();
+
 const audioReportSchema = z
   .object({
     oracle: audioSideSchema,
     hle: audioSideSchema,
     equal: z.boolean(),
     framesRatio: z.number().nonnegative(),
+    tolerance: audioToleranceSchema,
+    metrics: audioMetricsSchema,
+    reasons: z.array(z.string().min(1).max(64)).max(16),
   })
   .strict();
 
@@ -1233,6 +1486,12 @@ function collectEquivalenceIssues(report: EquivalenceBenchReport): string[] {
   if (summary.audioCompared !== audioCompared) add("summary.audioCompared", "does not match scenarios with audio");
   const audioEqual = scenarios.filter((s) => s.audio?.equal === true).length;
   if (summary.audioEqual !== audioEqual) add("summary.audioEqual", "does not match scenarios with equal audio");
+  for (const scenario of scenarios) {
+    if (!scenario.audio) continue;
+    if (scenario.audio.equal !== (scenario.audio.reasons.length === 0)) {
+      add(`scenarios[${scenario.id}].audio.equal`, "must be true iff audio.reasons is empty");
+    }
+  }
   const fallbackScenarios = scenarios.filter((s) => s.execution.fallback.used).length;
   if (summary.fallbackScenarios !== fallbackScenarios) {
     add("summary.fallbackScenarios", "does not match scenarios with fallback");

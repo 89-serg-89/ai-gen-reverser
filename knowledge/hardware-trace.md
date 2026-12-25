@@ -18,7 +18,7 @@
     "oracle": { "packageName": "romdev-core-gpgx", "packageVersion": "0.15.3", "wasmSha256": "...", "glueSha256": "...", "libraryVersion": "v1.7.4 162c343", "apiVersion": 1 }
   },
   "rom": { "size": 65536, "sha256": "..." },
-  "config": { "frames": 3, "steps": 1234, "cycles": 250000, "cyclesPerFrame": 127856, "region": "ntsc", "audioSampleRate": 44100, "stopReason": "frame-limit", "halted": false },
+  "config": { "frames": 3, "steps": 1234, "cycles": 250000, "cyclesPerFrame": 128006, "region": "ntsc", "audioSampleRate": 44100, "stopReason": "frame-limit", "halted": false },
   "input": {
     "encoding": "genesis-controller-bytes" | "retropad-buttons",
     "controllers": 3,

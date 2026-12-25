@@ -29,6 +29,8 @@ export interface M68kWasmCoreState {
   ssp: number;
   steps: number;
   cycles: number;
+  /** Этап 12.6: порог следующего bus-refresh (GPGX: +2 такта каждые 128 тактов 68k). */
+  refreshCycles: number;
   halted: boolean;
   stopReason: string | null;
 }
@@ -53,12 +55,13 @@ const G_STEPS = 20;
 const G_CYCLES = 21;
 const G_HALTED = 22;
 const G_STOP = 23;
-const GLOBAL_COUNT = 24;
+const G_REFRESH = 24;
+const GLOBAL_COUNT = 25;
 
 const GLOBAL_NAMES = [
   "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
   "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
-  "sr", "pc", "usp", "ssp", "steps", "cycles", "halted", "stopReason",
+  "sr", "pc", "usp", "ssp", "steps", "cycles", "halted", "stopReason", "refreshCycles",
 ] as const;
 
 // Индексы импортов/функций.
@@ -76,7 +79,11 @@ const FN_SUB_FLAGS = 10;
 const FN_SHIFT = 11;
 const FN_BCD_SUB = 12;
 const FN_BCD_ADD = 13;
-const FN_RUN = 14;
+const FN_MULU_CYCLES = 14;
+const FN_MULS_CYCLES = 15;
+const FN_DIVU_CYCLES = 16;
+const FN_DIVS_CYCLES = 17;
+const FN_RUN = 18;
 
 export const M68K_WASM_STOP_REASONS = [
   "none",
@@ -352,6 +359,63 @@ class WasmCodegen {
     this.fb.i32Const(constant);
     this.fb.op(OP_I32_ADD);
     this.fb.setGlobal(G_CYCLES);
+  }
+
+  /** Этап 12.6: refresh-задержка шины Genesis (GPGX: +2 такта при пересечении порога, новый порог = cycles+128). */
+  emitRefreshCheck(): void {
+    const fb = this.fb;
+    fb.getGlobal(G_CYCLES);
+    fb.getGlobal(G_REFRESH);
+    fb.op(OP_I32_GE_U);
+    fb.if_();
+    fb.getGlobal(G_CYCLES);
+    fb.i32Const(128);
+    fb.op(OP_I32_ADD);
+    fb.setGlobal(G_REFRESH);
+    fb.getGlobal(G_CYCLES);
+    fb.i32Const(2);
+    fb.op(OP_I32_ADD);
+    fb.setGlobal(G_CYCLES);
+    fb.end();
+  }
+
+  /** SKIP_BUS_REFRESH() из GPGX: длинная инструкция (MUL/DIV/сдвиг по Dn) «съедает» refresh. */
+  private emitSkipBusRefresh(): void {
+    const fb = this.fb;
+    fb.getGlobal(G_CYCLES);
+    fb.getGlobal(G_REFRESH);
+    fb.op(OP_I32_GE_U);
+    fb.if_();
+    fb.getGlobal(G_REFRESH);
+    fb.i32Const(128);
+    fb.op(OP_I32_ADD);
+    fb.setGlobal(G_REFRESH);
+    fb.end();
+  }
+
+  /** Такты EA для word-операнда (как в таблице MC68000; для MUL/DIV/CHK/битовых). */
+  private eaTimeCycles(ea: M68kIrEa, size: 2 | 4 = 2): number {
+    switch (ea.kind) {
+      case "dreg":
+      case "areg":
+        return 0;
+      case "ind":
+      case "postinc":
+        return 4;
+      case "predec":
+        return 6;
+      case "disp":
+      case "absw":
+      case "pcdisp":
+        return size === 4 ? 12 : 8;
+      case "indexed":
+      case "pcindexed":
+        return size === 4 ? 14 : 10;
+      case "absl":
+        return size === 4 ? 16 : 12;
+      case "imm":
+        return size === 4 ? 8 : 4;
+    }
   }
 
   private setFlag(mask: number, condition: () => void): void {
@@ -1125,7 +1189,15 @@ class WasmCodegen {
         fb.getLocal(result);
         fb.setGlobal(this.dGlobal(inst.dstReg));
         this.setLogicFlagsInPlace(result, 32);
-        this.addCycles(inst.cycles);
+        // cycles += EA + 38 + 2*N (MULU: единицы, MULS: переходы 01/10)
+        fb.getGlobal(G_CYCLES);
+        fb.i32Const(this.eaTimeCycles(inst.src, 2));
+        fb.op(OP_I32_ADD);
+        fb.getLocal(raw);
+        fb.i32Const(0);
+        fb.call(inst.signed ? FN_MULS_CYCLES : FN_MULU_CYCLES);
+        fb.op(OP_I32_ADD);
+        fb.setGlobal(G_CYCLES);
         return;
       }
       case "div": {
@@ -1254,7 +1326,30 @@ class WasmCodegen {
           fb.op(OP_I32_EQZ);
         });
         fb.end();
-        this.addCycles(inst.cycles);
+        // cycles += EA + (DIVS: UseDivsCycles; DIVU: overflow ? 10 : UseDivuCycles)
+        fb.getGlobal(G_CYCLES);
+        fb.i32Const(this.eaTimeCycles(inst.src, 2));
+        fb.op(OP_I32_ADD);
+        if (inst.signed) {
+          fb.getLocal(dividend);
+          fb.getLocal(divisor);
+          fb.call(FN_DIVS_CYCLES);
+        } else {
+          const divCycles = this.local();
+          fb.getLocal(overflow);
+          fb.if_();
+          fb.i32Const(10);
+          fb.setLocal(divCycles);
+          fb.else_();
+          fb.getLocal(dividend);
+          fb.getLocal(divisor);
+          fb.call(FN_DIVU_CYCLES);
+          fb.setLocal(divCycles);
+          fb.end();
+          fb.getLocal(divCycles);
+        }
+        fb.op(OP_I32_ADD);
+        fb.setGlobal(G_CYCLES);
         return;
       }
       case "shift": {
@@ -1296,15 +1391,24 @@ class WasmCodegen {
           fb.call(FN_SHIFT);
           fb.setLocal(result);
           this.emitWritePartialD(reg, size, result);
-          // cycles += 6 + 2 * count
+          // cycles += (size===4 ? 8 : 6) + 2 * count
           fb.getGlobal(G_CYCLES);
-          fb.i32Const(6);
+          fb.i32Const(size === 4 ? 8 : 6);
           fb.getLocal(count);
           fb.i32Const(2);
           fb.op(OP_I32_MUL);
           fb.op(OP_I32_ADD);
           fb.op(OP_I32_ADD);
           fb.setGlobal(G_CYCLES);
+          if (inst.countKind === "register") {
+            // SKIP_BUS_REFRESH() в GPGX — только при ненулевом счётчике
+            fb.getLocal(count);
+            fb.op(OP_I32_EQZ);
+            fb.if_();
+            fb.else_();
+            this.emitSkipBusRefresh();
+            fb.end();
+          }
         }
         return;
       }
@@ -1319,11 +1423,13 @@ class WasmCodegen {
           fb.setLocal(bitNumber);
         }
         const bit = this.local();
+        let dBitLocal: number | null = null;
         if (res.kind === "d") {
           fb.getLocal(bitNumber);
           fb.i32Const(31);
           fb.op(OP_I32_AND);
           fb.setLocal(bit);
+          dBitLocal = bit;
           const value = this.local();
           fb.getGlobal(this.dGlobal(res.reg));
           fb.setLocal(value);
@@ -1386,6 +1492,15 @@ class WasmCodegen {
           }
         }
         this.addCycles(inst.cycles);
+        if (dBitLocal !== null && inst.operation !== "btst") {
+          // GPGX: +2 такта для битов 16..31 у Dn-назначения (bchg/bclr/bset)
+          fb.getLocal(dBitLocal);
+          fb.i32Const(16);
+          fb.op(OP_I32_GE_S);
+          fb.if_();
+          this.addCycles(2);
+          fb.end();
+        }
         return;
       }
       case "moveToCcr": {
@@ -1700,6 +1815,15 @@ class WasmCodegen {
         fb.op(OP_I32_OR);
         fb.if_();
         this.addCycles(inst.cycles);
+        // CHK out-of-range: GPGX добавляет 2 (src<0) + 38 (trap) к базе EA (вместо +10)
+        fb.getLocal(value);
+        fb.i32Const(0);
+        fb.op(OP_I32_LT_S);
+        fb.if_();
+        this.addCycles(30);
+        fb.else_();
+        this.addCycles(28);
+        fb.end();
         this.emitHalt(STOP_TRAP);
         fb.end();
         this.addCycles(inst.cycles);
@@ -1733,7 +1857,7 @@ class WasmCodegen {
           fb.setGlobal(G_PC);
           this.addCycles(10);
           fb.else_();
-          this.addCycles(8);
+          this.addCycles(inst.width === "w" ? 12 : 8);
           fb.end();
         }
         return;
@@ -1762,14 +1886,14 @@ class WasmCodegen {
         fb.i32Const(0xffff);
         fb.op(OP_I32_EQ);
         fb.if_();
-        this.addCycles(8);
+        this.addCycles(14);
         fb.else_();
         fb.i32Const(inst.target | 0);
         fb.setGlobal(G_PC);
-        this.addCycles(12);
+        this.addCycles(10);
         fb.end();
         fb.else_();
-        this.addCycles(8);
+        this.addCycles(12);
         fb.end();
         return;
       }
@@ -1790,6 +1914,13 @@ class WasmCodegen {
         fb.end();
         this.emitWriteResolved(res, 1, value);
         this.addCycles(inst.cycles);
+        if (inst.dst.kind === "dreg") {
+          // GPGX: Scc Dn при истинном условии +2 такта
+          fb.getLocal(cond);
+          fb.if_();
+          this.addCycles(2);
+          fb.end();
+        }
         return;
       }
       case "jump": {
@@ -3054,6 +3185,209 @@ function buildBcdAddFunction(): WFunc {
   return fb;
 }
 
+/** Этап 12.6: такты MULU/MULS (GPGX: 38 + 2*N, где N — единицы/переходы в 16-битном источнике). */
+function buildMulCyclesFunction(signed: boolean): WFunc {
+  const fb = new WFunc(2);
+  const src = fb.alloc();
+  const res = fb.alloc();
+  if (signed) {
+    fb.getLocal(0);
+    fb.i32Const(1);
+    fb.op(OP_I32_SHL);
+    fb.getLocal(0);
+    fb.op(OP_I32_XOR);
+    fb.i32Const(0xffff);
+    fb.op(OP_I32_AND);
+  } else {
+    fb.getLocal(0);
+    fb.i32Const(0xffff);
+    fb.op(OP_I32_AND);
+  }
+  fb.setLocal(src);
+  fb.i32Const(38);
+  fb.setLocal(res);
+  fb.loop();
+  fb.getLocal(res);
+  fb.getLocal(src);
+  fb.i32Const(1);
+  fb.op(OP_I32_AND);
+  fb.i32Const(2);
+  fb.op(OP_I32_MUL);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(res);
+  fb.getLocal(src);
+  fb.i32Const(1);
+  fb.op(OP_I32_SHR_U);
+  fb.setLocal(src);
+  fb.getLocal(src);
+  fb.op(OP_I32_EQZ);
+  fb.op(OP_I32_EQZ);
+  fb.brIf(0);
+  fb.end();
+  fb.getLocal(res);
+  fb.ret();
+  return fb;
+}
+
+/** Этап 12.6: такты DIVU (GPGX UseDivuCycles: 76 + 15-итерационный алгоритм; 10 при переполнении). */
+function buildDivCyclesFunction(): WFunc {
+  const fb = new WFunc(2);
+  const res = fb.alloc();
+  const dst = fb.alloc();
+  const src = fb.alloc();
+  fb.i32Const(76);
+  fb.setLocal(res);
+  fb.getLocal(1);
+  fb.i32Const(16);
+  fb.op(OP_I32_SHL);
+  fb.setLocal(src);
+  fb.getLocal(0);
+  fb.setLocal(dst);
+  for (let i = 0; i < 15; i++) {
+    fb.getLocal(dst);
+    fb.i32Const(0);
+    fb.op(OP_I32_LT_S);
+    fb.if_();
+    fb.getLocal(dst);
+    fb.i32Const(1);
+    fb.op(OP_I32_SHL);
+    fb.getLocal(src);
+    fb.op(OP_I32_SUB);
+    fb.setLocal(dst);
+    fb.else_();
+    fb.getLocal(dst);
+    fb.i32Const(1);
+    fb.op(OP_I32_SHL);
+    fb.setLocal(dst);
+    fb.getLocal(res);
+    fb.i32Const(4);
+    fb.op(OP_I32_ADD);
+    fb.setLocal(res);
+    fb.getLocal(dst);
+    fb.getLocal(src);
+    fb.op(OP_I32_GE_U);
+    fb.if_();
+    fb.getLocal(dst);
+    fb.getLocal(src);
+    fb.op(OP_I32_SUB);
+    fb.setLocal(dst);
+    fb.getLocal(res);
+    fb.i32Const(2);
+    fb.op(OP_I32_SUB);
+    fb.setLocal(res);
+    fb.end();
+    fb.end();
+  }
+  fb.getLocal(res);
+  fb.ret();
+  return fb;
+}
+
+/** Этап 12.6: такты DIVS (GPGX UseDivsCycles). */
+function buildDivSCyclesFunction(): WFunc {
+  const fb = new WFunc(2);
+  const res = fb.alloc();
+  const ad = fb.alloc();
+  const as = fb.alloc();
+  const q = fb.alloc();
+  fb.i32Const(12);
+  fb.setLocal(res);
+  fb.getLocal(0);
+  fb.i32Const(0);
+  fb.op(OP_I32_LT_S);
+  fb.if_();
+  fb.getLocal(res);
+  fb.i32Const(2);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(res);
+  fb.end();
+  // ad = |dividend| (для INT_MIN — 0x80000000 как беззнаковое)
+  fb.getLocal(0);
+  fb.i32Const(0);
+  fb.op(OP_I32_LT_S);
+  fb.if_();
+  fb.i32Const(0);
+  fb.getLocal(0);
+  fb.op(OP_I32_SUB);
+  fb.setLocal(ad);
+  fb.else_();
+  fb.getLocal(0);
+  fb.setLocal(ad);
+  fb.end();
+  // as = |divisor| (16-битный знаковый, уже расширен вызывающим)
+  fb.getLocal(1);
+  fb.i32Const(0);
+  fb.op(OP_I32_LT_S);
+  fb.if_();
+  fb.i32Const(0);
+  fb.getLocal(1);
+  fb.op(OP_I32_SUB);
+  fb.setLocal(as);
+  fb.else_();
+  fb.getLocal(1);
+  fb.setLocal(as);
+  fb.end();
+  // if ((ad >>> 16) < as)
+  fb.getLocal(ad);
+  fb.i32Const(16);
+  fb.op(OP_I32_SHR_U);
+  fb.getLocal(as);
+  fb.op(OP_I32_LT_S);
+  fb.if_();
+  fb.getLocal(ad);
+  fb.getLocal(as);
+  fb.op(OP_I32_DIV_U);
+  fb.setLocal(q);
+  fb.getLocal(res);
+  fb.i32Const(110);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(res);
+  fb.getLocal(1);
+  fb.i32Const(0);
+  fb.op(OP_I32_GE_S);
+  fb.if_();
+  fb.getLocal(0);
+  fb.i32Const(0);
+  fb.op(OP_I32_GE_S);
+  fb.if_();
+  fb.getLocal(res);
+  fb.i32Const(2);
+  fb.op(OP_I32_SUB);
+  fb.setLocal(res);
+  fb.else_();
+  fb.getLocal(res);
+  fb.i32Const(2);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(res);
+  fb.end();
+  fb.end();
+  for (let i = 0; i < 15; i++) {
+    fb.getLocal(q);
+    fb.i32Const(1);
+    fb.op(OP_I32_SHR_U);
+    fb.setLocal(q);
+    fb.getLocal(q);
+    fb.i32Const(1);
+    fb.op(OP_I32_AND);
+    fb.op(OP_I32_EQZ);
+    fb.if_();
+    fb.getLocal(res);
+    fb.i32Const(2);
+    fb.op(OP_I32_ADD);
+    fb.setLocal(res);
+    fb.end();
+  }
+  fb.else_();
+  fb.getLocal(res);
+  fb.i32Const(4);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(res);
+  fb.end();
+  fb.getLocal(res);
+  fb.ret();
+  return fb;
+}
+
 function buildRunFunction(program: M68kCoreProgram, options: M68kWasmBackendOptions = {}): WFunc {
   const fb = new WFunc(2); // local 0 maxSteps, local 1 maxCycles
   const codegen = new WasmCodegen(fb, program, options.indirectChecks ?? []);
@@ -3111,6 +3445,9 @@ function buildRunFunction(program: M68kCoreProgram, options: M68kWasmBackendOpti
   fb.i32Const(0xffffff);
   fb.op(OP_I32_AND);
   fb.setGlobal(G_PC);
+
+  // Этап 12.6: refresh-задержка шины перед инструкцией (как в GPGX m68k_run).
+  codegen.emitRefreshCheck();
 
   // steps++
   fb.getGlobal(G_STEPS);
@@ -3187,7 +3524,7 @@ function buildModule(program: M68kCoreProgram, options: M68kWasmBackendOptions =
     ["write16", 1],
     ["write32", 1],
   ];
-  const funcTypeIndices = [0, 0, 2, 3, 4, 3, 5, 5, 2];
+  const funcTypeIndices = [0, 0, 2, 3, 4, 3, 5, 5, 2, 2, 2, 2, 2];
   const helperFunctions: WFunc[] = [
     buildCondFunction(),
     buildMaskFunction(),
@@ -3197,6 +3534,10 @@ function buildModule(program: M68kCoreProgram, options: M68kWasmBackendOptions =
     buildShiftFunction(),
     buildBcdSubFunction(),
     buildBcdAddFunction(),
+    buildMulCyclesFunction(false),
+    buildMulCyclesFunction(true),
+    buildDivCyclesFunction(),
+    buildDivSCyclesFunction(),
     buildRunFunction(program, options),
   ];
 
@@ -3312,6 +3653,7 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
         setGlobal("ssp", state.ssp);
         setGlobal("steps", state.steps);
         setGlobal("cycles", state.cycles);
+        setGlobal("refreshCycles", state.refreshCycles ?? (state.cycles + 62));
         setGlobal("halted", state.halted ? 1 : 0);
         setGlobal("stopReason", 0);
         runFunction(maxSteps, maxCycles);
@@ -3325,6 +3667,7 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
         state.ssp = getGlobal("ssp");
         state.steps = getGlobal("steps");
         state.cycles = getGlobal("cycles");
+        state.refreshCycles = getGlobal("refreshCycles");
         const code = getGlobal("stopReason");
         state.halted = getGlobal("halted") !== 0;
         state.stopReason = code === 0 ? null : M68K_WASM_STOP_REASONS[code] ?? `unknown-${code}`;

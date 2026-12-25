@@ -20,6 +20,8 @@ export interface NativeCoreWasmState {
   ssp: number;
   steps: number;
   cycles: number;
+  /** Этап 12.6: порог bus-refresh (GPGX: +2 такта 68k при пересечении, новый порог = cycles+128). */
+  refreshCycles: number;
   halted: boolean;
   stopReason: string | null;
 }
@@ -117,6 +119,7 @@ export function loadNativeCoreWasm(wasm: Uint8Array | ArrayBuffer): NativeCoreWa
   const gSsp = getGlobal("ssp");
   const gSteps = getGlobal("steps");
   const gCycles = getGlobal("cycles");
+  const gRefresh = getGlobal("refreshCycles");
   const gHalted = getGlobal("halted");
   const gStopReason = getGlobal("stopReason");
 
@@ -139,6 +142,7 @@ export function loadNativeCoreWasm(wasm: Uint8Array | ArrayBuffer): NativeCoreWa
         gSsp.value = state.ssp | 0;
         gSteps.value = state.steps | 0;
         gCycles.value = state.cycles | 0;
+        gRefresh.value = (state.refreshCycles ?? state.cycles + 62) | 0;
         gHalted.value = state.halted ? 1 : 0;
         gStopReason.value = 0;
         runFunction(maxSteps, maxCycles);
@@ -152,6 +156,7 @@ export function loadNativeCoreWasm(wasm: Uint8Array | ArrayBuffer): NativeCoreWa
         state.ssp = ((gSsp.value as number) ?? 0) >>> 0;
         state.steps = ((gSteps.value as number) ?? 0) >>> 0;
         state.cycles = ((gCycles.value as number) ?? 0) >>> 0;
+        state.refreshCycles = ((gRefresh.value as number) ?? 0) >>> 0;
         state.halted = (((gHalted.value as number) ?? 0) & 0xff) !== 0;
         const code = ((gStopReason.value as number) ?? 0) | 0;
         state.stopReason =

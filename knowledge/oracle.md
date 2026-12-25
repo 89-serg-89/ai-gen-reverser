@@ -221,3 +221,11 @@ CLI: `diff-bench <rom> [frames] [--input file] [--snapshot a,b] [--region ntsc|p
   зафиксированного пакета и хешей, но не является побитово независимым от всех платформ.
 - Реальный ROM-тест (`tests/oracle.test.ts`, Dune) выполняется только если файл ROM есть локально
   (`workspace/roms/...`); в CI идут синтетические фикстуры.
+
+## Этап 12.6: нормализация RAM оракула
+
+`headless-oracle.ts` применяет `normalizeOracleWorkRam` — побайтовый swap внутри каждого
+16-битного слова (big-endian 68k → порядок байт нашей HLE-шины) — к RAM-снимкам и RAM-трассам
+оракула. Без этого одинаковое содержимое слов давало бы побайтовые отличия в `diffRamBytes`.
+Audio WAV (16-bit stereo PCM, 44.1 кГц) используется для объективных метрик
+`m68k-equivalence`; `includeAudioWav: true` обязателен при `includeAudio`.

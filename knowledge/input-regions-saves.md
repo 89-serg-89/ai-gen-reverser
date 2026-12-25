@@ -63,20 +63,30 @@
 
 ## Регионы NTSC/PAL (`packages/runtime/src/core/genesis-region.ts`)
 
-- `GenesisRegion = "ntsc" | "pal"`, `GENESIS_CYCLES_PER_LINE = 488`.
-- `GENESIS_NTSC_CYCLES_PER_FRAME = 127856` (488×262),
-  `GENESIS_PAL_CYCLES_PER_FRAME = 152744` (488×313).
-- `cyclesPerFrameForRegion()`, `linesPerFrameForRegion()`, `nominalFpsForRegion()` (NTSC ≈59.99,
-  PAL ≈49.76 в принятой приближённой сетке; эталон оракула NTSC ≈59.9227).
+- `GenesisRegion = "ntsc" | "pal"`, `GENESIS_CYCLES_PER_LINE = 488` — номинальная
+  константа 12.3 (совместимость); фактическая сетка GPGX: 3420 MCLK/строка, 68k = MCLK/7.
+- `GENESIS_NTSC_CYCLES_PER_FRAME = 128006` (`ceil(262×3420/7)`),
+  `GENESIS_PAL_CYCLES_PER_FRAME = 152923` (`ceil(313×3420/7)`);
+  `lineBoundaryCycles(line) = ceil(line * 3420 / 7)` — границы строк для региональной
+  сетки (этап 12.6). Явно заданный `cyclesPerFrame` сохраняет прежнюю floor-сетку стендов.
+- Старт CPU в кадре 0 как в GPGX `gen_reset`: `GENESIS_NTSC_RESET_CYCLES = 112066`,
+  `GENESIS_NTSC_RESET_REFRESH_CYCLES = 112128`, `GENESIS_PAL_RESET_CYCLES = 123792`,
+  `GENESIS_PAL_RESET_REFRESH_CYCLES = 123904`.
+- `cyclesPerFrameForRegion()`, `linesPerFrameForRegion()`, `nominalFpsForRegion()` (NTSC ≈59.92,
+  PAL ≈49.76 по точной сетке).
 - Значения по умолчанию:
-  - `GenesisVdp({ region })` — `cyclesPerFrame` зависит от региона;
+  - `GenesisVdp({ region })` — `cyclesPerFrame` зависит от региона; региональная сетка
+    использует ceil-границы, VDP-фазу `vblank-first` и геометрию кадра с лагом 1 кадр
+    (`frameStart: "vblank"`); явный `cyclesPerFrame` без опции фазы — прежний `active`;
   - `GenesisHleSystem({ region })` — `cyclesPerFrame` по региону (передача
-    `cyclesPerFrame` вручную по-прежнему возможна), звук получает тот же `cyclesPerFrame`;
+    `cyclesPerFrame` вручную по-прежнему возможна; тогда фаза VDP `active`), звук получает
+    тот же `cyclesPerFrame`;
   - `runM68kEmulator({ vdpRegion })` — `cyclesPerFrame` по региону (если не задан явно),
-    `GenesisMemory` и его звук получают этот же тайминг.
-- Ограничение: музыкальный sample-rate в `GenesisAudioHardware` по-прежнему использует
-  рациональный коэффициент тактовой NTSC M68k (`53693175/7 Гц`); для PAL он даёт отклонение
-  порядка 0.9% по частоте сэмплов (сам `cyclesPerFrame` PAL учитывается в длительности кадров).
+    `GenesisMemory` и его звук получают этот же тайминг (модель тактов `M68kState` — прежняя
+    приближённая; точные такты — у скомпилированных ядер/HLE).
+- Ограничение: музыкальный sample-rate в `GenesisAudioHardware` использует рациональный
+  коэффициент тактовой NTSC M68k (`53693175/7 Гц`); для PAL он даёт отклонение порядка 0.9%
+  по частоте сэмплов (сам `cyclesPerFrame` PAL учитывается в длительности кадров).
 
 ## SRAM (`packages/runtime/src/core/genesis-sram.ts`)
 
@@ -155,3 +165,13 @@
 - `tests/boundaries.test.ts`: новые модули Runtime без Node-builtins и DOM/Node-глобалов,
   контракт save state в `contracts` без Node-зависимостей, SRAM/контроллеры/регионы
   принадлежат Runtime, Extractor использует их через подпути пакета.
+
+### Этап 12.6: точные региональные границы и сброс
+
+- `GenesisVdp` для региональной сетки считает границу строки `ceil(line*3420/7)`; в
+  `vdp-state` v1 валидация `cyclesIntoLine` использует ту же формулу (для явного
+  `cyclesPerFrame` — floor). `cyclesPerLine = ceil(cyclesPerFrame/linesPerFrame) = 489` для NTSC.
+- `runM68kHle`/`NativeCoreSession` при региональной сетке стартуют CPU на такте
+  `GENESIS_*_RESET_CYCLES` внутри кадра 0 и инициализируют `refreshCycles` порогом
+  `GENESIS_*_RESET_REFRESH_CYCLES`; кадр 0 не получает VINT (GPGX начинает с vblank-фазы).
+  При явном `cyclesPerFrame`/кастомных таймерах/ custom `entryPoint` сдвиг не применяется.

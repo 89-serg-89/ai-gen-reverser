@@ -4,14 +4,20 @@
 
 import {
   GenesisHleSystem,
-  HLE_INTERRUPT_CYCLES,
   HLE_INTERRUPT_VECTOR_BASE,
+  hleInterruptCycles,
   type GenesisHleOptions,
   type HleInputFrame,
   type HleInterruptDelivery,
   type HleMachineSummary,
   type HleTimerSpec,
 } from "./hle-genesis.js";
+import {
+  GENESIS_NTSC_RESET_CYCLES,
+  GENESIS_NTSC_RESET_REFRESH_CYCLES,
+  GENESIS_PAL_RESET_CYCLES,
+  GENESIS_PAL_RESET_REFRESH_CYCLES,
+} from "./genesis-region.js";
 import { renderVdpFrame, type VdpRenderedFrame } from "./vdp.js";
 import type { GenesisControllerType } from "./genesis-controller.js";
 import type {
@@ -139,8 +145,9 @@ function deliverInterrupt(
     ((((oldSr | 0x2000) & ~0x8000) & ~0x0700) | ((level & 7) << 8)) & 0xffff;
   state.pc = machine.read32(((HLE_INTERRUPT_VECTOR_BASE + level) << 2) & 0xffffff) >>> 0;
   state.steps++;
-  state.cycles += HLE_INTERRUPT_CYCLES;
-  machine.tick(HLE_INTERRUPT_CYCLES);
+  const interruptCycles = hleInterruptCycles(state.cycles);
+  state.cycles += interruptCycles;
+  machine.tick(interruptCycles);
 }
 
 function deliverCpuException(
@@ -262,6 +269,12 @@ export class NativeCoreSession {
         ? vectorSsp
         : 0x00fffffc;
     this.entryPoint = entryPoint;
+    // Этап 12.6: GPGX стартует CPU не с нуля кадра 0, а со сдвигом gen_reset (+40 тактов reset).
+    const gpgxResetTiming =
+      options.cyclesPerFrame === undefined &&
+      options.entryPoint === undefined &&
+      (options.timers === undefined || options.timers.length === 0);
+    const resetRegion = options.region ?? "ntsc";
     this.state = {
       d: [0, 0, 0, 0, 0, 0, 0, 0],
       a: [0, 0, 0, 0, 0, 0, 0, initialSsp >>> 0],
@@ -270,7 +283,16 @@ export class NativeCoreSession {
       usp: 0,
       ssp: initialSsp >>> 0,
       steps: 0,
-      cycles: 0,
+      cycles: gpgxResetTiming
+        ? resetRegion === "pal"
+          ? GENESIS_PAL_RESET_CYCLES
+          : GENESIS_NTSC_RESET_CYCLES
+        : 0,
+      refreshCycles: gpgxResetTiming
+        ? resetRegion === "pal"
+          ? GENESIS_PAL_RESET_REFRESH_CYCLES
+          : GENESIS_NTSC_RESET_REFRESH_CYCLES
+        : 62,
       halted: false,
       stopReason: null,
     };
@@ -389,8 +411,12 @@ export class NativeCoreSession {
     if (this.exceptions.length < this.maxExceptionRecords) this.exceptions.push(record);
   }
 
-  private renderCurrentFrame(): VdpRenderedFrame {
-    this.lastRendered = renderVdpFrame(this.machine.vdp);
+  private renderCurrentFrame(width?: number, height?: number): VdpRenderedFrame {
+    this.lastRendered = renderVdpFrame(this.machine.vdp, undefined, {
+      width: width ?? this.machine.vdp.outputWidth,
+      height: height ?? this.machine.vdp.outputHeight,
+      colorSpace: "rgb565",
+    });
     return this.lastRendered;
   }
 
@@ -426,6 +452,9 @@ export class NativeCoreSession {
       };
     }
     this.applyInput(inputMask ?? this.lastInputMask);
+    this.syncMachineTo(this.state.cycles);
+    const frameOutputWidth = this.machine.vdp.outputWidth;
+    const frameOutputHeight = this.machine.vdp.outputHeight;
     const targetFrame = this.machine.frame + 1;
     const state = this.state;
     const machine = this.machine;
@@ -437,6 +466,7 @@ export class NativeCoreSession {
         this.haltReason = "step-limit";
         break;
       }
+      this.syncMachineTo(state.cycles);
       const accepted = machine.acceptedInterruptLevel(state.sr);
       if (accepted > 0) {
         if (((state.a[7] ?? 0) & 1) !== 0) {
@@ -444,7 +474,7 @@ export class NativeCoreSession {
           this.haltReason = "address-error";
           break;
         }
-        if (state.cycles > 0xffffffff - HLE_INTERRUPT_CYCLES) {
+        if (state.cycles > 0xffffffff - 60) {
           this.halted = true;
           this.haltReason = "cycle-overflow";
           break;
@@ -518,6 +548,8 @@ export class NativeCoreSession {
           maxSteps: state.steps + remainingSteps,
           maxCycles: state.cycles + budget,
         });
+        const batchDmaStall = machine.takeCpuStallCycles();
+        if (batchDmaStall > 0) state.cycles += batchDmaStall;
         if (state.cycles < cyclesBefore) {
           this.halted = true;
           this.haltReason = "cycle-overflow";
@@ -546,6 +578,15 @@ export class NativeCoreSession {
       }
 
       this.core.run(this.coreMemory, state, { maxSteps: state.steps + 1 });
+      const dmaStall = machine.takeCpuStallCycles();
+      if (dmaStall > 0) {
+        if (state.cycles > 0xffffffff - dmaStall) {
+          this.halted = true;
+          this.haltReason = "cycle-overflow";
+          break;
+        }
+        state.cycles += dmaStall;
+      }
       if (state.cycles < cyclesBefore) {
         this.halted = true;
         this.haltReason = "cycle-overflow";
@@ -557,7 +598,7 @@ export class NativeCoreSession {
 
       if (state.halted) {
         if (state.stopReason === "stop") {
-          if (delta > 0) machine.tick(delta);
+          this.syncMachineTo(state.cycles);
           this.stopped = true;
           state.halted = false;
           state.stopReason = null;
@@ -571,7 +612,7 @@ export class NativeCoreSession {
             state.pc >>> 0,
           );
           if (info) {
-            if (delta > 0) machine.tick(delta);
+            this.syncMachineTo(state.cycles);
             if (info.extraCycles > 0) {
               if (state.cycles > 0xffffffff - info.extraCycles) {
                 this.halted = true;
@@ -579,7 +620,7 @@ export class NativeCoreSession {
                 break;
               }
               state.cycles += info.extraCycles;
-              machine.tick(info.extraCycles);
+              this.syncMachineTo(state.cycles);
             }
             this.recordException({
               step: state.steps,
@@ -596,13 +637,13 @@ export class NativeCoreSession {
             continue;
           }
         }
-        if (delta > 0) machine.tick(delta);
+        this.syncMachineTo(state.cycles);
         this.halted = true;
         this.haltReason = state.stopReason ?? "halted";
         break;
       }
       if (executed === 0) {
-        if (delta > 0) machine.tick(delta);
+        this.syncMachineTo(state.cycles);
         this.halted = true;
         this.haltReason = state.stopReason ?? "halted";
         break;
@@ -616,7 +657,7 @@ export class NativeCoreSession {
           break;
         }
         state.cycles = cyclesBefore + 34;
-        machine.tick(34);
+        this.syncMachineTo(state.cycles);
         this.recordException({
           step: state.steps,
           frame: machine.frame,
@@ -631,10 +672,10 @@ export class NativeCoreSession {
         stepsThisFrame++;
         continue;
       }
-      if (delta > 0) machine.tick(delta);
+      if (delta > 0) this.syncMachineTo(state.cycles);
     }
 
-    const rendered = this.renderCurrentFrame();
+    const rendered = this.renderCurrentFrame(frameOutputWidth, frameOutputHeight);
     return {
       frame: machine.frame,
       rendered,
