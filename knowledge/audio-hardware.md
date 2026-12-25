@@ -62,6 +62,8 @@ new GenesisAudioHardware({
   `53693175`; при `renderAudio || captureAudio` на каждый целый сэмпл зовётся
   синтез (`ym.renderSample` + `psg.renderSample` → high-pass → clamp16). Без
   `captureAudio`/`renderAudio` сэмплы только считаются (чипы не тикают, как в 9.4).
+  Конструктор валидирует явные `sampleRate > 0`, `ymClockHz > 0`,
+  `captureInitialCapacity >= 1` (целое) и `cyclesPerFrame >= 1` (целое).
 - `advanceFrame(frames = 1)` — `advanceCycles(frames * cyclesPerFrame)`;
   `frameStartSample(n)` равен числу сэмплов после `advanceFrame(n)` при
   `renderAudio/captureAudio` (проверяется тестами для разных нарезок).
@@ -108,7 +110,10 @@ new GenesisAudioHardware({
   `GenesisAudioProcessor`:
   - `processorOptions`: `{ sampleRate?, cyclesPerFrame?, captureAudio?,
     captureInitialCapacity?, ymClockHz? }`; железо создаётся с
-    `renderAudio: true`, `sampleRate` = переданный или глобальный `sampleRate`.
+    `renderAudio: true`, частота синтеза берётся из
+    `AudioWorkletGlobalScope.sampleRate` (фактический `AudioContext.sampleRate`),
+    а не из `processorOptions.sampleRate` — иначе на 48 кГц-контексте высота и
+    привязка `atSample`/`frameStartSample` разошлись бы.
   - `process(inputs, outputs)` рендерит `output[0]` (`renderBlockInto`; для
     моно-выхода правый канал пишется во временный буфер и отбрасывается).
   - Сообщения (`port.onmessage`, ответы `port.postMessage`):
@@ -126,12 +131,17 @@ new GenesisAudioHardware({
     `set-capture` или конфигом); `capture` возвращает копию накопленного.
 - `attachGenesisAudioWorklet(options)` — браузерный клиент:
   `{ sampleRate?, cyclesPerFrame?, captureAudio?, captureInitialCapacity?,
-  ymClockHz?, processorName?, context?, connect?, keepContextOpen? }`.
-  Создаёт `AudioContext` (если не передан), грузит модуль через Blob URL
-  (`context.audioWorklet.addModule`), создаёт `AudioWorkletNode` с
-  `outputChannelCount: [2]` и `processorOptions`, подключает к
-  `destination` (можно отключить `connect: false`). Возвращает
-  `{ mode: "worklet", context, node, processorName, schedule(commands),
+  ymClockHz?, processorName?, context?, moduleUrl?, connect?,
+  keepContextOpen? }`. Создаёт `AudioContext` (если не передан; `sampleRate`
+  используется только при создании собственного контекста) и берёт
+  фактическую частоту `context.sampleRate` для `processorOptions.sampleRate`
+  и поля `sampleRate` результата. Модуль ворклета грузится либо из Blob URL
+  (по умолчанию; требует CSP с `script-src blob:`), либо из статического
+  `moduleUrl` (тогда Blob/URL не нужны и достаточно `script-src 'self'`).
+  Создаёт `AudioWorkletNode` с `outputChannelCount: [2]` и
+  `processorOptions`, подключает к `destination` (можно отключить
+  `connect: false`). Возвращает
+  `{ mode: "worklet", context, node, processorName, sampleRate, schedule(commands),
   reset(config?), setCaptureAudio(enabled), clearCapture(), capture() →
   Promise<CapturedPcm>, resume(), close() }`. `capture()` координирует
   ответ по `id`; при `close()` ожидающие запросы отклоняются. `close()`
@@ -217,6 +227,11 @@ SN76489 (и поток DAC), синхронизированные по кадр�
 - `attachGenesisAudioWorklet` требует браузерный `AudioWorklet`; fallback на
   `AudioBufferSourceNode` для нового железа не реализован (старый
   `attachBrowserAudioOutput` в `remake/audio-runtime.ts` продолжает работать).
+  Страница `/remake/<game>/` отдаётся с CSP `script-src 'self'`, поэтому при
+  подключении в 12.4 нужен статический файл ворклета (например,
+  `genesis-audio-worklet.js` в `remake/web/`) и `moduleUrl`, либо явное
+  ослабление CSP до `script-src 'self' blob:`; сам API `moduleUrl` уже
+  поддерживается, генерация статического файла в `build-remake` — 12.4.
 - Подключение VDP/звука к сценам `native` и режиму точной копии в `main.ts`
   — этап 12.4; производительность/бюджеты/headless-корпус — 12.5.
 
@@ -230,9 +245,11 @@ SN76489 (и поток DAC), синхронизированные по кадр�
   привязка `ym-write`/`psg`/`dac-sample`/`dac-stop` к сэмплу, валидация
   команд; симуляция AudioWorklet (исходник без импортов, рендер блоков,
   `schedule`/`capture`/`clear-capture`/`set-capture`/`reset`/`error`, transfer
-  PCM, паритет с прямым железом, паритет на HLE-музыке), `attachGenesisAudioWorklet`
-  с фейковыми `AudioContext`/`AudioWorkletNode` (Blob-модуль,
-  `processorOptions`, команды, `capture`, `close`, ошибки окружения);
+  PCM, паритет с прямым железом, паритет на HLE-музыке, частота из
+  `AudioWorkletGlobalScope`), `attachGenesisAudioWorklet` с фейковыми
+  `AudioContext`/`AudioWorkletNode` (Blob и статический `moduleUrl`,
+  фактический `context.sampleRate`, `processorOptions`, команды, `capture`,
+  `close`/`keepContextOpen`, ошибки окружения и отказ `addModule`);
   HLE-драйвер: FM-тон ~440 Гц, полифония/вытеснение/velocity, PSG тон+шум и
   огибающая, DAC/панорама/остановка, loop-регион, музыка+SFX/`maxSfx`/stop,
   FNUM/BLOCK, валидация/детерминизм; `skipIf`-прогон локального

@@ -281,6 +281,10 @@ describe("Этап 12.2: звуковое железо Runtime и реэкспо
     expect(defaults.summary().pendingCommands).toBe(0);
     expect(() => new GenesisAudioHardware({ cyclesPerFrame: 0 })).toThrow(/cyclesPerFrame/);
     expect(() => new GenesisAudioHardware({ cyclesPerFrame: 1.5 })).toThrow(/cyclesPerFrame/);
+    expect(() => new GenesisAudioHardware({ sampleRate: 0 })).toThrow(/sampleRate/);
+    expect(() => new GenesisAudioHardware({ sampleRate: Number.NaN })).toThrow(/sampleRate/);
+    expect(() => new GenesisAudioHardware({ ymClockHz: 0 })).toThrow(/ymClockHz/);
+    expect(() => new GenesisAudioHardware({ captureInitialCapacity: 0 })).toThrow(/captureInitialCapacity/);
     const small = new GenesisAudioHardware({
       sampleRate: 8000,
       cyclesPerFrame: 1000,
@@ -621,6 +625,23 @@ describe("Этап 12.2: AudioWorklet (YM2612 + PSG + DAC, запись PCM)", (
     expect(floats.map((v) => Math.max(-32768, Math.min(32767, v)))).toEqual(
       Array.from({ length: 320 }, (_, i) => pcm[i * 2]),
     );
+
+    // Worklet игнорирует processorOptions.sampleRate и синтезирует на частоте
+    // собственного AudioWorkletGlobalScope (sampleRate), как в браузере.
+    const mismatch = genesisAudioWorklet(48000, {
+      processorOptions: { sampleRate: 8000, captureAudio: true },
+    });
+    const mismatchProcessor = mismatch.create();
+    const monoL = new Float32Array(4);
+    const monoR = new Float32Array(4);
+    mismatchProcessor.process([], [[monoL, monoR]]);
+    mismatchProcessor.port.onmessage({ data: { type: "capture", id: 3 } });
+    const mismatchCapture = mismatch.messages.find((m) => m.type === "capture" && m.id === 3) as {
+      sampleRate: number;
+      frames: number;
+    };
+    expect(mismatchCapture.sampleRate).toBe(48000);
+    expect(mismatchCapture.frames).toBe(4);
   });
 
   it("применяет команды на границе блоков, сбрасывает и очищает захват", () => {
@@ -815,6 +836,21 @@ describe("Этап 12.2: AudioWorklet (YM2612 + PSG + DAC, запись PCM)", (
       const outputOwnKept = await attachGenesisAudioWorklet({ sampleRate: 8000, keepContextOpen: true });
       await outputOwnKept.close();
       expect(outputOwnKept.context.state).not.toBe("closed");
+
+      // Фактическая частота берётся из AudioContext, а статический moduleUrl
+      // позволяет работать под CSP `script-src 'self'` без Blob.
+      const externalHighRate = new FakeAudioContext();
+      externalHighRate.sampleRate = 48000;
+      const outputStatic = await attachGenesisAudioWorklet({
+        sampleRate: 8000,
+        context: externalHighRate as unknown as AudioContext,
+        moduleUrl: "/remake/testgame/genesis-audio-worklet.js",
+      });
+      expect(outputStatic.sampleRate).toBe(48000);
+      expect(nodeOptions).toMatchObject({ processorOptions: { sampleRate: 48000 } });
+      expect(loadedUrls[loadedUrls.length - 1]).toBe("/remake/testgame/genesis-audio-worklet.js");
+      await outputStatic.close();
+      expect(externalHighRate.state).toBe("suspended");
     } finally {
       if (originalAudioContext === undefined) delete (globalThis as Record<string, unknown>).AudioContext;
       else (globalThis as Record<string, unknown>).AudioContext = originalAudioContext;
@@ -883,6 +919,7 @@ describe("Этап 12.2: AudioWorklet (YM2612 + PSG + DAC, запись PCM)", (
       (globalThis as Record<string, unknown>).AudioContext = FailModuleContext;
       await expect(attachGenesisAudioWorklet({ sampleRate: 8000 })).rejects.toThrow(/module failed/);
       expect(failedClosed).toBe(true);
+      await expect(attachGenesisAudioWorklet({ moduleUrl: "" })).rejects.toThrow(/moduleUrl/);
     } finally {
       if (originalAudioContext === undefined) delete (globalThis as Record<string, unknown>).AudioContext;
       else (globalThis as Record<string, unknown>).AudioContext = originalAudioContext;

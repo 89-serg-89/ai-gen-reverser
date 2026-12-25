@@ -60,10 +60,7 @@ export function createGenesisAudioWorkletSource(
     _createHardware(config) {
       const cfg = config || {};
       const hardwareOptions = {
-        sampleRate:
-          typeof cfg.sampleRate === "number" && cfg.sampleRate > 0
-            ? cfg.sampleRate
-            : this._globalSampleRate,
+        sampleRate: this._globalSampleRate,
         renderAudio: true,
         captureAudio: cfg.captureAudio === true,
       };
@@ -146,6 +143,12 @@ export function createGenesisAudioWorkletSource(
 export interface GenesisAudioWorkletOptions extends GenesisAudioWorkletConfig {
   processorName?: string;
   context?: AudioContext;
+  /**
+   * URL статического модуля ворклета (например, `./genesis-audio-worklet.js`).
+   * Если задан, Blob не создаётся и работает CSP `script-src 'self'`;
+   * по умолчанию модуль грузится из Blob URL (нужен `script-src blob:`).
+   */
+  moduleUrl?: string;
   /** Подключить AudioWorkletNode к context.destination (по умолчанию true). */
   connect?: boolean;
   /** Не закрывать context при close() (по умолчанию внешний context сохраняется, собственный — закрывается). */
@@ -156,6 +159,8 @@ export interface GenesisAudioWorkletOutput {
   readonly context: AudioContext;
   readonly node: AudioWorkletNode;
   readonly processorName: string;
+  /** Фактическая частота AudioContext (совпадает с частотой синтеза в ворклете). */
+  readonly sampleRate: number;
   readonly mode: "worklet";
   schedule(commands: AudioCommand[]): void;
   reset(config?: GenesisAudioWorkletConfig): void;
@@ -189,17 +194,27 @@ export async function attachGenesisAudioWorklet(
   options: GenesisAudioWorkletOptions = {},
 ): Promise<GenesisAudioWorkletOutput> {
   const processorName = options.processorName ?? GENESIS_AUDIO_WORKLET_PROCESSOR;
-  const sampleRate = options.sampleRate ?? GENESIS_DEFAULT_AUDIO_SAMPLE_RATE;
-  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+  const requestedSampleRate = options.sampleRate ?? GENESIS_DEFAULT_AUDIO_SAMPLE_RATE;
+  if (!Number.isFinite(requestedSampleRate) || requestedSampleRate <= 0) {
     throw new Error("sampleRate must be a positive number");
   }
+  if (
+    options.moduleUrl !== undefined &&
+    (typeof options.moduleUrl !== "string" || options.moduleUrl.length === 0)
+  ) {
+    throw new Error("moduleUrl must be a non-empty string");
+  }
   const ownsContext = options.context === undefined;
-  const context = options.context ?? createAudioContextWithRate(sampleRate);
+  const context = options.context ?? createAudioContextWithRate(requestedSampleRate);
+  const effectiveSampleRate =
+    typeof context.sampleRate === "number" && context.sampleRate > 0
+      ? context.sampleRate
+      : requestedSampleRate;
+  const needsBlob = options.moduleUrl === undefined;
   if (
     typeof context.audioWorklet === "undefined" ||
     typeof globalThis.AudioWorkletNode === "undefined" ||
-    typeof Blob === "undefined" ||
-    typeof URL === "undefined"
+    (needsBlob && (typeof Blob === "undefined" || typeof URL === "undefined"))
   ) {
     if (ownsContext) {
       try {
@@ -210,19 +225,23 @@ export async function attachGenesisAudioWorklet(
     }
     throw new Error("AudioWorklet недоступен в этом окружении");
   }
-  const blob = new Blob([createGenesisAudioWorkletSource(processorName)], {
-    type: "application/javascript",
-  });
-  const moduleUrl = URL.createObjectURL(blob);
   let node: AudioWorkletNode;
   try {
-    try {
-      await context.audioWorklet.addModule(moduleUrl);
-    } finally {
-      URL.revokeObjectURL(moduleUrl);
+    if (needsBlob) {
+      const blob = new Blob([createGenesisAudioWorkletSource(processorName)], {
+        type: "application/javascript",
+      });
+      const moduleUrl = URL.createObjectURL(blob);
+      try {
+        await context.audioWorklet.addModule(moduleUrl);
+      } finally {
+        URL.revokeObjectURL(moduleUrl);
+      }
+    } else {
+      await context.audioWorklet.addModule(options.moduleUrl as string);
     }
     const processorOptions: GenesisAudioWorkletConfig = {
-      sampleRate: sampleRate,
+      sampleRate: effectiveSampleRate,
       cyclesPerFrame: options.cyclesPerFrame,
       captureAudio: options.captureAudio === true,
       captureInitialCapacity: options.captureInitialCapacity,
@@ -269,7 +288,7 @@ export async function attachGenesisAudioWorklet(
       if (!waiter) return;
       pending.delete(data.id);
       const pcm = data.pcm instanceof ArrayBuffer ? new Int16Array(data.pcm) : new Int16Array(0);
-      waiter.resolve(buildCapturedPcm(data.sampleRate ?? sampleRate, pcm));
+      waiter.resolve(buildCapturedPcm(data.sampleRate ?? effectiveSampleRate, pcm));
       return;
     }
     if (data.type === "error" && typeof data.id === "number") {
@@ -285,6 +304,7 @@ export async function attachGenesisAudioWorklet(
     context,
     node,
     processorName,
+    sampleRate: effectiveSampleRate,
     mode: "worklet",
     schedule(commands: AudioCommand[]): void {
       port.postMessage({ type: "schedule", commands } satisfies GenesisAudioWorkletMessage);

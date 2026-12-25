@@ -1083,6 +1083,26 @@ class Sn76489 {
     private outRightInt = 0;
 
     constructor(options: GenesisAudioHardwareOptions = {}) {
+      if (
+        options.sampleRate !== undefined &&
+        (typeof options.sampleRate !== "number" || !Number.isFinite(options.sampleRate) || options.sampleRate <= 0)
+      ) {
+        throw new Error("sampleRate must be a positive number");
+      }
+      if (
+        options.ymClockHz !== undefined &&
+        (typeof options.ymClockHz !== "number" || !Number.isFinite(options.ymClockHz) || options.ymClockHz <= 0)
+      ) {
+        throw new Error("ymClockHz must be a positive number");
+      }
+      if (
+        options.captureInitialCapacity !== undefined &&
+        (typeof options.captureInitialCapacity !== "number" ||
+          !Number.isInteger(options.captureInitialCapacity) ||
+          options.captureInitialCapacity < 1)
+      ) {
+        throw new Error("captureInitialCapacity must be a positive integer");
+      }
       const requested = Number.isFinite(options.sampleRate) ? Math.floor(options.sampleRate as number) : 44100;
       this.sampleRate = requested > 0 ? requested : 44100;
       const cpf = options.cyclesPerFrame ?? 127856;
