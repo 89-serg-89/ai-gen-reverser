@@ -153,12 +153,15 @@ new GenesisAudioHardware({
   модуля/создания узла Blob URL отзывается, а собственный контекст
   закрывается. Если `AudioContext` или `AudioWorklet` недоступны — понятная
   ошибка (fallback на `AudioBuffer` здесь не делается; `AudioEngine` этапа
-  7.4 сохраняет свой прежний путь).
+  7.4 сохраняет свой прежний путь, а с 12.6 сам рендерит через
+  `HleZ80SoundDriver` + `GenesisAudioHardware`).
 - Синтез идёт **внутри** AudioWorkletProcessor; главный поток только
   планирует команды и запрашивает PCM. С 12.4 звук точной копии в `main.ts` использует
   захваченный HLE-железом PCM через `ScriptProcessorNode` (`remake/native-audio.ts`, без
-  Blob/ворклета, CSP `script-src 'self'`); подключение AudioWorklet-клиента к `main.ts`
-  остаётся необязательной оптимизацией (ограничения — `knowledge/native-scenes.md`).
+  ворклета); подключение AudioWorklet-клиента к `main.ts` остаётся необязательной
+  оптимизацией (ограничения — `knowledge/native-scenes.md`). CSP `/remake/<game>/`:
+  `script-src 'self' 'wasm-unsafe-eval' blob:` — `'wasm-unsafe-eval'` для компиляции
+  WASM точной копии, `blob:` для Blob-модуля AudioWorklet в `attachBrowserAudioOutput`.
 
 ## HLE Z80-драйвер (`HleZ80SoundDriver`)
 
@@ -232,11 +235,11 @@ SN76489 (и поток DAC), синхронизированные по кадр�
 - `attachGenesisAudioWorklet` требует браузерный `AudioWorklet`; fallback на
   `AudioBufferSourceNode` для нового железа не реализован (старый
   `attachBrowserAudioOutput` в `remake/audio-runtime.ts` продолжает работать).
-  Страница `/remake/<game>/` отдаётся с CSP `script-src 'self'`, поэтому при
-  подключении в 12.4 нужен статический файл ворклета (например,
-  `genesis-audio-worklet.js` в `remake/web/`) и `moduleUrl`, либо явное
-  ослабление CSP до `script-src 'self' blob:`; сам API `moduleUrl` уже
-  поддерживается, генерация статического файла в `build-remake` — 12.4.
+  Страница `/remake/<game>/` отдаётся с CSP
+  `script-src 'self' 'wasm-unsafe-eval' blob:`; `blob:` открывает Blob-модуль
+  AudioWorklet, `'wasm-unsafe-eval'` — компиляцию WASM точной копии. Без `blob:`
+  модуль ворклета не загружается и `attachBrowserAudioOutput` уходит в fallback
+  `AudioBufferSourceNode`; статический `moduleUrl` по-прежнему поддерживается.
 - Подключение VDP/звука к сценам `native` и режиму точной копии в `main.ts`
   — этап 12.4; производительность/бюджеты/headless-корпус — 12.5.
 
@@ -262,6 +265,6 @@ SN76489 (и поток DAC), синхронизированные по кадр�
 - `tests/boundaries.test.ts` (12.2): звуковое железо/тракт/AudioWorklet/HLE в
   Runtime, отсутствие импортов в фабрике (годной для `toString()`),
   Extractor-модули — только реэкспорт/делегирование.
-- Прежние `tests/audio.test.ts` (SoundBank/SongSynthesizer/AudioEngine),
+- Прежние `tests/audio.test.ts` (SoundBank/SongSynthesizer/AudioEngine — с 12.6 `AudioEngine` использует HLE-тракт),
   `tests/sound-hardware.test.ts` (Z80/YM/PSG/GenesisSound) и
   `tests/hle-genesis.test.ts` проходят без изменения ожиданий.

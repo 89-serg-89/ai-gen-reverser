@@ -23,6 +23,12 @@ WORKDIR /app
 
 # Зависимости
 COPY package*.json ./
+COPY packages/contracts/package.json ./packages/contracts/package.json
+COPY packages/runtime/package.json ./packages/runtime/package.json
+COPY packages/sdk/package.json ./packages/sdk/package.json
+COPY services/extractor/package.json ./services/extractor/package.json
+COPY services/studio/package.json ./services/studio/package.json
+COPY services/builder/package.json ./services/builder/package.json
 RUN npm ci --production=false
 
 # Исходный код

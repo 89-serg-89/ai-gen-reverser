@@ -73,7 +73,7 @@ const HTML_CSP =
 
 /** CSP для статической сборки ремейка: внешний self-скрипт runtime.js, data: изображения, без сети. */
 const REMAKE_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data:; media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'";
 
 /** Типы файлов статической сборки ремейка (extracted/<game>/remake/web/). */
 const REMAKE_CONTENT_TYPES: Record<string, string> = {

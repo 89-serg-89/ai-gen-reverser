@@ -1620,7 +1620,11 @@ export function drawVdpFrameToCanvas(
   if (!Number.isInteger(dx) || !Number.isInteger(dy)) {
     throw new Error("VDP canvas dx/dy must be integers");
   }
-  const imageData = renderVdpFrameToImageData(frame, options.scale ?? 1);
+  const rendered = renderVdpFrameToImageData(frame, options.scale ?? 1);
+  // putImageData принимает только настоящий ImageData: берём его у ctx
+  // (createImageData) и копируем пиксели, а не plain-объект из renderVdpFrameToImageData.
+  const imageData = ctx.createImageData(rendered.width, rendered.height);
+  imageData.data.set(rendered.data);
   if (ctx.imageSmoothingEnabled !== undefined) ctx.imageSmoothingEnabled = false;
   ctx.putImageData(imageData, dx, dy);
 }

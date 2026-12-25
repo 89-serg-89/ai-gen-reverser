@@ -253,7 +253,9 @@ describe("Этап 7.8: web-просмотрщик и предпросмотр �
       const remakeHtml = await remake.text();
       expect(remake.status).toBe(200);
       expect(remake.headers.get("content-type")).toContain("text/html");
-      expect(remake.headers.get("content-security-policy")).toContain("script-src 'self'");
+      expect(remake.headers.get("content-security-policy")).toContain(
+        "script-src 'self' 'wasm-unsafe-eval' blob:",
+      );
       expect(remake.headers.get("content-security-policy")).toContain("connect-src data:");
       expect(remakeHtml).toBe(fs.readFileSync(result.absoluteIndexPath, "utf-8"));
 

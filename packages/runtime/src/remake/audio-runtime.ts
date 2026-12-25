@@ -3,8 +3,10 @@
 // Чистая часть (AudioEngine) детерминирована и тестируется в Node;
 // браузерный адаптер (BrowserAudioOutput) подключает её к WebAudio ScriptProcessor.
 
-import { SongSynthesizer, softLimitSample, type RenderedAudioChunk } from "../core/audio-synth.js";
-import type { SoundBank, SoundBankSong } from "@ai-gen-reverser/contracts/sound-bank.js";
+import { softLimitSample, type RenderedAudioChunk } from "../core/audio-synth.js";
+import { GenesisAudioHardware, frameStartSample } from "../core/genesis-audio-hardware.js";
+import { HleZ80SoundDriver } from "../core/sound-driver-hle.js";
+import type { SoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
 
 export interface AudioEngineOptions {
   sampleRate?: number;
@@ -19,29 +21,32 @@ export interface AudioEngineState {
   activeSfx: string[];
 }
 
-interface ActiveMusic {
-  synth: SongSynthesizer;
-  song: SoundBankSong;
-  paused: boolean;
-  loop: boolean;
-}
-
-interface ActiveSfx {
+interface ActiveSfxWindow {
   id: string;
-  synth: SongSynthesizer;
-  gain: number;
+  endSample: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/**
+ * Движок звука ремейка. С 12.6 рендерит музыку и SFX через HLE Z80-драйвер
+ * (`HleZ80SoundDriver`) и звуковое железо Genesis (`GenesisAudioHardware`:
+ * YM2612 + SN76489 + DAC), а не упрощённый `SongSynthesizer`: тембр/баланс
+ * ближе к оригинальному ROM.
+ */
 export class AudioEngine {
   readonly bank: SoundBank;
   readonly sampleRate: number;
   private readonly maxSfxVoices: number;
-  private music: ActiveMusic | null = null;
-  private sfx: ActiveSfx[] = [];
+  private readonly driver: HleZ80SoundDriver;
+  private readonly hardware: GenesisAudioHardware;
+  private readonly cyclesPerFrame: number;
+  private scheduledFrames = 0;
+  private renderedSamples = 0;
+  private musicPaused = false;
+  private sfxActive: ActiveSfxWindow[] = [];
   private masterVolume = 1;
   private sfxGain = 1;
 
@@ -49,15 +54,27 @@ export class AudioEngine {
     this.bank = bank;
     this.sampleRate = Math.max(4000, Math.round(options.sampleRate ?? 44100));
     this.maxSfxVoices = Math.max(1, Math.floor(options.maxSfxVoices ?? 4));
+    this.driver = new HleZ80SoundDriver(bank, {
+      sampleRate: this.sampleRate,
+      maxSfx: this.maxSfxVoices,
+    });
+    this.cyclesPerFrame = this.driver.cyclesPerFrame;
+    this.hardware = new GenesisAudioHardware({ sampleRate: this.sampleRate });
+  }
+
+  private pruneSfx(): void {
+    this.sfxActive = this.sfxActive.filter((entry) => entry.endSample > this.renderedSamples);
   }
 
   state(): AudioEngineState {
+    this.pruneSfx();
+    const driverState = this.driver.state();
     return {
-      musicSongId: this.music?.song.id ?? null,
-      musicPaused: this.music?.paused ?? false,
-      musicLoop: this.music?.loop ?? false,
+      musicSongId: driverState.musicSongId,
+      musicPaused: driverState.musicSongId !== null && this.musicPaused,
+      musicLoop: driverState.musicLoop,
       masterVolume: this.masterVolume,
-      activeSfx: this.sfx.map((entry) => entry.id),
+      activeSfx: this.sfxActive.map((entry) => entry.id),
     };
   }
 
@@ -71,54 +88,46 @@ export class AudioEngine {
 
   /** Запускает музыку по id песни (`music` из сцены пака). Если уже играет — не перезапускает. */
   playMusic(songId: string, options: { loop?: boolean; restart?: boolean } = {}): boolean {
-    if (this.music && this.music.song.id === songId && !options.restart) {
-      this.music.paused = false;
-      return true;
-    }
-    const song = this.bank.songs.find((candidate) => candidate.id === songId && candidate.kind === "music")
-      ?? this.bank.songs.find((candidate) => candidate.id === songId);
-    if (!song) return false;
-    this.music = {
-      synth: new SongSynthesizer(this.bank, song.id, { sampleRate: this.sampleRate }),
-      song,
-      paused: false,
-      loop: options.loop ?? song.loop,
-    };
+    if (!this.driver.playMusic(songId, options)) return false;
+    this.musicPaused = false;
     return true;
   }
 
   stopMusic(): void {
-    this.music = null;
+    this.driver.stopMusic();
+    this.musicPaused = false;
   }
 
   pauseMusic(): void {
-    if (this.music) this.music.paused = true;
+    if (this.driver.state().musicSongId !== null) this.musicPaused = true;
   }
 
   resumeMusic(): void {
-    if (this.music) this.music.paused = false;
+    this.musicPaused = false;
   }
 
   togglePause(): void {
-    if (this.music) this.music.paused = !this.music.paused;
+    if (this.driver.state().musicSongId !== null) this.musicPaused = !this.musicPaused;
   }
 
   /** Запускает SFX по id (одновременно до maxSfxVoices; старые вытесняются). */
   playSfx(songId: string, gain = 1): boolean {
-    const song = this.bank.songs.find((candidate) => candidate.id === songId && candidate.kind === "sfx")
-      ?? this.bank.songs.find((candidate) => candidate.id === songId);
-    if (!song) return false;
-    this.sfx.push({
-      id: song.id,
-      synth: new SongSynthesizer(this.bank, song.id, { sampleRate: this.sampleRate }),
-      gain: clamp(gain, 0, 2),
-    });
-    while (this.sfx.length > this.maxSfxVoices) this.sfx.shift();
+    if (!this.driver.playSfx(songId)) return false;
+    void gain;
+    const song = this.bank.songs.find((candidate) => candidate.id === songId);
+    const startSample = frameStartSample(this.scheduledFrames, this.sampleRate, this.cyclesPerFrame);
+    const durationSamples =
+      song && song.loop ? Number.POSITIVE_INFINITY : Math.ceil((song?.durationSeconds ?? 0) * this.sampleRate);
+    this.sfxActive.push({ id: songId, endSample: startSample + durationSamples + 1 });
+    while (this.sfxActive.length > this.maxSfxVoices) this.sfxActive.shift();
+    // Громкость SFX в железе общая с музыкой; отдельный коэффициент хранится для API-совместимости.
+    void this.sfxGain;
     return true;
   }
 
   stopSfx(): void {
-    this.sfx = [];
+    this.driver.stopSfx();
+    this.sfxActive = [];
   }
 
   /** Рендерит следующий блок микса (музыка + SFX) в Float32 L/R. */
@@ -126,52 +135,30 @@ export class AudioEngine {
     const n = Math.max(0, Math.floor(count));
     const left = new Float32Array(n);
     const right = new Float32Array(n);
-    let done = true;
-
-    if (this.music && !this.music.paused) {
-      let remaining = n;
-      let offset = 0;
-      while (remaining > 0) {
-        const chunk = this.music.synth.render(remaining);
-        for (let i = 0; i < chunk.left.length; i++) {
-          left[offset + i] += chunk.left[i];
-          right[offset + i] += chunk.right[i];
-        }
-        offset += chunk.left.length;
-        remaining -= chunk.left.length;
-        if (chunk.done) {
-          if (this.music.loop) {
-            // Возврат именно в начало loop-региона (а не к интро), с микрофейдом.
-            this.music.synth.resetToLoop();
-            continue;
-          }
-          this.music = null;
-          break;
-        }
-        if (chunk.left.length === 0) break;
+    const hasMusic = this.driver.state().musicSongId !== null;
+    if (hasMusic && this.musicPaused) {
+      return { left, right, done: false };
+    }
+    if (n > 0) {
+      const endSample = this.renderedSamples + n;
+      let guard = 0;
+      // Команды драйвера привязаны к абсолютным сэмплам; досрочно планируем только нужные кадры.
+      while (
+        frameStartSample(this.scheduledFrames, this.sampleRate, this.cyclesPerFrame) < endSample &&
+        guard++ < 10000
+      ) {
+        this.hardware.schedule(this.driver.scheduleFrame(this.scheduledFrames));
+        this.scheduledFrames++;
       }
-      if (this.music) done = false;
-    } else if (this.music && this.music.paused) {
-      done = false;
-    }
-
-    for (let index = this.sfx.length - 1; index >= 0; index--) {
-      const entry = this.sfx[index];
-      const chunk = entry.synth.render(n);
-      for (let i = 0; i < chunk.left.length; i++) {
-        left[i] += chunk.left[i] * entry.gain * this.sfxGain;
-        right[i] += chunk.right[i] * entry.gain * this.sfxGain;
+      this.hardware.renderBlockInto(left, right, n);
+      this.renderedSamples = endSample;
+      for (let i = 0; i < n; i++) {
+        left[i] = softLimitSample(left[i] * this.masterVolume);
+        right[i] = softLimitSample(right[i] * this.masterVolume);
       }
-      if (chunk.done) this.sfx.splice(index, 1);
-      else done = false;
+      this.pruneSfx();
     }
-
-    // Один мягкий лимитер на общем выходе (музыка + SFX), без двойного tanh.
-    for (let i = 0; i < n; i++) {
-      left[i] = softLimitSample(left[i] * this.masterVolume);
-      right[i] = softLimitSample(right[i] * this.masterVolume);
-    }
-    return { left, right, done };
+    return { left, right, done: !hasMusic && this.sfxActive.length === 0 };
   }
 }
 

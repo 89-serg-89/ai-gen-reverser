@@ -150,9 +150,11 @@ node scripts/build-web.mjs sonic
   `audio.soundBank`, `audio.sfx[]` и `audio.patches[]`; сцена выбирает музыку через `scene.music`
   (id песни SoundBank). MIDI-треки остаются в `audio.tracks[]`.
 - Рантайм (`packages/runtime/src/remake/audio-runtime.ts`): `AudioEngine` управляет музыкой (цикл с возвратом в
-  `loopStartSeconds`/`resetToLoop()`, смена/пауза), SFX по событиям и громкостью, применяет один
-  мягкий лимитер на общем выходе; `attachBrowserAudioOutput` подключает его к WebAudio
-  (`AudioWorkletNode` с fallback на AudioBuffer, `resume()` по первому жесту).
+  loop-регион `loopStartSeconds`/`loopEndSeconds` песни, смена/пауза), SFX по событиям и громкостью, применяет один
+  мягкий лимитер на общем выходе; с 12.6 рендер идёт через `HleZ80SoundDriver` (`core/sound-driver-hle.ts`) и
+  `GenesisAudioHardware` (`core/genesis-audio-hardware.ts`, YM2612 + SN76489 + DAC), а не через упрощённый
+  `SongSynthesizer` (остался для Node-WAV `extract-audio`/тестов). `attachBrowserAudioOutput` подключает движок к
+  WebAudio (`AudioWorkletNode` с fallback на AudioBuffer, `resume()` по первому жесту).
   `packages/runtime/src/core/audio-synth.ts` — общий детерминированный синтезатор для Node-WAV (44100 Гц) и
   браузера: FM-алгоритмы 0..7 (alg 6 исправлен), feedback, DT/MUL, TL 0.75 дБ/ед., огибающие в
   дБ-домене (D1R=0/D2R=0 удерживают, D1L до −93 дБ, release не обрезается через 0.35 с), KS,
@@ -314,8 +316,10 @@ node scripts/build-web.mjs sonic
     `/remake/<game>/<file>` — только файлы из `remake/web/` с белым списком расширений
     (`.html`, `.js`, `.json`, `.css`, `.png`, `.wasm`) через общий `resolveSafe`
     (traversal/symlink-escape заблокированы). Для HTML действует отдельная CSP:
-    `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:;
+    `default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data:;
     media-src data: blob:; connect-src data:; base-uri 'none'; form-action 'none'` —
+    `'wasm-unsafe-eval'` нужен WASM точной копии, `blob:` — AudioWorklet-модулю (Blob URL
+    создаёт сам runtime);
     статический просмотрщик и рантайм не смешиваются (у просмотрщика по-прежнему
     `script-src 'none'`).
   - `/game/<game>/` показывает карточку «Ремейк»: при наличии web-сборки — кнопку
@@ -442,8 +446,8 @@ node scripts/build-web.mjs sonic
   gameOver, сущности/физика/камера/правила/HUD/события) + адаптеры `services/studio/src/games/`
   (Dune + generic), внедряемые на Vite-сборке через `virtual:remake-game`; M68k-эмулятор,
   `RemakeLogicRuntime`/`GameLogicBridge` принадлежат Extractor и в браузерном Runtime не
-  исполняются; звук — `AudioEngine`/`SongSynthesizer` (YM2612 FM + SN76489 PSG + DAC,
-  WebAudio AudioWorklet/fallback); `?demo=1` — детерминированный скриптованный реплей.
+  исполняются; звук — `AudioEngine` на HLE-тракте `HleZ80SoundDriver` + `GenesisAudioHardware`
+  (YM2612 + SN76489 + DAC; WebAudio AudioWorklet/fallback); `SongSynthesizer` остаётся для Node-WAV; `?demo=1` — детерминированный скриптованный реплей.
 - **Ограничения (итог)**: это не эмулятор ROM и не побитовая эмуляция железа —
   физика/правила/синтез являются детерминированными моделями; VDP-растры/HInt,
   окно, точные тайминги 68k/Z80 и YM2612 (SSG-EG/special mode) не моделируются;

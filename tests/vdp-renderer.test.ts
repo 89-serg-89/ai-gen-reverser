@@ -159,9 +159,12 @@ function buildScene(): RuntimeGenesisVdp {
 
 class RecordingCanvas {
   readonly calls: Array<{ imageData: { width: number; height: number; data: Uint8ClampedArray }; dx: number; dy: number }> = [];
+  readonly created: Array<{ width: number; height: number; data: Uint8ClampedArray }> = [];
   imageSmoothingEnabled = true;
   createImageData(width: number, height: number): { width: number; height: number; data: Uint8ClampedArray } {
-    return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    const imageData = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+    this.created.push(imageData);
+    return imageData;
   }
   putImageData(imageData: { width: number; height: number; data: Uint8ClampedArray }, dx: number, dy: number): void {
     this.calls.push({ imageData, dx, dy });
@@ -368,6 +371,8 @@ describe("Этап 12.1: VDP-рендерер Runtime (Canvas/ImageData) из VR
     expect(ctx.imageSmoothingEnabled).toBe(false);
     expect(ctx.calls).toHaveLength(1);
     const call = ctx.calls[0];
+    // В браузере putImageData требует настоящий ImageData из createImageData, не plain-объект.
+    expect(call.imageData).toBe(ctx.created[0]);
     expect(call.dx).toBe(5);
     expect(call.dy).toBe(7);
     expect(call.imageData.width).toBe(640);

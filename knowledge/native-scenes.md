@@ -97,7 +97,8 @@
   `{ manifest, wasm, rom, paths }`; ошибки — `NativeCoreAssetError` с понятным текстом.
 - `packages/runtime/src/remake/native-audio.ts` — `NativeAudioQueue` (кольцевой буфер
   stereo Float32 с отбрасыванием переполнения), `attachNativeAudioOutput` (WebAudio
-  `ScriptProcessorNode`, без AudioWorklet/Blob — совместимо с CSP `script-src 'self'`),
+  `ScriptProcessorNode`; CSP `/remake/<game>/` включает `'wasm-unsafe-eval'` для WASM
+  и `blob:` для AudioWorklet-модуля `attachBrowserAudioOutput`),
   `pumpNativeAudio(audio, output)` (забирает захваченный PCM HLE-железа и кладёт в очередь).
 - `packages/runtime/src/remake/main.ts`:
   - `?mode=fidelity|remake` (и `?fidelity=1`) выбирает стартовый режим; по умолчанию
@@ -138,7 +139,8 @@
 
 - HLE-такты/тайминги VDP/HV и sample-based YM2612/SN76489/DAC приближённые; звук точной
   копии слышен через `ScriptProcessorNode` (AudioWorklet-клиент 12.2 в `main.ts` не
-  подключён; Blob-CSP-вопрос остаётся для будущего подключения ворклета).
+  подключён; `blob:` в CSP разрешён для ремейк-AudioEngine, но вопрос подключения
+  ворклета к точной копии остаётся открытым).
 - Динамический fallback (`M68kState`) в браузере не исполняется: нестатические случаи
   (`out-of-range`/`indirect-bounds`/`unsupported-opcode`/`address-error`) останавливают
   сессию с причиной; полный паритет с эмулятором/оракулом для таких ROM — вне 12.4.

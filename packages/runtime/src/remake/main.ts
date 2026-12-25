@@ -342,6 +342,7 @@ async function boot(): Promise<void> {
   let nativeSession: NativeCoreSession | null = null;
   let nativeAudio: NativeAudioOutput | null = null;
   let nativeError: string | null = null;
+  let remakeMusicPausedByMode = false;
 
   const ensureNativeSession = (): NativeCoreSession | null => {
     if (nativeSession) return nativeSession;
@@ -352,6 +353,12 @@ async function boot(): Promise<void> {
     try {
       const loaded = loadNativeCoreAssets(nativeScene.native, store);
       const core = loadNativeCoreWasm(loaded.wasm);
+      // PCM захватывается с частотой AudioContext: иначе при 48 кГц вывод на 44.1 кГц
+      // (или наоборот) звучит ускоренно/с изменённым тоном.
+      const wantAudio = nativeScene.native.captureAudio !== false;
+      if (wantAudio) {
+        nativeAudio = attachNativeAudioOutput();
+      }
       nativeSession = new NativeCoreSession(loaded.rom, core, {
         region: nativeScene.native.region,
         controller: nativeScene.native.controller,
@@ -360,14 +367,15 @@ async function boot(): Promise<void> {
           ? { entryPoint: nativeScene.native.entryAddress }
           : {}),
         ...(nativeScene.native.maxFrames !== undefined ? { maxFrames: nativeScene.native.maxFrames } : {}),
-        captureAudio: nativeScene.native.captureAudio !== false,
+        captureAudio: wantAudio,
+        ...(wantAudio && nativeAudio ? { audioSampleRate: nativeAudio.sampleRate } : {}),
       });
-      if (nativeScene.native.captureAudio !== false) {
-        nativeAudio = attachNativeAudioOutput();
-      }
       nativeError = null;
       return nativeSession;
     } catch (error) {
+      nativeAudio?.close();
+      nativeAudio = null;
+      nativeSession = null;
       nativeError = error instanceof Error ? error.message : String(error);
       console.warn("Режим точной копии недоступен:", nativeError);
       return null;
@@ -391,10 +399,25 @@ async function boot(): Promise<void> {
         updateModeButton();
         return false;
       }
+      // У режимов разные звуковые тракты: музыка ремейка не должна продолжать
+      // играть поверх точной копии (и наоборот).
+      if (audioEngine) {
+        const remakeAudio = audioEngine.state();
+        if (remakeAudio.musicSongId !== null && !remakeAudio.musicPaused) {
+          audioEngine.pauseMusic();
+          remakeMusicPausedByMode = true;
+        }
+        audioEngine.stopSfx();
+      }
+      void nativeAudio?.resume();
       mode = "fidelity";
     } else {
       // Не оставлять недоигранный PCM точной копии после возврата в ремейк.
       nativeAudio?.queue.clear();
+      if (remakeMusicPausedByMode) {
+        audioEngine?.resumeMusic();
+        remakeMusicPausedByMode = false;
+      }
       mode = "remake";
     }
     updateModeButton();

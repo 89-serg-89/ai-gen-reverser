@@ -37,7 +37,10 @@ ROM или DOM-глобалы: он принимает состояние VDP (V
     `cyclesPerFrame`), `renderVdpState(vdp | snapshot, options?)`.
   - Canvas 2D backend: `renderVdpFrameToImageData(frame, scale = 1)` (RGBA →
     `Uint8ClampedArray`, целочисленный nearest-neighbor масштаб 1..8),
-    `drawVdpFrameToCanvas(ctx, frame, { dx, dy, scale })`,
+    `drawVdpFrameToCanvas(ctx, frame, { dx, dy, scale })` (результат
+    `renderVdpFrameToImageData` — plain-объект; перед `putImageData` пиксели
+    копируются в настоящий `ImageData` из `ctx.createImageData`, иначе браузер
+    бросает `parameter 1 is not of type 'ImageData'`),
     `drawVdpStateToCanvas(ctx, vdp | snapshot, options)` — `ctx.putImageData` с
     `imageSmoothingEnabled = false`.
   - Base64 без Node: `bytesToBase64`, `base64ToBytes` (с проверкой длины).

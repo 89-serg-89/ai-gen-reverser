@@ -325,6 +325,34 @@ describe("Этап 12.4: NativeCoreSession (WASM-ядро на HLE-железе)
     expect(pcm.length % 2).toBe(0);
     expect(session.takeCapturedAudio().length).toBe(0);
   });
+
+  it("передаёт audioSampleRate в HLE-звук (браузерный AudioContext 48 кГц не ускоряет PCM)", () => {
+    const rom = buildScreenRom();
+    const compiled = compileLinkedCore(new Uint8Array(rom));
+    const wasm = loadNativeCoreWasm(compiled.wasm);
+    const session48 = new NativeCoreSession(new Uint8Array(rom), wasm, {
+      region: "ntsc",
+      controller: "6-button",
+      captureAudio: true,
+      audioSampleRate: 48000,
+    });
+    const session44 = new NativeCoreSession(new Uint8Array(rom), wasm, {
+      region: "ntsc",
+      controller: "6-button",
+      captureAudio: true,
+      audioSampleRate: 44100,
+    });
+    expect(session48.machine.sound.sampleRate).toBe(48000);
+    expect(session44.machine.sound.sampleRate).toBe(44100);
+    session48.runFrame(0);
+    session44.runFrame(0);
+    const pcm48 = session48.takeCapturedAudio();
+    const pcm44 = session44.takeCapturedAudio();
+    expect(pcm48.length).toBeGreaterThan(0);
+    expect(pcm44.length).toBeGreaterThan(0);
+    expect(pcm48.length / pcm44.length).toBeGreaterThan(1.05);
+    expect(pcm48.length / pcm44.length).toBeLessThan(1.12);
+  });
 });
 
 describe("Этап 12.4: NativeCoreSession — прерывания, STOP, исключения, лимиты и halt-причины", () => {
