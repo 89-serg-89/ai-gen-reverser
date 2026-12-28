@@ -10,7 +10,10 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { build } from "vite";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outDir = path.resolve(repoRoot, "dist", "web");
+// REMAKE_OUT_DIR — для E2E/локальных проверок синтетической фикстуры без перезаписи dist/web.
+const outDir = process.env.REMAKE_OUT_DIR
+  ? path.resolve(process.env.REMAKE_OUT_DIR)
+  : path.resolve(repoRoot, "dist", "web");
 const game = process.argv[2] ?? process.env.REMAKE_GAME ?? "dune";
 
 const exportModulePath = path.resolve(repoRoot, "services", "builder", "dist", "remake-export.js");

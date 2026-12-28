@@ -38,6 +38,7 @@ workspace/extracted/
 
 # Dev-only эталон (headless-оракул) и кэш эталонных трасс — не в git и не в продукт
 workspace/oracle/
+workspace/browsers/
 workspace/reference/
 workspace/traces/
 workspace/test-suites/

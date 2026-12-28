@@ -584,4 +584,51 @@ describe("Этап 8.1: границы монорепозитория", () => {
     expect(buildSource).toContain("evaluateRemakeWebBudgets");
     expect(buildSource).toContain("withinBudget");
   });
+
+  it("15.0a: Playwright — только dev E2E-обвязка (scripts/tests), без импортов из packages/services", () => {
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(rootPkg.scripts?.["test:e2e"]).toBeDefined();
+    expect(rootPkg.scripts?.["e2e:install"]).toBeDefined();
+    expect(rootPkg.dependencies?.["playwright-core"]).toBeUndefined();
+    expect(rootPkg.devDependencies?.["playwright-core"]).toBeDefined();
+    for (const rel of [
+      "scripts/browser-harness.mjs",
+      "scripts/fetch-browser.mjs",
+      "tests/browser-e2e.test.ts",
+      "vitest.e2e.config.ts",
+    ]) {
+      expect(fs.existsSync(path.join(repoRoot, rel)), `${rel} отсутствует`).toBe(true);
+    }
+    const gitignore = fs.readFileSync(path.join(repoRoot, ".gitignore"), "utf8");
+    expect(gitignore).toContain("workspace/browsers/");
+
+    for (const pkg of Object.keys(PACKAGE_DIRS) as WorkspaceName[]) {
+      const pkgDir = path.join(repoRoot, PACKAGE_DIRS[pkg]);
+      const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        optionalDependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      for (const field of ["dependencies", "optionalDependencies", "devDependencies"] as const) {
+        expect(manifest[field]?.["playwright-core"], `${pkg} не должен зависеть от playwright-core`).toBeUndefined();
+        expect(manifest[field]?.["playwright"], `${pkg} не должен зависеть от playwright`).toBeUndefined();
+        expect(manifest[field]?.["@playwright/test"], `${pkg} не должен зависеть от @playwright/test`).toBeUndefined();
+      }
+      for (const file of walkTypeScriptFiles(path.join(pkgDir, "src"))) {
+        const rel = path.relative(repoRoot, file).split(path.sep).join("/");
+        const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
+        expect(
+          specs.some((spec) => spec === "playwright" || spec.startsWith("playwright/") || spec.startsWith("playwright-core") || spec.startsWith("@playwright/")),
+          `${rel} импортирует Playwright (запрещено в packages/services)`,
+        ).toBe(false);
+      }
+    }
+    // Браузерный тест не попадает в быстрый `npm test` (отдельный гейт test:e2e).
+    const vitestConfig = fs.readFileSync(path.join(repoRoot, "vitest.config.ts"), "utf8");
+    expect(vitestConfig).toContain("tests/browser-e2e.test.ts");
+  });
 });

@@ -401,6 +401,8 @@ export interface RemakeDebugSnapshot {
   getStatus(): string;
   getError(): string;
   getFixedSteps(): number;
+  saveState?: () => unknown;
+  loadState?: (input: unknown) => boolean;
   getLogicState(): Record<string, unknown> | null;
   getAudioState(): Record<string, unknown> | null;
   getModsState(): Record<string, unknown> | null;

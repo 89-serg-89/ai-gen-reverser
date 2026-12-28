@@ -164,7 +164,7 @@ workspace/extracted/dune/
 - [docs/README.md](docs/README.md) — карта документации; [docs/architecture.md](docs/architecture.md) — монорепозиторий и границы сервисов, Base Pack v2, Project и слои, SDK v0 и хуки, dev-only оракул.
 - [docs/cli.md](docs/cli.md) — справочник всех CLI-команд (генерируется из `src/cli-commands.ts`: `npm run docs:cli`).
 - [knowledge/README.md](knowledge/README.md) — база знаний по железу Genesis, форматам сжатия, звуку, эмулятору, оракулу и авторазбору.
-- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–16, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–12.6.
+- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–17, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–12.6.
 - [AGENTS.md](AGENTS.md) — команды, конвенции и процесс для AI-агентов; [docs/process/](docs/process/) — исторические логи ревью и аудита этапов.
 - [LICENCE](LICENCE) — MIT.
 
@@ -180,6 +180,8 @@ npm test                    # vitest: синтетика всегда; r2/dune/o
 npm run typecheck           # tsc по packages/services + src + tests
 npm run build               # project references → dist/index.js
 npm run check:boundaries    # только тест границ монорепозитория
+npm run e2e:install         # dev-only Chromium Playwright в gitignored workspace/browsers/
+npm run test:e2e            # E2E продукта в настоящем браузере (без браузера — skipIf)
 npm run docs:cli            # обновить docs/cli.md из src/cli-commands.ts
 npm run docs:check          # проверить, что docs/cli.md актуален
 npm run build:web           # статическая сборка dist/web (по умолчанию dune)
@@ -192,6 +194,7 @@ docker-compose run --rm --entrypoint npm ai-reverser test
 - Golden-сверка декодеров Sonic 1: байты реальных ассетов не коммитятся. Положите `Flowers at Ending.kos`, `Sega Logo (REV00).nem` и `Sega Logo (REV00).eni` в `workspace/roms/sonic/golden/` (gitignored) или задайте `SONIC_GOLDEN_PATH`; без файлов golden-тесты скипаются, в CI гоняется синтетика.
 - Dev-only оракул (Genesis Plus GX WASM, некоммерческая лицензия, **не входит в продукт**): `npm run oracle:install` ставит внешний пакет в gitignored `workspace/oracle/`; без него интеграционные тесты с оракулом скипаются. Границы и лицензия — [knowledge/oracle.md](knowledge/oracle.md).
 - Векторы стандартного набора MC68000 — `npm run fetch:m68000-tests` (gitignored `workspace/test-suites/`).
+- Dev-only E2E в настоящем браузере (Playwright Chromium, Apache-2.0, **не входит в продукт/сборки**): `npm run e2e:install` ставит браузер в gitignored `workspace/browsers/`, `npm run test:e2e` проверяет `remake/web`/`dist/web`/Studio на синтетической фикстуре; без браузера сценарии скипаются. Подробности — [knowledge/browser-testing.md](knowledge/browser-testing.md).
 
 ### Правовые ограничения
 

@@ -195,6 +195,8 @@ async function boot(): Promise<void> {
       getStatus: () => statusElement.textContent ?? "",
       getError: () => (typeof report.error === "string" ? report.error : ""),
       getFixedSteps: () => Number(report.framesRun ?? 0),
+      saveState: () => null,
+      loadState: () => false,
       getLogicState: () => null,
       getAudioState: () => null,
       getModsState: () => null,
@@ -589,6 +591,12 @@ async function boot(): Promise<void> {
     getStatus: () => statusElement.textContent ?? "",
     getError: () => document.getElementById("error")?.textContent ?? "",
     getFixedSteps: () => loop.stepCount,
+    // Этап 15.0a: сохранение/восстановление состояния GameRuntime в браузере (E2E save/load).
+    saveState: () => game.saveState(),
+    loadState: (input: unknown) => {
+      game.loadState(input);
+      return true;
+    },
     // Браузерный движок не исполняет логику; поле сохранено для совместимости debug API.
     getLogicState: () => null,
     getAudioState: () => audioEngine?.state() ?? null,
