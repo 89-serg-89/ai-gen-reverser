@@ -357,6 +357,9 @@ function _divCycles(signed: boolean, dividend: number, divisor: number): number 
 }
 `;
 
+/** Runtime-хелперы TS-бэкенда (этап 14.1: реэкспорт для поднятого TS по подсистемам). */
+export const M68K_TS_RUNTIME_HELPERS = TS_HELPERS;
+
 export interface M68kTsBackendOptions {
   /** Комментарий к сгенерированному модулю. */
   title?: string;
@@ -380,10 +383,17 @@ class TsEmitter {
   private readonly indirectChecks: Map<number, M68kCoreIndirectCheck>;
 
   constructor(
-    private readonly program: M68kCoreProgram,
+    private readonly program: M68kCoreProgram | null,
     indirectChecks: readonly M68kCoreIndirectCheck[] = [],
   ) {
     this.indirectChecks = new Map(indirectChecks.map((check) => [check.instructionAddress, check]));
+  }
+
+  /** Этап 14.1: тело одной инструкции (без обёртки `case`/`pc`/тактов) для поднятого TS. */
+  emitBodyLines(inst: M68kIrInstruction): string[] {
+    const lines: string[] = [];
+    this.emitBody(inst, lines);
+    return lines;
   }
 
   private tmp(prefix = "_t"): string {
@@ -496,13 +506,15 @@ class TsEmitter {
   }
 
   generate(): string {
+    const program = this.program;
+    if (!program) throw new Error("Cannot generate a full module without a program");
     const body: string[] = [];
-    for (const inst of this.program.instructions) {
+    for (const inst of program.instructions) {
       body.push(this.emitInstruction(inst));
     }
-    const entry = hex(this.program.entryAddress);
-    return `// Generated from ${this.program.format} v${this.program.schemaVersion} by ${this.program.generator} ${this.program.generatorVersion}.
-// Program: ${hex(this.program.entryAddress)}.., ${this.program.instructions.length} instruction(s), program hash ${this.program.contentHash}.
+    const entry = hex(program.entryAddress);
+    return `// Generated from ${program.format} v${program.schemaVersion} by ${program.generator} ${program.generatorVersion}.
+// Program: ${hex(program.entryAddress)}.., ${program.instructions.length} instruction(s), program hash ${program.contentHash}.
 // Do not edit by hand; regenerate from the IR. Backend: TypeScript (readable, exact flag semantics).
 
 export interface M68kCoreMemory {
@@ -1320,6 +1332,27 @@ ${body.join("\n")}
         return;
       }
     }
+  }
+}
+
+export interface M68kTsBodyEmitterOptions {
+  indirectChecks?: readonly M68kCoreIndirectCheck[];
+}
+
+/** Этап 14.1: эмиттер тела IR-инструкций для читаемого TS по функциям/подсистемам. */
+export class M68kTsBodyEmitter {
+  private readonly emitter: TsEmitter;
+
+  constructor(options: M68kTsBodyEmitterOptions = {}) {
+    this.emitter = new TsEmitter(null, options.indirectChecks ?? []);
+  }
+
+  /** Строки кода инструкции (семантика флагов/EA/тактов как в точном TS-бэкенде). */
+  emitBody(inst: M68kIrInstruction, options: { linear?: boolean } = {}): string[] {
+    const lines = this.emitter.emitBodyLines(inst);
+    if (!options.linear) return lines;
+    // В точном бэкенде `break` внутри `case` завершает диспетчер; в линейной функции — возврат.
+    return lines.map((line) => line.replace(/\bbreak;\s*\}/g, "return; }"));
   }
 }
 

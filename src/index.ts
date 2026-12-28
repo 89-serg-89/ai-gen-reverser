@@ -79,6 +79,9 @@ import {
 import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomMutabilityMarkup } from "@ai-gen-reverser/extractor/core/mutability-markup.js";
+import { liftM68kProgram } from "@ai-gen-reverser/extractor/core/ir-lift.js";
+import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
+import type { LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import {
@@ -138,6 +141,7 @@ const KNOWN_COMMANDS = new Set([
   "code-map",
   "data-map",
   "mutability-markup",
+  "lift-ir",
   "sound-map",
   "autoconfig",
   "corpus-metrics",
@@ -324,6 +328,30 @@ async function writeNativeCoreAot(
   console.log(`Native core manifest: workspace/${formatWorkspacePath(manifestPath)}`);
   for (const warning of result.manifest.warnings) console.log(`Warning: ${warning}`);
   return { result, absDir };
+}
+
+/** Этап 14.1: запись отчёта lifted-program и сгенерированных TS-файлов в workspace/extracted/. */
+async function writeLiftedProgramArtifact(
+  report: LiftedProgram,
+  rawOutputPath: string,
+): Promise<{ reportAbs: string; filePaths: string[] }> {
+  const reportAbs = await resolveExtractedOutputPath(rawOutputPath);
+  if (!/\.json$/i.test(reportAbs)) throw new Error("lifted-program output path must end with .json");
+  const outDir = path.dirname(reportAbs);
+  fs.mkdirSync(outDir, { recursive: true });
+  const resolvedRoot = fs.realpathSync(outDir);
+  const filePaths: string[] = [];
+  for (const file of report.files) {
+    const target = path.resolve(resolvedRoot, file.path);
+    if (target !== resolvedRoot && !target.startsWith(`${resolvedRoot}${path.sep}`)) {
+      throw new Error(`Lifted TS file path escapes output directory: ${file.path}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, file.content, "utf8");
+    filePaths.push(target);
+  }
+  fs.writeFileSync(reportAbs, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  return { reportAbs, filePaths };
 }
 
 async function writeLinkedCoreAot(
@@ -1422,6 +1450,111 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Mutability markup failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "lift-ir") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let gameConfigPath: string | undefined;
+      let gameplayPath: string | undefined;
+      let markupPath: string | undefined;
+      let codeMapPath: string | undefined;
+      let linkedPath: string | undefined;
+      let id: string | undefined;
+      let maxFunctions: number | undefined;
+      let noRamDiscovery = false;
+      const valueOptions = new Set([
+        "--game-config",
+        "--gameplay",
+        "--markup",
+        "--code-map",
+        "--linked",
+        "--id",
+        "--max-functions",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === "--no-ram-discovery") {
+          noRamDiscovery = true;
+        } else if (valueOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--game-config") gameConfigPath = trimmed;
+          else if (arg === "--gameplay") gameplayPath = trimmed;
+          else if (arg === "--markup") markupPath = trimmed;
+          else if (arg === "--code-map") codeMapPath = trimmed;
+          else if (arg === "--linked") linkedPath = trimmed;
+          else if (arg === "--id") id = trimmed;
+          else if (arg === "--max-functions") {
+            if (!/^\d+$/.test(trimmed)) throw new Error("--max-functions must be a positive integer");
+            maxFunctions = Number(trimmed);
+            if (maxFunctions < 1 || maxFunctions > 100_000) {
+              throw new Error("--max-functions must be an integer in 1..100000");
+            }
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+        throw new Error("--id must be a simple identifier");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const defaultGame = id ?? slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "lifted", "lifted-program.json");
+      const readWorkspaceJson = async (rawPath: string, label: string): Promise<unknown> => {
+        const abs = await resolveExistingInsideWorkspace(rawPath, label);
+        return JSON.parse(fs.readFileSync(abs, "utf-8")) as unknown;
+      };
+      let config: unknown;
+      if (gameConfigPath !== undefined) config = await readWorkspaceJson(gameConfigPath, "game config path");
+      let gameplay: unknown;
+      if (gameplayPath !== undefined) gameplay = await readWorkspaceJson(gameplayPath, "gameplay path");
+      let markup: unknown;
+      if (markupPath !== undefined) markup = await readWorkspaceJson(markupPath, "markup path");
+      let codeMap: unknown;
+      if (codeMapPath !== undefined) codeMap = await readWorkspaceJson(codeMapPath, "code-map path");
+      let linked: M68kLinkedProgram | undefined;
+      if (linkedPath !== undefined) {
+        const abs = await resolveExistingInsideWorkspace(linkedPath, "linked program path");
+        linked = parseM68kLinkedProgramJson(fs.readFileSync(abs, "utf-8"));
+      }
+      const report = liftM68kProgram(fs.readFileSync(absRom), {
+        game: defaultGame,
+        ...(config !== undefined ? { config } : {}),
+        ...(gameplay !== undefined ? { gameplay } : {}),
+        ...(markup !== undefined ? { markup } : {}),
+        ...(codeMap !== undefined ? { codeMap } : {}),
+        ...(linked !== undefined ? { linked } : {}),
+        ...(linked === undefined && noRamDiscovery ? { linkOptions: { discoverRamCode: false } } : {}),
+        ...(maxFunctions !== undefined ? { maxFunctions } : {}),
+      });
+      const written = await writeLiftedProgramArtifact(report, rawOutput);
+      console.log(`Lifted program saved: workspace/${formatWorkspacePath(written.reportAbs)}`);
+      console.log(
+        `Subsystems: ${report.summary.subsystems} (${report.subsystems.map((s) => `${s.id}:${s.functionIds.length}`).join(", ")}), functions: ${report.summary.functions}, annotations: ${report.summary.annotations} (functions ${report.summary.annotatedFunctions}), lifted lines: ${report.summary.liftedLines}, unresolved calls: ${report.summary.unresolvedCalls}`,
+      );
+      console.log(
+        `Files: ${report.files.map((file) => `${file.path} (${file.bytes} B)`).join(", ")}`,
+      );
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Lift IR failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
@@ -4175,6 +4308,9 @@ async function main(): Promise<void> {
       messageBus.log("Main", "info", "Running extract-all pipeline...");
       const { llm, reason } = optionalLLM();
       let failed = false;
+      let extractAllLinked: M68kLinkedProgram | undefined;
+      let extractAllMarkup: unknown;
+      let extractAllGameplay: unknown;
       try {
         const agent = new FullReverseAgent({ llm, llmUnavailableReason: reason });
         const result = await agent.reverse(romPath);
@@ -4240,7 +4376,8 @@ async function main(): Promise<void> {
         try {
           const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
           const rom = fs.readFileSync(absRom);
-          await writeLinkedCoreAot(rom, {}, path.join("extracted", game, "core"), "extract-all");
+          const linkedResult = await writeLinkedCoreAot(rom, {}, path.join("extracted", game, "core"), "extract-all");
+          extractAllLinked = linkedResult.linked;
         } catch (error) {
           failed = true;
           console.error(`Linked core AOT failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -4320,11 +4457,13 @@ async function main(): Promise<void> {
               );
             }
           }
+          extractAllGameplay = gameplayAsset;
           const report = analyzeRomMutabilityMarkup(rom, {
             id: game,
             ...(context.gameConfig !== undefined ? { config: context.gameConfig } : {}),
             ...(gameplayAsset !== undefined ? { gameplay: gameplayAsset } : {}),
           });
+          extractAllMarkup = report;
           const absOutput = await resolveExtractedOutputPath(
             path.join("extracted", game, "analysis", "mutability_markup.json"),
           );
@@ -4336,6 +4475,30 @@ async function main(): Promise<void> {
         } catch (error) {
           failed = true;
           console.error(`Mutability markup failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+
+        // Этап 14.1: автоаннотация и подъём IR в читаемый TS по подсистемам.
+        try {
+          if (!extractAllLinked) throw new Error("linked M68k core is unavailable");
+          const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+          const rom = fs.readFileSync(absRom);
+          const lifted = liftM68kProgram(rom, {
+            game,
+            linked: extractAllLinked,
+            ...(context.gameConfig !== undefined ? { config: context.gameConfig } : {}),
+            ...(extractAllGameplay !== undefined ? { gameplay: extractAllGameplay } : {}),
+            ...(extractAllMarkup !== undefined ? { markup: extractAllMarkup } : {}),
+          });
+          const written = await writeLiftedProgramArtifact(
+            lifted,
+            path.join("extracted", game, "lifted", "lifted-program.json"),
+          );
+          console.log(
+            `Lifted program saved: workspace/${formatWorkspacePath(written.reportAbs)} (subsystems ${lifted.summary.subsystems}, functions ${lifted.summary.functions}, annotations ${lifted.summary.annotations}, files ${lifted.files.length})`,
+          );
+        } catch (error) {
+          failed = true;
+          console.error(`Lift IR failed: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         try {

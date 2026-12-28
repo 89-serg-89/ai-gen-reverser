@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { makeTmpWorkspace, hasRadare2, ENTRY_POINT } from "./helpers/fixture-rom.js";
+import { parseLiftedProgramJson } from "@ai-gen-reverser/contracts/lifted-program.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
@@ -156,6 +157,15 @@ describe("CLI smoke: extract-all / play", () => {
     expect(coreManifest.functions.length).toBeGreaterThanOrEqual(1);
     expect(coreManifest.functions[0].entryAddress).toBe(ENTRY_POINT);
     expect(fs.existsSync(path.join(base, "core", coreManifest.functions[0].wasmFile))).toBe(true);
+    expect(run.stdout).toContain("Lifted program saved: workspace/extracted/test-all/lifted/lifted-program.json");
+    const liftedPath = path.join(base, "lifted", "lifted-program.json");
+    expect(fs.existsSync(liftedPath)).toBe(true);
+    const lifted = parseLiftedProgramJson(fs.readFileSync(liftedPath, "utf-8"));
+    expect(lifted.source.functionCount).toBeGreaterThanOrEqual(1);
+    expect(lifted.sources.markup).toBe(true);
+    for (const file of lifted.files) {
+      expect(fs.existsSync(path.join(path.dirname(liftedPath), file.path))).toBe(true);
+    }
     const pack = JSON.parse(fs.readFileSync(path.join(base, "remake", "pack.json"), "utf-8"));
     expect(pack.sprites).toHaveLength(1);
     expect(pack.scenes[0].sprites).toHaveLength(1);

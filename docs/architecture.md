@@ -165,6 +165,13 @@ builder   → { contracts, runtime, sdk, studio }
 - Studio UI (`studio-render.ts`/`studio-client-source.ts`): панель `#panel-publish`, формы `data-publish-form`/`data-export-project-form`, `data-publish-url`/`data-export-project-url`, результат в `[data-publish-result]` без inline-JS; hot reload подхватывает новый `revision`.
 - Подробности/ограничения — `knowledge/publish-export.md`; тесты — `tests/publish-export.test.ts`.
 
+## Автоаннотация и подъём IR в читаемый TS (Этап 14.1)
+
+- `packages/contracts/src/lifted-program.ts` — браузерно-безопасный zod-контракт `lifted-program` v1 (`format`, `schemaVersion`, `source`, `sources`, `subsystems[]`, `functions[]` с аннотациями/вызовами/TS-исходником, `files[]` с `runtime.ts`/`<subsystem>.ts`/`index.ts`, `summary`, `warnings`, `contentHash`): `parse*`/`validateLiftedProgram`/`stringifyLiftedProgram`/`computeLiftedProgramHash`; проверяет уникальность ID/имён/путей, подсистемы, хеши и сводку.
+- `services/extractor/src/core/ir-lift.ts` — `liftM68kProgram(rom, options)` / `stringifyLiftedProgram`: линкует ROM (или берёт `linked`), применяет `markup`/`config`/`codeMap`/`gameplay` (имена/роли памяти/события), автоаннотирует порты Genesis (контроллеры/VDP/YM2612/Z80), RAM-привязки по ролям, сегменты данных, вызовы/переходы, классифицирует подсистемы (`input/movement/ai/combat/hud/menu/map/audio/video/system/other`) с confidence/evidence и распространением по графу вызовов.
+- `services/extractor/src/core/ir-lift-ts.ts` — генерация читаемого TS из IR: функции с блоками/структурированными циклами и переходами (при пересекающихся интервалах CFG — локальный диспетчер `state.pc`), общие хелперы точной семантики (`m68k-ts-backend.ts` реэкспортирует `M68K_TS_RUNTIME_HELPERS`/`M68kTsBodyEmitter`). CLI `lift-ir <rom> [output] [--game-config] [--gameplay] [--markup] [--code-map] [--linked] [--id] [--max-functions] [--no-ram-discovery]` пишет JSON + TS в `workspace/extracted/<slug>/lifted/`; `extract-all` делает это автоматически в `extracted/<game>/lifted/`.
+- Подробности/ограничения — `knowledge/semantic-lift.md`; тесты — `tests/lifted-program.test.ts`.
+
 ## Dev-only оракул и трассы
 
 - **Оракул** — внешний dev-инструмент Genesis Plus GX (libretro core в WASM, некоммерческая лицензия), пакет `romdev-core-gpgx@0.15.3`. **Не входит** в `package.json`/`package-lock.json`/`Dockerfile`/CI-установку/продукт/Remake Pack/Base Pack/браузерную сборку; ставится локально в gitignored `workspace/oracle/` (`npm run oracle:install`) или подключается через `ORACLE_PACKAGE_PATH`. Пин версии/хешей/лицензии — `services/extractor/src/oracle/oracle-spec.ts`; импортируется динамически только из `services/extractor/src/oracle/`. Границы закреплены `tests/boundaries.test.ts`.

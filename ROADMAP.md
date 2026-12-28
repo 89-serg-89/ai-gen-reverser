@@ -242,7 +242,7 @@ ROM ──► [A. Extractor] ──► Base Pack ──► [B. Studio/Modifier] 
 
 **Что делаем:**
 
-- **14.1.** Автоаннотация и подъём IR в читаемый TS по подсистемам.
+- **14.1 (реализовано).** Автоаннотация и подъём IR в читаемый TS по подсистемам: `lifted-program` v1 (`packages/contracts/src/lifted-program.ts`) + `services/extractor/src/core/{ir-lift,ir-lift-ts}.ts` — детерминированный подъём `m68k-linked-program`/ROM в отдельные TS-функции с `runtime.ts` и модулями подсистем (`input/movement/ai/combat/hud/menu/map/audio/video/system/other`), автоимена из markup/config/code-map, аннотации портов (контроллеры/VDP/YM2612/Z80), RAM-привязок по ролям, сегментов данных и вызовов, классификация подсистем с confidence/evidence и распространением по графу вызовов, структурированные циклы/переходы (при пересечении CFG — локальный диспетчер `state.pc`); CLI `lift-ir` и автоматическая запись в `extract-all` (`extracted/<game>/lifted/lifted-program.json` + `*.ts`). Подробности/ограничения — `knowledge/semantic-lift.md`; тесты — `tests/lifted-program.test.ts`.
 - **14.2.** Миграция «удушающим» методом: замена по одной подсистеме (ввод → движение → ИИ → бой → HUD → меню → карта) с проверкой по точному ядру.
 - **14.3.** Автогенерация правил и данных без адаптеров под игру.
 - **14.4.** Метрика «доля пересказанного кода» по каждой игре; рост от версии к версии. Dune первой доходит до 100% как эталон.

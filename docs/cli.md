@@ -33,6 +33,7 @@
   - [`analyze-gameplay`](#analyze-gameplay) — GameplayAnalyzerAgent: сущности/статы/таблицы/начальное состояние/entry points → gameplay/gameplay.json
   - [`extract-data-table`](#extract-data-table) — DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json
   - [`full-reverse`](#full-reverse) — Инспекция + графика + звук + логика → manifest.json и report.md
+  - [`lift-ir`](#lift-ir) — Автоаннотация и подъём M68k IR в читаемый TS по подсистемам: lifted-program v1 + *.ts
   - [`recompile`](#recompile) — AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
 - **Авторазбор без конфига**
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
@@ -458,6 +459,27 @@ node dist/index.js full-reverse <rom-path>
 
 ```bash
 node dist/index.js full-reverse "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### lift-ir
+
+```bash
+node dist/index.js lift-ir <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--markup <path>] [--code-map <path>] [--linked <path>] [--id <id>] [--max-functions n] [--no-ram-discovery]
+```
+
+Автоаннотация и подъём M68k IR в читаемый TS по подсистемам: lifted-program v1 + *.ts
+
+Линкует ROM (`m68k-linked-program`, если не передан готовый `--linked`) и детерминированно поднимает IR каждой функции в читаемый TypeScript: отдельные функции с блоками/переходами (семантика инструкций и флагов как в точном TS-бэкенде), общие runtime-хелперы (`runtime.ts`) и модули по подсистемам (`input`/`movement`/`ai`/`combat`/`hud`/`menu`/`map`/`audio`/`video`/`system`/`other`), `index.ts`. LLM не используется.
+
+Автоаннотация: имена/описания из `--markup` (`mutability-markup`/BasePack.markup) или `--game-config`, кандидаты имён из `--code-map`; порты (контроллеры/VDP/YM2612/Z80), RAM-привязки по ролям, сегменты данных, прямые/косвенные вызовы и переходы; классификация подсистемы по имени, портам/памяти, событиям и графу вызовов с confidence/evidence.
+
+Результат: JSON-отчёт `lifted-program` v1 (zod-схема, `contentHash`, сводка) и TS-файлы рядом с ним, по умолчанию в `workspace/extracted/<slug>/lifted/`; JSON/входные файлы — только из `workspace/`, выход — только в `workspace/extracted/` (path-guard). `extract-all` автоматически пишет `extracted/<game>/lifted/lifted-program.json` и TS-файлы. Подробности/ограничения — `knowledge/semantic-lift.md`.
+
+Примеры:
+
+```bash
+node dist/index.js lift-ir "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js lift-ir "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/lifted/lifted-program.json --game-config workspace/games-configs/dune.json --markup extracted/dune/analysis/mutability_markup.json
 ```
 
 ### recompile

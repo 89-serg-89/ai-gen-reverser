@@ -109,7 +109,8 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Звук для ремейка | `extract-audio <rom> [track-or-sfx]` | `sounds/sound_bank.json` (FM/PSG/PCM-патчи, треки, SFX) + `sounds/rendered/*.wav` |
 | Логика | `analyze-function`, `analyze-logic <rom> [fn]` | `logic/*.ts`, `logic/program.json` (окна кода функций, граф вызовов) |
 | Данные игры | `extract-data-table`, `analyze-gameplay <rom>` | `logic/data_tables.json`, `gameplay/gameplay.json` |
-| Всё сразу | `full-reverse` / `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика + спрайты/уровни/gameplay, `remake/pack.json` (SoundBank — отдельно `extract-audio`) |
+| Всё сразу | `full-reverse` / `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика + спрайты/уровни/gameplay, `core/` (AOT/точное ядро), `analysis/mutability_markup.json`, `lifted/` (автоаннотированный TS по подсистемам), `remake/pack.json` (SoundBank — отдельно `extract-audio`) |
+| Автоаннотация и подъём IR | `lift-ir <rom> [output] [--game-config] [--gameplay] [--markup] [--code-map] [--linked]` | `lifted/lifted-program.json` (`lifted-program` v1: подсистемы, аннотации портов/памяти/вызовов, confidence/evidence) + читаемые TS-модули `runtime.ts`, `<subsystem>.ts`, `index.ts` |
 | Ремейк | `remake`, `build-remake [--project]`, `rebase-project`, `export-project`, `play` | Base Pack + Project → `remake/{base,pack.json,assets,web}`; слои проекта (assets/data/bindings/hooks/overrides/patches/new), включая подмену спрайтов/сцен/палитр/звука через `bindings` без изменения логики, замену функций с контрактом/проверкой трасс через `overrides` и правку открытой логики через `patches` (TS/diff); перебазирование проекта на новую Base Pack (`rebase-project`, авто при переизвлечении, отчёт конфликтов); `export-project` — JSON-слои (`remake/project-export.json`) отдельно от базы |
 | Просмотр и Studio | `web [port] [host]` | менеджер игр, просмотрщик ассетов, раздача `/remake/<game>/` и Studio UI `/studio/<game>/`: дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука (слои Project без изменения Base Pack), инспектор сущностей, timeline трасс, diff PNG-кадров, предпросмотр с hot reload, конфликты и регрессии, **публикация одной кнопкой** (`POST /api/publish` собирает `remake/web/`) и экспорт JSON-слоёв (`POST /api/export-project`), ИИ-ассистент (Base Pack + разметка + SDK, каждое изменение подтверждается headless-прогоном; нужен `OPENAI_API_KEY` у сервера) |
 | Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig`/`mutability-markup`/`corpus-metrics` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом, разметка изменяемости (сущности/функции/память/события/хуки), метрики покрытия/пробелов по корпусу |
@@ -139,9 +140,10 @@ workspace/extracted/dune/
 ├── logic/
 │   ├── <name>.ts, program.json, data_tables.json
 ├── gameplay/gameplay.json
-├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig)
+├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig, mutability_markup)
 ├── corpus/metrics.json       # метрики авторазбора по корпусу (corpus-metrics)
 ├── core/                     # AOT M68k-ядро: *.core.{ir.json,ts,wasm} + native-core.json; program.linked.{json,ts,wasm} + program.linked.rom + linked-core.json + exact-core.json (recompile / --link)
+├── lifted/                   # автоаннотация/подъём IR (14.1): lifted-program.json + runtime.ts, <subsystem>.ts, index.ts (lift-ir / extract-all)
 └── remake/
     ├── base/base.json + base/assets/   # неизменяемая Base Pack v2 (assets/core/ — точное ядро локально)
     ├── project.json                    # слои правок Project (создаётся при первом экспорте)

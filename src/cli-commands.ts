@@ -324,6 +324,21 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "lift-ir",
+    usage: "lift-ir <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--markup <path>] [--code-map <path>] [--linked <path>] [--id <id>] [--max-functions n] [--no-ram-discovery]",
+    summary: "Автоаннотация и подъём M68k IR в читаемый TS по подсистемам: lifted-program v1 + *.ts",
+    group: "logic",
+    details: [
+      "Линкует ROM (`m68k-linked-program`, если не передан готовый `--linked`) и детерминированно поднимает IR каждой функции в читаемый TypeScript: отдельные функции с блоками/переходами (семантика инструкций и флагов как в точном TS-бэкенде), общие runtime-хелперы (`runtime.ts`) и модули по подсистемам (`input`/`movement`/`ai`/`combat`/`hud`/`menu`/`map`/`audio`/`video`/`system`/`other`), `index.ts`. LLM не используется.",
+      "Автоаннотация: имена/описания из `--markup` (`mutability-markup`/BasePack.markup) или `--game-config`, кандидаты имён из `--code-map`; порты (контроллеры/VDP/YM2612/Z80), RAM-привязки по ролям, сегменты данных, прямые/косвенные вызовы и переходы; классификация подсистемы по имени, портам/памяти, событиям и графу вызовов с confidence/evidence.",
+      "Результат: JSON-отчёт `lifted-program` v1 (zod-схема, `contentHash`, сводка) и TS-файлы рядом с ним, по умолчанию в `workspace/extracted/<slug>/lifted/`; JSON/входные файлы — только из `workspace/`, выход — только в `workspace/extracted/` (path-guard). `extract-all` автоматически пишет `extracted/<game>/lifted/lifted-program.json` и TS-файлы. Подробности/ограничения — `knowledge/semantic-lift.md`.",
+    ],
+    examples: [
+      `lift-ir ${ROM_EXAMPLE}`,
+      `lift-ir ${ROM_EXAMPLE} extracted/dune/lifted/lifted-program.json --game-config workspace/games-configs/dune.json --markup extracted/dune/analysis/mutability_markup.json`,
+    ],
+  },
+  {
     name: "sound-map",
     usage: "sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]",
     summary: "Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры",
