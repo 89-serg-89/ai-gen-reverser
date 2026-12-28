@@ -20,7 +20,10 @@ import { TeamLeadAgent } from "@ai-gen-reverser/extractor/agents/team-lead-agent
 import { FullReverseAgent, type FullReverseResult } from "@ai-gen-reverser/extractor/agents/full-reverse-agent.js";
 import { createOptionalLLM } from "@ai-gen-reverser/extractor/core/llm-provider.js";
 import { formatKnowledgeMatches, searchKnowledge } from "@ai-gen-reverser/extractor/core/knowledge.js";
-import { getWorkspaceRoot, resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
+import { getWorkspaceRoot, isInside, resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
+import { parseBasePack } from "@ai-gen-reverser/contracts/base-pack.js";
+import { parseProjectJson } from "@ai-gen-reverser/contracts/project.js";
+import { rebaseProjectToBaseDetailed } from "@ai-gen-reverser/studio/project-session.js";
 import { toSnakeCase } from "@ai-gen-reverser/extractor/core/text.js";
 import { parseAddress } from "@ai-gen-reverser/extractor/core/gfx.js";
 import { buildSoundBankFromConfig, renderSoundBankSongToWav } from "@ai-gen-reverser/extractor/core/audio-extract.js";
@@ -143,6 +146,7 @@ const KNOWN_COMMANDS = new Set([
   "web",
   "remake",
   "export-remake-pack",
+  "rebase-project",
   "build-remake",
   "play",
 ]);
@@ -2538,6 +2542,133 @@ async function main(): Promise<void> {
       console.log("Remake export completed");
     } catch (error) {
       console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "rebase-project") {
+    const args = process.argv.slice(3);
+    let gameArg: string | undefined;
+    let projectPath: string | undefined;
+    let dryRun = false;
+    let allowConflicts = false;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--dry-run") {
+        dryRun = true;
+      } else if (arg === "--allow-conflicts") {
+        allowConflicts = true;
+      } else if (arg === "--project") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          console.error("Error: --project requires a non-empty path");
+          process.exit(1);
+        }
+        projectPath = value.trim();
+      } else if (arg.startsWith("--")) {
+        console.error(`Error: unknown option ${arg}`);
+        process.exit(1);
+      } else if (gameArg === undefined) {
+        gameArg = arg.trim();
+      } else {
+        console.error(`Error: unexpected argument ${arg}`);
+        process.exit(1);
+      }
+    }
+    if (gameArg === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(gameArg)) {
+      console.error("Error: rebase-project requires a valid <game> id");
+      process.exit(1);
+    }
+    try {
+      const workspaceRoot = getWorkspaceRoot();
+      const extractedRoot = path.join(workspaceRoot, "extracted");
+      const gameDir = path.resolve(extractedRoot, gameArg);
+      if (gameDir === extractedRoot || !isInside(extractedRoot, gameDir)) {
+        throw new Error(`game directory escapes workspace/extracted: ${gameArg}`);
+      }
+      const realExtracted = fs.existsSync(extractedRoot) ? fs.realpathSync(extractedRoot) : extractedRoot;
+      if (!fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
+        throw new Error(`extracted game directory not found: extracted/${gameArg}`);
+      }
+      const realGameDir = fs.realpathSync(gameDir);
+      if (!isInside(realExtracted, realGameDir)) {
+        throw new Error(`game directory escapes workspace/extracted via symlink: ${gameArg}`);
+      }
+      const baseDirAbs = path.join(gameDir, "remake", "base");
+      const basePathAbs = await resolveExistingInsideWorkspace(
+        path.join(workspaceRoot, "extracted", gameArg, "remake", "base", "base.json"),
+        "base pack",
+      );
+      if (!isInside(realGameDir, fs.realpathSync(basePathAbs))) {
+        throw new Error(`base pack escapes game directory via symlink: ${basePathAbs}`);
+      }
+      const basePack = parseBasePack(JSON.parse(fs.readFileSync(basePathAbs, "utf-8")));
+
+      const resolveProjectInput = (): string => {
+        if (projectPath === undefined) {
+          return path.join(workspaceRoot, "extracted", gameArg, "remake", "project.json");
+        }
+        if (path.isAbsolute(projectPath)) return projectPath;
+        const fromWorkspace = path.resolve(workspaceRoot, projectPath);
+        if (fs.existsSync(fromWorkspace)) return fromWorkspace;
+        const fromCwd = path.resolve(process.cwd(), projectPath);
+        if (fs.existsSync(fromCwd)) return fromCwd;
+        return fromWorkspace;
+      };
+      const resolvedProjectAbs = await resolveExistingInsideWorkspace(
+        resolveProjectInput(),
+        projectPath !== undefined ? "--project" : "project",
+      );
+      if (!isInside(realGameDir, fs.realpathSync(resolvedProjectAbs))) {
+        throw new Error(`project file escapes game directory via symlink: ${resolvedProjectAbs}`);
+      }
+      const project = parseProjectJson(fs.readFileSync(resolvedProjectAbs, "utf-8"));
+
+      const result = rebaseProjectToBaseDetailed(project, basePack, {
+        newBaseDirAbs: baseDirAbs,
+        onConflict: "keep",
+      });
+      console.log(
+        `Rebase: ${project.id} (${gameArg}) base ${result.report.fromBaseHash.slice(0, 12)} -> ${result.report.toBaseHash.slice(0, 12)}`,
+      );
+      if (result.report.unchanged) {
+        console.log("Project already targets the current base; nothing to rebase.");
+      }
+      for (const remap of result.report.remappedTargets) {
+        console.log(
+          `Remapped: ${remap.layerId}/${remap.changeId} ${remap.from} -> ${remap.to} (${remap.reason})`,
+        );
+      }
+      for (const patchOutcome of result.report.patches) {
+        console.log(
+          `Patch: ${patchOutcome.layerId}/${patchOutcome.changeId} ${patchOutcome.status}${patchOutcome.message ? ` (${patchOutcome.message})` : ""}`,
+        );
+      }
+      for (const conflict of result.report.conflicts) {
+        console.error(
+          `Conflict: ${conflict.layerId}${conflict.changeId ? `/${conflict.changeId}` : ""} [${conflict.code}] ${conflict.message}`,
+        );
+      }
+      for (const warning of result.report.warnings) console.log(`Warning: ${warning}`);
+      if (!result.report.ok && !allowConflicts) {
+        throw new Error(
+          `rebase produced ${result.report.conflicts.length} conflict(s); fix the project or pass --allow-conflicts`,
+        );
+      }
+      if (dryRun) {
+        console.log("Rebase dry run completed (project file was not changed).");
+      } else if (result.report.unchanged) {
+        console.log("Rebase completed");
+      } else {
+        const targetRel = path.relative(workspaceRoot, resolvedProjectAbs).split(path.sep).join("/");
+        await resolveExtractedOutputPath(resolvedProjectAbs);
+        fs.writeFileSync(resolvedProjectAbs, `${JSON.stringify(result.project, null, 2)}\n`, "utf-8");
+        console.log(`Project: workspace/${targetRel}`);
+        console.log("Rebase completed");
+      }
+    } catch (error) {
+      console.error(`Rebase project failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

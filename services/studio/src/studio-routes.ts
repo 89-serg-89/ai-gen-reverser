@@ -20,6 +20,7 @@ import {
 import { STUDIO_CLIENT_JS, STUDIO_CLIENT_PATH } from "./studio-client-source.js";
 import { StudioEditError, parseStudioEdit, applyStudioEdit } from "./studio-edit.js";
 import { StudioProjectError } from "./project-session.js";
+import { ProjectRebaseError, rebaseProjectToBaseDetailed } from "./project-rebase.js";
 import {
   STUDIO_CSP,
   renderStudioIndexPage,
@@ -256,6 +257,89 @@ async function handleStudioEdit(
   });
 }
 
+async function handleStudioRebase(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+): Promise<void> {
+  const origin = req.headers.origin;
+  if (origin) {
+    let originHost = "";
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      sendJson(req, res, 403, { ok: false, error: "Invalid Origin header" });
+      return;
+    }
+    if (originHost !== req.headers.host) {
+      sendJson(req, res, 403, { ok: false, error: "Cross-origin edit is forbidden" });
+      return;
+    }
+  }
+  const body = await readJsonBody(req, 64 * 1024);
+  const options =
+    body !== null && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  const allowConflicts = options.allowConflicts === true;
+  const dryRun = options.dryRun === true;
+  const workspace = await loadStudioWorkspace(extractedRoot, game);
+  if (workspace.projectError) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Project cannot be rebased because remake/project.json is invalid: ${workspace.projectError}`,
+    });
+    return;
+  }
+  if (!workspace.project) {
+    sendJson(req, res, 400, {
+      ok: false,
+      error: "Project is not opened; there is nothing to rebase",
+    });
+    return;
+  }
+  const gameDirAbs = await resolveStudioGameDir(extractedRoot, game);
+  const baseDirCandidate = path.join(gameDirAbs, "remake", "base");
+  const hasBaseJson = await fs
+    .stat(path.join(baseDirCandidate, "base.json"))
+    .then((stat) => stat.isFile())
+    .catch(() => false);
+  const baseDirAbs = hasBaseJson ? baseDirCandidate : path.join(gameDirAbs, "remake");
+  let result: ReturnType<typeof rebaseProjectToBaseDetailed>;
+  try {
+    result = rebaseProjectToBaseDetailed(workspace.project, workspace.base, {
+      newBaseDirAbs: baseDirAbs,
+      onConflict: "keep",
+    });
+  } catch (error) {
+    if (error instanceof ProjectRebaseError) {
+      sendJson(req, res, 409, { ok: false, error: error.message, report: error.report ?? null });
+      return;
+    }
+    throw error;
+  }
+  if (!result.report.ok && !allowConflicts) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Rebase conflicts: ${result.report.conflicts.length}`,
+      report: result.report,
+    });
+    return;
+  }
+  if (!dryRun && !result.report.unchanged) {
+    await saveStudioProject(extractedRoot, game, result.project);
+  }
+  const reloaded = await loadStudioWorkspace(extractedRoot, game);
+  sendJson(req, res, 200, {
+    ok: true,
+    report: result.report,
+    projectContentHash: result.project.contentHash,
+    revision: reloaded.snapshot.revision,
+    state: reloaded.snapshot,
+  });
+}
+
 async function handleStudioApi(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -280,6 +364,11 @@ async function handleStudioApi(
   if (endpoint === "edit" && rest.length === 1) {
     if (!checkMethods(req, res, ["POST"])) return;
     await handleStudioEdit(req, res, extractedRoot, game);
+    return;
+  }
+  if (endpoint === "rebase" && rest.length === 1) {
+    if (!checkMethods(req, res, ["POST"])) return;
+    await handleStudioRebase(req, res, extractedRoot, game);
     return;
   }
   if (endpoint === "diff" && rest.length === 1) {

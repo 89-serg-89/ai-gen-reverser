@@ -9,6 +9,7 @@ import type { GameConfig } from "@ai-gen-reverser/contracts/types.js";
 import {
   buildBasePackFromRemakePack,
   normalizeRomAddress,
+  parseBasePack,
   sealBasePackMarkup,
   type BasePack,
 } from "@ai-gen-reverser/contracts/base-pack.js";
@@ -26,7 +27,7 @@ import {
   type Project,
 } from "@ai-gen-reverser/contracts/project.js";
 import {
-  rebaseProjectToBase,
+  rebaseProjectToBaseDetailed,
 } from "@ai-gen-reverser/studio/project-session.js";
 import { assembleRemakePack, type RemakeAssemblyReport } from "./remake-assemble.js";
 import {
@@ -379,6 +380,25 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     return fs.readFileSync(realCandidate);
   };
 
+  // Этап 13.5: сохраняем метаданные и байты предыдущей Base Pack до очистки —
+  // они нужны для перебазирования сохранённого проекта (перенос целей по
+  // имени/адресу) и должны пережить неудачный auto-rebase для повторного запуска.
+  let previousBasePack: BasePack | undefined;
+  let previousBaseBytes: Buffer | undefined;
+  {
+    const previousBasePath = path.join(baseDirAbs, "base.json");
+    if (fs.existsSync(previousBasePath) && fs.statSync(previousBasePath).isFile()) {
+      const raw = fs.readFileSync(previousBasePath);
+      try {
+        previousBasePack = parseBasePack(JSON.parse(raw.toString("utf-8")));
+        previousBaseBytes = raw;
+      } catch {
+        previousBasePack = undefined;
+        previousBaseBytes = undefined;
+      }
+    }
+  }
+
   // Очищаем каталог Base Pack от прошлых производных ассетов (с symlink-проверкой).
   if (fs.existsSync(baseDirAbs)) {
     const realExtracted = await resolveRealPath(extractedRootAbs);
@@ -392,6 +412,12 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       throw new Error(`Refusing to clean base pack directory outside remake dir: ${baseDirAbs}`);
     }
     fs.rmSync(baseDirAbs, { recursive: true, force: true });
+  }
+  // Старая base.json остаётся на диске до успешного перебазирования проекта:
+  // при конфликте auto-rebase повторный экспорт снова увидит previousBase.
+  if (previousBaseBytes !== undefined) {
+    fs.mkdirSync(baseDirAbs, { recursive: true });
+    fs.writeFileSync(path.join(baseDirAbs, "base.json"), previousBaseBytes);
   }
 
   const copyAsset = async (
@@ -1206,8 +1232,6 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   if (!isInside(baseDirAbs, safeBasePath)) {
     throw new Error(`Refusing to write base pack outside base dir: ${basePackRel}`);
   }
-  fs.mkdirSync(path.dirname(safeBasePath), { recursive: true });
-  fs.writeFileSync(safeBasePath, `${JSON.stringify(basePack, null, 2)}\n`, "utf-8");
 
   // Project: явный объект/файл либо дефолтный extracted/<game>/remake/project.json.
   if (options.project !== undefined && options.projectPath !== undefined) {
@@ -1254,11 +1278,40 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
           `Project '${defaultProjectRel}' belongs to another game: ${compatibility.errors.join("; ")}`,
         );
       } else {
-        // Переизвлечение изменило базу: автоматически перебазируем сохранённый проект.
-        project = rebaseProjectToBase(existing, basePack);
+        // Переизвлечение изменило базу: автоматически перебазируем сохранённый проект
+        // на новую открытую логику/цели с отчётом о конфликтах.
+        const rebased = rebaseProjectToBaseDetailed(existing, basePack, {
+          ...(previousBasePack !== undefined ? { previousBase: previousBasePack } : {}),
+          newBaseDirAbs: baseDirAbs,
+        });
+        if (!rebased.report.ok) {
+          const details = rebased.report.conflicts
+            .map((conflict) => `${conflict.layerId}${conflict.changeId ? `/${conflict.changeId}` : ""}: ${conflict.message}`)
+            .join("; ");
+          throw new Error(
+            `Project '${defaultProjectRel}' cannot be rebased from base ${existing.base.contentHash} to ${basePack.contentHash}: ${details}`,
+          );
+        }
+        project = rebased.project;
         warnings.push(
           `Project '${defaultProjectRel}' was rebased from base ${existing.base.contentHash} to ${basePack.contentHash}`,
         );
+        for (const remap of rebased.report.remappedTargets) {
+          warnings.push(
+            `Project '${defaultProjectRel}' rebased target '${remap.from}' -> '${remap.to}' (${remap.reason})`,
+          );
+        }
+        for (const patchOutcome of rebased.report.patches) {
+          if (patchOutcome.status === "reapplied" || patchOutcome.status === "applied") {
+            warnings.push(
+              `Project '${defaultProjectRel}' patch '${patchOutcome.changeId}' ${patchOutcome.status} on '${patchOutcome.targetId}'`,
+            );
+          }
+        }
+        for (const warning of rebased.report.warnings) {
+          if (warning.startsWith("Rebased from base ")) continue;
+          warnings.push(`Project '${defaultProjectRel}' rebase: ${warning}`);
+        }
       }
     } else {
       project = createProjectForBase(basePack, {
@@ -1285,6 +1338,11 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     project,
     baseDirAbs,
   });
+
+  // Новая base.json записывается только после успешного перебазирования и сборки:
+  // до этого на диске остаётся предыдущая база (retry после конфликта).
+  fs.mkdirSync(path.dirname(safeBasePath), { recursive: true });
+  fs.writeFileSync(safeBasePath, `${JSON.stringify(basePack, null, 2)}\n`, "utf-8");
 
   // Итоговые ассеты пишутся в remake/assets (отдельно от base/assets).
   const finalAssetsDir = path.join(remakeDirAbs, "assets");

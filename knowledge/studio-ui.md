@@ -15,6 +15,7 @@
 | `GET /studio/<game>/api/state` | снимок `StudioWorkspaceSnapshot` (JSON) |
 | `GET /studio/<game>/api/revision` | лёгкий revision для hot reload (совпадает с `state.revision`) |
 | `POST /studio/<game>/api/edit` | применение `StudioEdit`, сохранение `remake/project.json` |
+| `POST /studio/<game>/api/rebase` | перебазирование проекта на текущую Base Pack (`{ allowConflicts?, dryRun? }` → `report` + state; конфликты без `allowConflicts` → 409) |
 | `GET /studio/<game>/api/diff?left=&right=` | diff двух PNG-кадров (JSON + data URL) |
 | `GET /studio/<game>/preview/level/<id>.png` | PNG предпросмотра уровня из текущего Project |
 | `GET /studio/<game>/preview/palette/<id>.png` | PNG-полоса свотчей палитры |
@@ -90,10 +91,13 @@ Base Pack и его `assets/` не изменяются.
 
 `services/studio/src/studio-preview.ts` проецирует Project на копию Base Pack для
 предпросмотра (не финальная сборка — её делает Builder): применяет включённые слои
-`assets` (`replace`/`remove` байтов) и `data` (`set`/`patch`/`delete` для
+`assets` (`replace`/`remove` байтов), `data` (`set`/`patch`/`delete` для
 `palette`/`sprite`/`scene`/`level`/`tileset`/`track`/`sfx`/`patch`; `level` меняет
-JSON-ассет уровня). Неподдерживаемые слои (`bindings`/`hooks`/`overrides`/`patches`/`new`)
-в предпросмотре не применяются и попадают в `warnings`.
+JSON-ассет уровня) и `patches` (TS/diff/text правки открытой логики с проверкой
+экспорта функции; ошибка патча — `StudioPreviewError`). Неподдерживаемые слои
+(`bindings`/`hooks`/`overrides`/`new`) в предпросмотре не применяются и попадают в `warnings`.
+`POST /api/rebase` переносит проект на текущую базу через `rebaseProjectToBaseDetailed`
+(подробности — `knowledge/patches-rebase.md`).
 
 - `studio-client.js` опрашивает `/api/revision` каждые `intervalMs`; при смене
   revision обновляет `img[data-hot-preview]` (cache-bust `?rev=`), перезагружает
@@ -120,8 +124,8 @@ JSON-ассет уровня). Неподдерживаемые слои (`bindi
 
 - Studio UI не вызывает Builder и не собирает финальный Remake Pack; правки
   сохраняются в `project.json`, сборка — отдельной командой `build-remake`.
-- Предпросмотр применяет только `assets`/`data`; `bindings`/`hooks`/`overrides`/
-  `patches`/`new` учитываются при финальной сборке и видны в панелях конфликтов/слоёв.
+- Предпросмотр применяет `assets`/`data`/`patches`; `bindings`/`hooks`/`overrides`/
+  `new` учитываются при финальной сборке и видны в панелях конфликтов/слоёв.
 - Timeline демо-прогона ограничен 1200 кадрами; шоты не попадают в milestones
   (массовые события), milestones ограничены 200.
 - PNG-кодек поддерживает только 8-битные нечересстрочные PNG ≤ 4096×4096 без
@@ -129,4 +133,4 @@ JSON-ассет уровня). Неподдерживаемые слои (`bindi
 - Клиентский скрипт — доверенный код страницы Studio (same-origin), но не использует
   `eval`/inline и не получает внешние URL; сеть — только same-origin `fetch`.
 - Регрессии — эвристики/аудит (`auditRemakePack`, качество Base Pack, бюджеты web);
-  полноценные регрессионные прогоны по трассам — этапы 13.5–13.6.
+  полноценные регрессионные прогоны по трассам — будущие этапы (13.6+).

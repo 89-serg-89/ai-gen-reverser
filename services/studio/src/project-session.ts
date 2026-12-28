@@ -21,6 +21,25 @@ import {
   type ProjectPlan,
   type ProjectProvenance,
 } from "@ai-gen-reverser/contracts/project.js";
+import {
+  rebaseProjectToBase,
+  type RebaseProjectOptions,
+} from "./project-rebase.js";
+
+export {
+  ProjectRebaseError,
+  rebaseProjectToBase,
+  rebaseProjectToBaseDetailed,
+} from "./project-rebase.js";
+export type {
+  ProjectRebaseConflict,
+  ProjectRebaseConflictCode,
+  ProjectRebasePatchOutcome,
+  ProjectRebaseRemap,
+  ProjectRebaseReport,
+  ProjectRebaseResult,
+  RebaseProjectOptions,
+} from "./project-rebase.js";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -205,11 +224,18 @@ export class StudioProjectSession {
 
   /**
    * Перебазировать проект на новую версию Base Pack (та же игра).
-   * Слои сохраняются; при несовпадении игры выбрасывается ошибка.
+   * Слои сохраняются и переносятся на новые цели/открытую логику; конфликты
+   * возвращаются в ProjectRebaseError (или в warnings при onConflict: "keep").
    */
-  rebase(newBase: BasePack): Project {
+  rebase(newBase: BasePack, options: RebaseProjectOptions = {}): Project {
     const parsedBase = freezeJson(parseBasePack(newBase));
-    const next = rebaseProjectToBase(this.current, parsedBase);
+    const previousBase =
+      options.previousBase ??
+      (this.baseValue.contentHash === this.current.base.contentHash ? this.baseValue : undefined);
+    const next = rebaseProjectToBase(this.current, parsedBase, {
+      ...options,
+      ...(previousBase !== undefined ? { previousBase } : {}),
+    });
     this.current = next;
     this.baseValue = parsedBase;
     return cloneJson(next);
@@ -224,38 +250,6 @@ export class StudioProjectSession {
     this.current = sealed;
     return cloneJson(sealed);
   }
-}
-
-/**
- * Перебазирует проект на новую версию Base Pack (та же игра): слои сохраняются,
- * ссылка на базу и предупреждения обновляются, contentHash пересчитывается.
- * Идемпотентно при совпадении contentHash базы.
- */
-export function rebaseProjectToBase(projectInput: Project | string | unknown, newBase: BasePack): Project {
-  const project = typeof projectInput === "string" ? parseProjectJson(projectInput) : parseProject(projectInput);
-  const parsedBase = freezeJson(parseBasePack(newBase));
-  if (parsedBase.game !== project.game) {
-    throw new StudioProjectError(
-      `Cannot rebase project '${project.id}' from game '${project.game}' onto base game '${parsedBase.game}'`,
-    );
-  }
-  if (project.base.contentHash === parsedBase.contentHash) {
-    return cloneJson(project);
-  }
-  const base = {
-    schemaVersion: parsedBase.schemaVersion,
-    game: parsedBase.game,
-    contentHash: parsedBase.contentHash,
-    ...(parsedBase.title !== undefined ? { title: parsedBase.title } : {}),
-  };
-  return sealProject({
-    ...project,
-    base,
-    warnings: [
-      ...project.warnings,
-      `Rebased from base ${project.base.contentHash} to ${parsedBase.contentHash}`,
-    ],
-  });
 }
 
 /** Создать Studio-сессию для Base Pack. */

@@ -98,6 +98,21 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     group: "start",
     details: ["Полностью совпадает с `remake`."],
   },
+  {
+    name: "rebase-project",
+    usage: "rebase-project <game> [--project <path>] [--dry-run] [--allow-conflicts]",
+    summary: "Перебазирование Project на текущую Base Pack (открытая логика, цели, патчи)",
+    group: "start",
+    details: [
+      "Переносит слои `extracted/<game>/remake/project.json` (или явного `--project`, файл должен находиться внутри `extracted/<game>/`) на текущую неизменяемую Base Pack `remake/base/base.json` без пересборки пака и без изменения базы. Цели `patches`/`overrides` (`function:<...>`, `open:<...>`, `asset:<...>`) перепривязываются к новой разметке/открытой логике; unified diff-патчи переприменяются к новой открытой логике (хунки со сдвигом строк переписываются под новые номера, вставки без контекста дают конфликт), TS/text-патчи проверяются на экспорт целевой функции; `conflictPolicy.resolutions` переносятся на новые targetId, новые конфликты слоёв после remap попадают в отчёт. Data/assets/bindings/hooks проверяются на существование целей в новой базе (включая `override.asset`/`hook.asset` и переименования слоя `assets`).",
+      "Конфликты (исчезнувшая цель, несовместимый контекст diff, несовместимый контракт override, отсутствующий ассет) печатаются как `Conflict: ...`; без `--allow-conflicts` команда завершается кодом 1 и не перезаписывает проект. С `--allow-conflicts` проект сохраняется с новой привязкой и конфликтами в `warnings` для ручного разрешения. `--dry-run` только печатает отчёт. `remake`/`build-remake` автоматически перебазируют дефолтный `project.json` при переизвлечении базы с тем же отчётом о конфликтах.",
+    ],
+    examples: [
+      "rebase-project dune",
+      "rebase-project dune --dry-run",
+      "rebase-project dune --allow-conflicts",
+    ],
+  },
 
   // ── rom ────────────────────────────────────────────────────────────────
   {

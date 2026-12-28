@@ -340,6 +340,9 @@ export const projectPatchChangeSchema = z.object({
   ...changeBaseShape,
   format: z.enum(["ts", "diff", "text"]).default("ts"),
   patch: z.string().min(1),
+  /** Этап 13.5: необязательные имя/адрес цели для перебазирования при смене стабильного ID. */
+  name: z.string().min(1).max(128).optional(),
+  address: z.string().regex(/^0x[0-9a-fA-F]{1,8}$/).optional(),
 });
 
 // ---------------------------------------------------------------------------

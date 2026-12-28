@@ -343,8 +343,11 @@ node scripts/build-web.mjs sonic
 - **Project** хранится в `remake/project.json` (создаётся пустым при первом экспорте;
   можно передать явный `project`/`projectPath` или CLI `--project <path>`). Если
   переизвлечение изменило `base.contentHash`, дефолтный проект автоматически
-  перебазируется через `rebaseProjectToBase` (слои сохраняются, в `warnings`
-  добавляется запись `Rebased...`); явный несовместимый проект — ошибка.
+  перебазируется через `rebaseProjectToBaseDetailed` (перенос целей по
+  `previousBase`, повторное применение diff-патчей к новой открытой логике с
+  переписыванием хунков, отчёт конфликтов; при конфликтах экспорт падает и
+  `project.json` не перезаписывается; в `warnings` добавляется `Rebased...`);
+  явный несовместимый проект — ошибка. Подробности — `knowledge/patches-rebase.md`.
 - **Материализация** (`services/builder/src/remake-assemble.ts`, `assembleRemakePack`):
   проверка совместимости базы и проекта, `resolveProjectPlan` (неразрешённые конфликты
   слоёв → `RemakeAssemblyError`), применение активных изменений в порядке

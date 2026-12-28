@@ -4,6 +4,7 @@ export * from "./pages.js";
 export * from "./types.js";
 export * from "./validation.js";
 export * from "./project-session.js";
+export * from "./project-rebase.js";
 export * from "./games/index.js";
 export * from "./png.js";
 export * from "./studio-preview.js";

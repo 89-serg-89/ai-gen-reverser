@@ -1,8 +1,10 @@
 // Этап 13.4: живой предпросмотр Studio — проекция данных/ассетов Project поверх Base Pack.
 // Это не финальная сборка (её делает Builder через assembleRemakePack): Studio применяет
-// поддерживаемые редакторами слои (assets replace/remove и data set/patch/delete) к копии
-// base.remake и байтам базовых ассетов, чтобы UI и hot reload видели правки без пересборки.
+// поддерживаемые редакторами слои (assets replace/remove, data set/patch/delete и patches
+// открытой логики) к копии base.remake и байтам базовых ассетов, чтобы UI и hot reload
+// видели правки без пересборки.
 
+import * as crypto from "crypto";
 import {
   parseBasePack,
   type BasePack,
@@ -14,7 +16,14 @@ import {
   type ProjectAssetChange,
   type ProjectDataChange,
   type ProjectLayer,
+  type ProjectPatchChange,
 } from "@ai-gen-reverser/contracts/project.js";
+import {
+  applyPatchToSource,
+  patchExportsFunction,
+  ProjectPatchError,
+  resolvePatchTarget,
+} from "@ai-gen-reverser/contracts/project-patches.js";
 import {
   parseLevel,
   parseRemakePack,
@@ -199,6 +208,7 @@ function applyAssetChange(
   base: BasePack,
   assets: Map<string, Buffer>,
   warnings: string[],
+  renamedAssets: Map<string, string>,
 ): void {
   const baseAsset = base.assets.find((asset) => asset.id === change.targetId);
   if (!baseAsset) {
@@ -223,6 +233,7 @@ function applyAssetChange(
     if (existing) assets.set(newPath, existing);
   }
   if (newPath !== baseAsset.path) {
+    renamedAssets.set(baseAsset.path, newPath);
     warnings.push(`preview: asset rename '${baseAsset.path}' -> '${newPath}' is applied partially (preview only)`);
   }
 }
@@ -371,6 +382,70 @@ function applyDataChange(
   }
 }
 
+function applyPatchChange(
+  change: ProjectPatchChange,
+  base: BasePack,
+  pack: RemakePack,
+  assets: Map<string, Buffer>,
+  renamedAssets: Map<string, string>,
+): void {
+  const baseAsset = base.assets.find((asset) => asset.id === change.targetId);
+  let assetPath: string;
+  let functionName: string | undefined;
+  if (baseAsset !== undefined) {
+    assetPath = renamedAssets.get(baseAsset.path) ?? baseAsset.path;
+  } else {
+    const target = resolvePatchTarget(base, change.targetId, {
+      ...(change.name !== undefined ? { name: change.name } : {}),
+      ...(change.address !== undefined ? { address: change.address } : {}),
+    });
+    if (target === undefined) {
+      const packFn = pack.logic.functions.find(
+        (fn) =>
+          fn.name === change.targetId ||
+          fn.name === change.targetId.replace(/^(?:function|open):/, ""),
+      );
+      if (packFn === undefined) {
+        throw new StudioPreviewError(`Unknown patch target '${change.targetId}' (change '${change.id}')`);
+      }
+      assetPath = renamedAssets.get(packFn.asset) ?? packFn.asset;
+      functionName = packFn.name;
+    } else {
+      assetPath = renamedAssets.get(target.assetPath) ?? target.assetPath;
+      if (target.kind === "function") functionName = target.functionName;
+    }
+  }
+  const current = assets.get(assetPath);
+  if (current === undefined) {
+    throw new StudioPreviewError(`Patch target asset '${assetPath}' is missing in preview assets`);
+  }
+  let patched: string;
+  try {
+    patched = applyPatchToSource(current.toString("utf-8"), change);
+  } catch (error) {
+    if (error instanceof ProjectPatchError) throw new StudioPreviewError(error.message);
+    throw error;
+  }
+  if (
+    functionName !== undefined &&
+    change.format !== "text" &&
+    !patchExportsFunction(patched, functionName)
+  ) {
+    throw new StudioPreviewError(
+      `Patch '${change.id}' for '${functionName}' does not export function '${functionName}'`,
+    );
+  }
+  const buffer = Buffer.from(patched, "utf-8");
+  assets.set(assetPath, buffer);
+  const packAsset =
+    pack.assets.find((asset) => asset.path === assetPath) ??
+    pack.assets.find((asset) => asset.path === base.assets.find((entry) => entry.id === change.targetId)?.path);
+  if (packAsset !== undefined) {
+    packAsset.bytes = buffer.length;
+    packAsset.sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+  }
+}
+
 /**
  * Проецирует Project на Base Pack для предпросмотра Studio.
  * Неизменяемая база не мутируется: pack/assets — копии.
@@ -385,11 +460,12 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
     return { pack, assets, warnings };
   }
 
+  const renamedAssets = new Map<string, string>();
   const layers: ProjectLayer[] = sortProjectLayers(
     input.project.layers.filter((layer) => layer.enabled),
   );
   for (const layer of layers) {
-    if (layer.kind !== "assets" && layer.kind !== "data" && layer.changes.length > 0) {
+    if (layer.kind !== "assets" && layer.kind !== "data" && layer.kind !== "patches" && layer.changes.length > 0) {
       warnings.push(
         `preview: layer '${layer.id}' (${layer.kind}) is not applied by Studio preview; final assembly applies it`,
       );
@@ -398,7 +474,7 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
   for (const layer of layers) {
     if (layer.kind === "assets") {
       for (const change of layer.changes) {
-        applyAssetChange(change, base, assets, warnings);
+        applyAssetChange(change, base, assets, warnings, renamedAssets);
       }
     }
   }
@@ -406,6 +482,13 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
     if (layer.kind === "data") {
       for (const change of layer.changes) {
         applyDataChange(change, pack, assets, warnings);
+      }
+    }
+  }
+  for (const layer of layers) {
+    if (layer.kind === "patches") {
+      for (const change of layer.changes) {
+        applyPatchChange(change as ProjectPatchChange, base, pack, assets, renamedAssets);
       }
     }
   }

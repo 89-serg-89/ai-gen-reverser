@@ -48,6 +48,12 @@ import {
   verifyOverrideTraces,
   type FunctionContract,
 } from "@ai-gen-reverser/contracts/function-contracts.js";
+import {
+  applyPatchToSource,
+  patchExportsFunction,
+  ProjectPatchError,
+  resolvePatchTarget,
+} from "@ai-gen-reverser/contracts/project-patches.js";
 import type { RemakeModHook } from "@ai-gen-reverser/contracts/mods.js";
 import { isInside } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
@@ -806,6 +812,11 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     );
 
   const resolveFunctionAssetPath = (targetId: string, payload?: OverridePayload): string => {
+    const sharedTarget = resolvePatchTarget(base, targetId, {
+      ...(payload?.name !== undefined ? { name: payload.name } : {}),
+      ...(payload?.address !== undefined ? { address: payload.address } : {}),
+    });
+    if (sharedTarget !== undefined) return sharedTarget.assetPath;
     const slug = parseLogicFunctionName(targetId);
     const markupFn = findMarkupFunction(targetId, payload);
     const openFn = markupFn?.openLogicId
@@ -1031,125 +1042,49 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     pack.overrides = overrides;
   };
 
-  /**
-   * Применение unified diff (hunks с @@ -a,b +c,d @@) к тексту.
-   * Читает ровно old/new-счётчики хунка, сверяет контекст/удаляемые строки с оригиналом,
-   * корректно обрабатывает завершающий перевод строки и однострочный/многохуковый diff.
-   */
-  const applyUnifiedDiff = (original: string, patch: string): string => {
-    const sourceLines = original.split("\n");
-    const patchLines = patch.split("\n");
-    if (patchLines.length > 0 && patchLines[patchLines.length - 1] === "") patchLines.pop();
-    const hunks: Array<{
-      oldStart: number;
-      oldCount: number;
-      newCount: number;
-      oldLines: string[];
-      newLines: string[];
-    }> = [];
-    let index = 0;
-    let seenHunk = false;
-    while (index < patchLines.length) {
-      const header = patchLines[index];
-      if (header.startsWith("@@")) {
-        seenHunk = true;
-        const match = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(header);
-        if (!match) throw new RemakeAssemblyError(`Invalid unified diff hunk header: ${header}`);
-        const oldStart = Number(match[1]);
-        const oldCount = match[2] !== undefined ? Number(match[2]) : 1;
-        const newCount = match[4] !== undefined ? Number(match[4]) : 1;
-        index++;
-        const oldLines: string[] = [];
-        const newLines: string[] = [];
-        while (oldLines.length < oldCount || newLines.length < newCount) {
-          if (index >= patchLines.length) {
-            throw new RemakeAssemblyError(
-              `Unified diff hunk is truncated at line ${oldStart}: expected ${oldCount}/${newCount} lines`,
-            );
-          }
-          const line = patchLines[index++];
-          if (line.startsWith("\\")) continue;
-          if (line.length === 0) {
-            // Некоторые редакторы опускают пробел у пустой контекстной строки.
-            if (oldLines.length < oldCount) oldLines.push("");
-            if (newLines.length < newCount) newLines.push("");
-            continue;
-          }
-          const prefix = line[0];
-          const content = line.slice(1);
-          if (prefix === " ") {
-            if (oldLines.length >= oldCount || newLines.length >= newCount) {
-              throw new RemakeAssemblyError(`Unified diff hunk has extra context lines at line ${oldStart}`);
-            }
-            oldLines.push(content);
-            newLines.push(content);
-          } else if (prefix === "-") {
-            if (oldLines.length >= oldCount) {
-              throw new RemakeAssemblyError(`Unified diff hunk has extra removed lines at line ${oldStart}`);
-            }
-            oldLines.push(content);
-          } else if (prefix === "+") {
-            if (newLines.length >= newCount) {
-              throw new RemakeAssemblyError(`Unified diff hunk has extra added lines at line ${oldStart}`);
-            }
-            newLines.push(content);
-          } else {
-            throw new RemakeAssemblyError(`Invalid unified diff line: ${line}`);
-          }
-        }
-        while (index < patchLines.length && patchLines[index].startsWith("\\")) index++;
-        hunks.push({ oldStart, oldCount, newCount, oldLines, newLines });
-        continue;
-      }
-      if (header.startsWith("\\")) {
-        index++;
-        continue;
-      }
-      if (header === "" || (!seenHunk && (header.startsWith("---") || header.startsWith("+++") || header.startsWith("diff ") || header.startsWith("index ")))) {
-        index++;
-        continue;
-      }
-      if (seenHunk && (header.startsWith("---") || header.startsWith("+++") || header.startsWith("diff "))) {
-        throw new RemakeAssemblyError("Multi-file unified diff is not supported");
-      }
-      if (seenHunk) {
-        throw new RemakeAssemblyError(`Unexpected unified diff line outside hunk: ${header}`);
-      }
-      index++;
-    }
-    if (hunks.length === 0) throw new RemakeAssemblyError("Unified diff contains no hunks");
-    let result = [...sourceLines];
-    let offset = 0;
-    for (const hunk of hunks) {
-      const startIndex = hunk.oldStart === 0 ? 0 : hunk.oldStart - 1 + offset;
-      if (startIndex < 0 || startIndex + hunk.oldCount > result.length) {
-        throw new RemakeAssemblyError(`Unified diff hunk out of range at line ${hunk.oldStart}`);
-      }
-      for (let lineOffset = 0; lineOffset < hunk.oldCount; lineOffset++) {
-        if (result[startIndex + lineOffset] !== hunk.oldLines[lineOffset]) {
-          throw new RemakeAssemblyError(
-            `Unified diff context mismatch at line ${hunk.oldStart + lineOffset}: expected ${JSON.stringify(hunk.oldLines[lineOffset])}, got ${JSON.stringify(result[startIndex + lineOffset])}`,
-          );
-        }
-      }
-      result.splice(startIndex, hunk.oldCount, ...hunk.newLines);
-      offset += hunk.newLines.length - hunk.oldCount;
-    }
-    return result.join("\n");
-  };
-
   const applyPatchChange = (change: ProjectPatchChange): void => {
     let assetPath: string;
+    let functionName: string | undefined;
     const directAsset = findAssetById(change.targetId);
-    if (directAsset) assetPath = directAsset.asset.path;
-    else assetPath = resolveFunctionAssetPath(change.targetId);
-    const existing = findAssetByPath(assetPath);
+    if (directAsset) {
+      assetPath = directAsset.asset.path;
+    } else {
+      const target = resolvePatchTarget(base, change.targetId, {
+        ...(change.name !== undefined ? { name: change.name } : {}),
+        ...(change.address !== undefined ? { address: change.address } : {}),
+      });
+      if (target !== undefined) {
+        assetPath = target.assetPath;
+        if (target.kind === "function") functionName = target.functionName;
+      } else {
+        assetPath = resolveFunctionAssetPath(change.targetId);
+        const markupFn = base.markup.functions.find((fn) => matchFunctionTarget(fn, change.targetId));
+        functionName = markupFn?.name ?? parseLogicFunctionName(change.targetId);
+      }
+    }
+    let existing = findAssetByPath(assetPath);
+    if (!existing) {
+      // Ассет мог быть переименован слоем assets (стабильный ID сохраняется).
+      const baseAsset = base.assets.find((asset) => asset.path === assetPath);
+      if (baseAsset !== undefined) existing = findAssetById(baseAsset.id);
+      if (existing !== undefined) assetPath = existing.asset.path;
+    }
     if (!existing) throw new RemakeAssemblyError(`Patch target asset is missing: ${assetPath}`);
     const current = files.get(assetPath);
     if (!current) throw new RemakeAssemblyError(`Patch target asset buffer is missing: ${assetPath}`);
     const original = current.toString("utf-8");
-    const patched =
-      change.format === "diff" ? applyUnifiedDiff(original, change.patch) : change.patch;
+    let patched: string;
+    try {
+      patched = applyPatchToSource(original, change);
+    } catch (error) {
+      if (error instanceof ProjectPatchError) throw new RemakeAssemblyError(error.message);
+      throw error;
+    }
+    if (functionName !== undefined && change.format !== "text" && !patchExportsFunction(patched, functionName)) {
+      throw new RemakeAssemblyError(
+        `Patch '${change.id}' for '${functionName}' does not export function '${functionName}'`,
+      );
+    }
     ensureAsset(assetPath, existing.asset.kind, existing.asset.mediaType, Buffer.from(patched, "utf-8"));
   };
 

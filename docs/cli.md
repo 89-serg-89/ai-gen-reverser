@@ -15,6 +15,7 @@
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
   - [`remake`](#remake) — Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)
   - [`export-remake-pack`](#export-remake-pack) — Алиас remake — только экспорт Remake Pack без сборки рантайма
+  - [`rebase-project`](#rebase-project) — Перебазирование Project на текущую Base Pack (открытая логика, цели, патчи)
 - **ROM: графика, звук, спрайты, уровни**
   - [`inspect`](#inspect) — Разбор заголовка Sega ROM и отчёт header.md
   - [`extract-graphics`](#extract-graphics) — Графика заглавного экрана: graphics.titleScreen из конфига (или LLM-fallback) → palette.json + title_screen.png
@@ -157,6 +158,26 @@ node dist/index.js export-remake-pack [game] [--project <path>]
 Алиас remake — только экспорт Remake Pack без сборки рантайма
 
 Полностью совпадает с `remake`.
+
+### rebase-project
+
+```bash
+node dist/index.js rebase-project <game> [--project <path>] [--dry-run] [--allow-conflicts]
+```
+
+Перебазирование Project на текущую Base Pack (открытая логика, цели, патчи)
+
+Переносит слои `extracted/<game>/remake/project.json` (или явного `--project`, файл должен находиться внутри `extracted/<game>/`) на текущую неизменяемую Base Pack `remake/base/base.json` без пересборки пака и без изменения базы. Цели `patches`/`overrides` (`function:<...>`, `open:<...>`, `asset:<...>`) перепривязываются к новой разметке/открытой логике; unified diff-патчи переприменяются к новой открытой логике (хунки со сдвигом строк переписываются под новые номера, вставки без контекста дают конфликт), TS/text-патчи проверяются на экспорт целевой функции; `conflictPolicy.resolutions` переносятся на новые targetId, новые конфликты слоёв после remap попадают в отчёт. Data/assets/bindings/hooks проверяются на существование целей в новой базе (включая `override.asset`/`hook.asset` и переименования слоя `assets`).
+
+Конфликты (исчезнувшая цель, несовместимый контекст diff, несовместимый контракт override, отсутствующий ассет) печатаются как `Conflict: ...`; без `--allow-conflicts` команда завершается кодом 1 и не перезаписывает проект. С `--allow-conflicts` проект сохраняется с новой привязкой и конфликтами в `warnings` для ручного разрешения. `--dry-run` только печатает отчёт. `remake`/`build-remake` автоматически перебазируют дефолтный `project.json` при переизвлечении базы с тем же отчётом о конфликтах.
+
+Примеры:
+
+```bash
+node dist/index.js rebase-project dune
+node dist/index.js rebase-project dune --dry-run
+node dist/index.js rebase-project dune --allow-conflicts
+```
 
 ## ROM: графика, звук, спрайты, уровни
 

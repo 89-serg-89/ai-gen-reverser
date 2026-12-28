@@ -227,4 +227,117 @@ describe("Этап 8.5: remake-export/build-remake через Base Pack + Projec
     expect(second.warnings.some((warning) => warning.includes("rebased"))).toBe(true);
     expect(second.pack.scenes[0].title).toBe("Kept Title");
   }, 90000);
+
+  it("при переизвлечении автоматически перебазирует diff-патч открытой логики со сдвигом строк", async () => {
+    const gameRoot = writeExtractedGame();
+    const logicSource = "export function readInput(mem) {\n  const a = 1;\n  return a;\n}\n";
+    const logicFile = path.join(gameRoot, "logic", "read_input.ts");
+    fs.mkdirSync(path.dirname(logicFile), { recursive: true });
+    fs.writeFileSync(logicFile, logicSource);
+    const manifestPath = path.join(gameRoot, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as Record<string, any>;
+    manifest.logic = {
+      status: "ok",
+      functions: [
+        {
+          name: "readInput",
+          address: "0x000200",
+          endAddress: "0x00020E",
+          filePath: "extracted/testgame/logic/read_input.ts",
+          signatures: [],
+          warnings: [],
+        },
+      ],
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const first = await exportRemakePack({ workspaceRoot: ws.root, game: "testgame" });
+    const session = openStudioProject(first.basePack, first.project);
+    const diff = [
+      "@@ -1,4 +1,4 @@",
+      " export function readInput(mem) {",
+      "-  const a = 1;",
+      "+  const a = 2;",
+      "   return a;",
+      " }",
+      "",
+    ].join("\n");
+    const edited = session.addLayer({
+      id: "layer:logic-patch",
+      kind: "patches",
+      name: "Patch open logic",
+      changes: [
+        {
+          id: "change:logic-patch",
+          targetId: "open:readInput",
+          format: "diff",
+          patch: diff,
+        },
+      ],
+    });
+    fs.writeFileSync(first.absoluteProjectPath!, `${JSON.stringify(edited, null, 2)}\n`, "utf-8");
+
+    // Переизвлечение сдвинуло открытую логику.
+    fs.writeFileSync(logicFile, `// rebuilt base v2\n${logicSource}`);
+    const second = await exportRemakePack({ workspaceRoot: ws.root, game: "testgame" });
+    expect(second.basePack.contentHash).not.toBe(first.basePack.contentHash);
+    expect(
+      second.warnings.some((warning) =>
+        warning.includes("patch 'change:logic-patch' reapplied"),
+      ),
+    ).toBe(true);
+    const assetPath = second.pack.logic.functions.find((fn) => fn.name === "readInput")!.asset;
+    const finalText = fs.readFileSync(
+      path.join(second.absoluteRemakeDir, ...assetPath.split("/")),
+      "utf-8",
+    );
+    expect(finalText).toBe(
+      "// rebuilt base v2\nexport function readInput(mem) {\n  const a = 2;\n  return a;\n}\n",
+    );
+    const savedProject = parseProjectJson(fs.readFileSync(first.absoluteProjectPath!, "utf-8"));
+    expect(savedProject.base.contentHash).toBe(second.basePack.contentHash);
+    const savedChange = savedProject.layers[0]!.changes[0] as { patch: string };
+    expect(savedChange.patch.split("\n")[0]).toBe("@@ -2,4 +2,4 @@");
+  }, 90000);
+
+  it("при конфликте auto-rebase экспорт падает и не перезаписывает project.json", async () => {
+    const gameRoot = writeExtractedGame();
+    const first = await exportRemakePack({ workspaceRoot: ws.root, game: "testgame" });
+    const session = openStudioProject(first.basePack, first.project);
+    const invalid = session.addLayer({
+      id: "layer:missing-target",
+      kind: "data",
+      name: "Missing target",
+      changes: [
+        {
+          id: "change:missing",
+          targetId: "scene:missing",
+          op: "set",
+          path: "title",
+          value: "Nope",
+        },
+      ],
+    });
+    const projectPath = path.join(gameRoot, "remake", "project.json");
+    fs.writeFileSync(projectPath, `${JSON.stringify(invalid, null, 2)}\n`, "utf-8");
+    const projectBefore = fs.readFileSync(projectPath, "utf-8");
+
+    writeExtractedGame("testgame", "re-extracted with conflict");
+    await expect(exportRemakePack({ workspaceRoot: ws.root, game: "testgame" })).rejects.toThrow(
+      /cannot be rebased.*missing-target/i,
+    );
+    expect(fs.readFileSync(projectPath, "utf-8")).toBe(projectBefore);
+    // Предыдущая base.json сохранена на диске для повторного перебазирования.
+    const baseAfterFailure = parseBasePackJson(
+      fs.readFileSync(path.join(gameRoot, "remake", "base", "base.json"), "utf-8"),
+    );
+    expect(baseAfterFailure.contentHash).toBe(first.basePack.contentHash);
+
+    // После исправления проекта (удалён конфликтный слой) повторный экспорт проходит.
+    const fixed = openStudioProject(first.basePack, first.project);
+    fs.writeFileSync(projectPath, `${JSON.stringify(fixed.project, null, 2)}\n`, "utf-8");
+    const second = await exportRemakePack({ workspaceRoot: ws.root, game: "testgame" });
+    expect(second.basePack.contentHash).not.toBe(first.basePack.contentHash);
+    expect(second.project.base.contentHash).toBe(second.basePack.contentHash);
+  }, 90000);
 });

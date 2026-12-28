@@ -832,4 +832,105 @@ describe("этап 13.4: Studio UI", () => {
     expect(conflictHtml).toContain("неразрешённых: 1");
     expect(conflictHtml).toContain("palette:title");
   });
+
+  it("POST /studio/<game>/api/rebase перебазирует проект на текущую базу и отдаёт конфликты 409", async () => {
+    const writeGameWithBase = (name: string, basePack: BasePack): void => {
+      writeExtracted(`${name}/remake/base/base.json`, `${JSON.stringify(basePack, null, 2)}\n`);
+      for (const [assetPath, bytes] of fixture.assets) {
+        writeExtracted(`${name}/remake/base/${assetPath}`, Buffer.from(bytes));
+      }
+    };
+    const targetBase = buildBasePackFromRemakePack(fixture.pack, { warnings: ["rebase target"] });
+    writeGameWithBase("rebaseable", targetBase);
+    const oldSession = createStudioProject(base, {
+      id: "project-rebaseable",
+      name: "Rebaseable",
+      provenance: { source: "manual", tool: "test" },
+    });
+    writeExtracted(
+      "rebaseable/remake/project.json",
+      `${JSON.stringify(
+        oldSession.addLayer({
+          id: "layer:palette",
+          kind: "data",
+          name: "Palette edit",
+          changes: [
+            {
+              id: "change:palette",
+              targetId: "palette:title",
+              op: "set",
+              path: "lines.0.0",
+              value: "#020202",
+            },
+          ],
+        }),
+        null,
+        2,
+      )}\n`,
+    );
+    const before = await getJson("/studio/rebaseable/api/state");
+    expect((before.conflicts as any).baseCompatible).toBe(false);
+
+    const rebased = await postJson("/studio/rebaseable/api/rebase", {});
+    expect(rebased.status).toBe(200);
+    expect(rebased.body.ok).toBe(true);
+    const report = rebased.body.report as any;
+    expect(report.ok).toBe(true);
+    expect(report.toBaseHash).toBe(targetBase.contentHash);
+    const saved = parseProjectJson(
+      fs.readFileSync(path.join(extractedRoot, "rebaseable", "remake", "project.json"), "utf-8"),
+    );
+    expect(saved.base.contentHash).toBe(targetBase.contentHash);
+    expect(saved.layers).toHaveLength(1);
+    const stateAfter = await getJson("/studio/rebaseable/api/state");
+    expect((stateAfter.conflicts as any).baseCompatible).toBe(true);
+
+    // Конфликт: патч ссылается на отсутствующую цель — 409 без перезаписи project.json.
+    writeGameWithBase("rebase-conflict", targetBase);
+    const conflictSession = createStudioProject(base, {
+      id: "project-rebase-conflict",
+      name: "Rebase conflict",
+      provenance: { source: "manual", tool: "test" },
+    });
+    const conflictProject = conflictSession.addLayer({
+      id: "layer:patch",
+      kind: "patches",
+      name: "Missing target",
+      changes: [
+        {
+          id: "change:patch",
+          targetId: "open:ghost",
+          format: "ts",
+          patch: "export function ghost() { return 1; }",
+        },
+      ],
+    });
+    writeExtracted(
+      "rebase-conflict/remake/project.json",
+      `${JSON.stringify(conflictProject, null, 2)}\n`,
+    );
+    const conflictPath = path.join(extractedRoot, "rebase-conflict", "remake", "project.json");
+    const conflictBefore = fs.readFileSync(conflictPath, "utf-8");
+    const conflictResult = await postJson("/studio/rebase-conflict/api/rebase", {});
+    expect(conflictResult.status).toBe(409);
+    expect(conflictResult.body.ok).toBe(false);
+    expect((conflictResult.body.report as any).conflicts[0].code).toBe("missing-target");
+    expect(fs.readFileSync(conflictPath, "utf-8")).toBe(conflictBefore);
+    // dry-run не пишет проект.
+    const dryRun = await postJson("/studio/rebase-conflict/api/rebase", {
+      allowConflicts: true,
+      dryRun: true,
+    });
+    expect(dryRun.status).toBe(200);
+    expect(fs.readFileSync(conflictPath, "utf-8")).toBe(conflictBefore);
+    // allowConflicts сохраняет конфликтное изменение и новую привязку к базе.
+    const allowed = await postJson("/studio/rebase-conflict/api/rebase", {
+      allowConflicts: true,
+    });
+    expect(allowed.status).toBe(200);
+    const keptProject = parseProjectJson(fs.readFileSync(conflictPath, "utf-8"));
+    expect(keptProject.base.contentHash).toBe(targetBase.contentHash);
+    expect(keptProject.layers[0]!.changes).toHaveLength(1);
+    expect(keptProject.warnings.some((warning) => warning.includes("Rebase conflicts: 1"))).toBe(true);
+  });
 });
