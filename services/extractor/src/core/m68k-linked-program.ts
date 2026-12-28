@@ -527,10 +527,14 @@ function collectLinkedIssues(program: M68kLinkedProgram): string[] {
       add(`${label}.instructionAddress`, `no instruction at ${hex(table.instructionAddress)}`);
     }
     if ((table.tableAddress & 1) !== 0) add(`${label}.tableAddress`, "tableAddress must be even");
-    if (table.entryCount !== table.entries.length) {
-      add(`${label}.entryCount`, "entryCount must match entries.length");
-    }
     if (table.entries.length === 0) add(`${label}.entries`, "entries must not be empty");
+    if (table.entryCount < table.entries.length) {
+      add(`${label}.entryCount`, "entryCount must be at least entries.length");
+    }
+    const lastTableEntry = table.entries[table.entries.length - 1];
+    if (lastTableEntry && lastTableEntry.index !== table.entryCount - 1) {
+      add(`${label}.entryCount`, "entryCount must equal the last entry index + 1");
+    }
     if (table.entrySize === 4 && table.interpretation !== "absolute32") {
       add(`${label}.interpretation`, "4-byte entries must be absolute32");
     }
@@ -541,7 +545,18 @@ function collectLinkedIssues(program: M68kLinkedProgram): string[] {
       add(`${label}.relativeBase`, "absolute32 table must have null relativeBase");
     }
     table.entries.forEach((entry, entryIndex) => {
-      if (entry.index !== entryIndex) add(`${label}.entries[${entryIndex}].index`, `expected index ${entryIndex}`);
+      // Нулевые слоты-заглушки (switch с пустыми case) в entries не попадают,
+      // поэтому индексы обязаны строго возрастать, но могут иметь пропуски.
+      const previousIndex = entryIndex > 0 ? table.entries[entryIndex - 1]!.index : -1;
+      if (entry.index <= previousIndex) {
+        add(`${label}.entries[${entryIndex}].index`, "entry indices must be strictly increasing");
+      }
+      if (entry.index >= table.entryCount) {
+        add(`${label}.entries[${entryIndex}].index`, "entry index must be less than entryCount");
+      }
+      if (table.interpretation !== "signed16-relative" && entry.index !== entryIndex) {
+        add(`${label}.entries[${entryIndex}].index`, "only signed16-relative tables may have index gaps");
+      }
       if (entry.rawValue > (table.entrySize === 2 ? 0xffff : 0xffffffff)) {
         add(`${label}.entries[${entryIndex}].rawValue`, "rawValue out of range for entrySize");
       }
@@ -959,34 +974,109 @@ function extractJumpTable(
     };
   }
 
+  // Массив inline-переходов (jmp по индексу в цепочку BRA.W/BRA.S) — это код,
+  // а не таблица смещений: такие байты не должны сканироваться как данные
+  // (иначе в «цели» попадают адреса посреди инструкций). Для них сохраняем
+  // прежнее консервативное поведение (обрыв на повторе цели).
+  const startsWithUnconditionalBranch = (() => {
+    const first = decodeM68kIrInstruction(readByte, tableAddress).instruction;
+    return first.kind === "branch" && first.condition === 0;
+  })();
+
   let best: ExtractedJumpTable | null = null;
+  let bestEndedAtCode = false;
   const seenBases = new Set<number>();
   for (const rawBase of relativeBases) {
     const base = rawBase & ADDRESS_MASK;
     if (seenBases.has(base)) continue;
     seenBases.add(base);
-    const entries: M68kLinkedJumpTableEntry[] = [];
-    const seenTargets = new Set<number>();
-    for (let index = 0; index < maxEntries; index++) {
-      const raw = readU16(readByte, (tableAddress + index * 2) & ADDRESS_MASK);
-      if (raw === null) break;
-      if (raw === 0 || raw === 0xffff) break;
-      const target = (base + signExtend16(raw)) & ADDRESS_MASK;
-      if (!isPlausible(target)) break;
-      if (target === tableAddress || seenTargets.has(target)) break;
-      seenTargets.add(target);
-      entries.push({ index, rawValue: raw, targetAddress: target });
+    // Несколько case подряд могут вести на один и тот же обработчик (дубликаты
+    // целей — нормальный switch). Останавливаемся не на повторе цели, а когда
+    // следующая позиция таблицы уже совпадает с одной из её целей: таблица
+    // физически закончилась и дальше начинается код.
+    const scan = (allowHoles: boolean): {
+      entries: M68kLinkedJumpTableEntry[];
+      firstDuplicateIndex: number | null;
+      endedAtCode: boolean;
+      endedAtSeenTarget: boolean;
+    } => {
+      const entries: M68kLinkedJumpTableEntry[] = [];
+      const seenTargets = new Set<number>();
+      let firstDuplicateIndex: number | null = null;
+      let endedAtCode = false;
+      let endedAtSeenTarget = false;
+      for (let index = 0; index < maxEntries; index++) {
+        const entryAddress = (tableAddress + index * 2) & ADDRESS_MASK;
+        if (seenTargets.has(entryAddress)) {
+          endedAtCode = entries.length > 0;
+          endedAtSeenTarget = entries.length > 0;
+          break;
+        }
+        const raw = readU16(readByte, entryAddress);
+        if (raw === null) break;
+        if (raw === 0) {
+          if (allowHoles) continue;
+          // Явный терминатор таблицы — тоже «чистый» конец.
+          endedAtCode = entries.length > 0;
+          break;
+        }
+        if (raw === 0xffff) {
+          endedAtCode = entries.length > 0;
+          break;
+        }
+        const target = (base + signExtend16(raw)) & ADDRESS_MASK;
+        if (!isPlausible(target)) break;
+        if (target === tableAddress) break;
+        if (seenTargets.has(target) && firstDuplicateIndex === null) firstDuplicateIndex = index;
+        seenTargets.add(target);
+        entries.push({ index, rawValue: raw, targetAddress: target });
+      }
+      return { entries, firstDuplicateIndex, endedAtCode, endedAtSeenTarget };
+    };
+    const baseScan = scan(false);
+    // Расширенное сканирование принимаем только для настоящей таблицы данных:
+    // она не начинается с безусловного перехода и упирается в собственную цель
+    // (следующий слот уже код). Иначе откатываемся к обрыву на первом повторе.
+    let acceptedEntries = baseScan.entries;
+    if (
+      (startsWithUnconditionalBranch || !baseScan.endedAtCode) &&
+      baseScan.firstDuplicateIndex !== null
+    ) {
+      acceptedEntries = baseScan.entries.slice(0, baseScan.firstDuplicateIndex);
     }
-    if (entries.length > 0 && (best === null || entries.length > best.entries.length)) {
-      best = {
-        tableAddress,
-        entrySize: 2,
-        interpretation: "signed16-relative",
-        relativeBase: base,
-        entries,
-        targets: sortedUnique(entries.map((entry) => entry.targetAddress)),
-      };
+    let acceptedEndedAtCode =
+      baseScan.endedAtCode &&
+      acceptedEntries.length === baseScan.entries.length &&
+      baseScan.entries.length > 0;
+    // Switch-таблицы могут иметь нулевые слоты-заглушки (неиспользуемые case),
+    // в том числе первым слотом: тогда базовое сканирование обрывается на нуле.
+    // Принимаем скан с дырками только при чистом конце (слот совпал с целью),
+    // чтобы не «уехать» в код после настоящего нулевого терминатора.
+    if (!startsWithUnconditionalBranch) {
+      const holeScan = scan(true);
+      if (holeScan.endedAtSeenTarget && holeScan.entries.length > acceptedEntries.length) {
+        acceptedEntries = holeScan.entries;
+        acceptedEndedAtCode = true;
+      }
     }
+    if (acceptedEntries.length === 0) continue;
+    // Кандидат с «чистым» концом (следующий слот уже код) надёжнее длинного
+    // кандидата, который уехал в байты инструкций: для неверной базы таблица
+    // не упирается в собственную цель.
+    const better =
+      best === null ||
+      (acceptedEndedAtCode && !bestEndedAtCode) ||
+      (acceptedEndedAtCode === bestEndedAtCode && acceptedEntries.length > best.entries.length);
+    if (!better) continue;
+    best = {
+      tableAddress,
+      entrySize: 2,
+      interpretation: "signed16-relative",
+      relativeBase: base,
+      entries: acceptedEntries,
+      targets: sortedUnique(acceptedEntries.map((entry) => entry.targetAddress)),
+    };
+    bestEndedAtCode = acceptedEndedAtCode;
   }
   return best;
 }
@@ -1749,13 +1839,16 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
     const key = `${table.tableAddress}:${table.entrySize}:${table.relativeBase ?? "abs"}`;
     if (jumpTableKeys.has(key)) return;
     jumpTableKeys.add(key);
+    const lastEntry = table.entries[table.entries.length - 1];
     jumpTables.push({
       instructionAddress,
       tableAddress: table.tableAddress,
       entrySize: table.entrySize,
       interpretation: table.interpretation,
       relativeBase: table.relativeBase,
-      entryCount: table.entries.length,
+      // Число слотов таблицы, а не только разрешённых записей: ведущие/внутренние
+      // нулевые слоты-заглушки входят в диапазон таблицы (данные/entryCount).
+      entryCount: lastEntry ? lastEntry.index + 1 : table.entries.length,
       entries: table.entries,
       targets: table.targets,
     });

@@ -371,6 +371,28 @@ describe("remake runtime: фиксированный шаг, ввод и рен�
     expect(() => new FixedStepLoop({ stepSeconds: 1 / 60, maxFrameSeconds: 0.001 })).toThrow();
   });
 
+  it("FixedStepLoop держит 60 Гц точной копии на 144-Гц мониторе и ограничивает догон", () => {
+    // Как в main.ts: шаг 1/60, не больше 3 кадров догона за тик RAF.
+    const loop = new FixedStepLoop({ stepSeconds: 1 / 60, maxFrameSeconds: (1 / 60) * 3 });
+    let steps = 0;
+    // 10 секунд на 144-Гц мониторе: 1440 тиков RAF, но 600 эмуляционных кадров.
+    for (let tick = 0; tick < 1440; tick++) loop.advance(1 / 144, () => steps++);
+    expect(steps).toBeGreaterThanOrEqual(599);
+    expect(steps).toBeLessThanOrEqual(601);
+    expect(steps).toBeLessThan(1440);
+
+    // PAL: 50 Гц при 100-Гц тиках — 50 кадров за секунду.
+    const pal = new FixedStepLoop({ stepSeconds: 1 / 50, maxFrameSeconds: (1 / 50) * 3 });
+    let palSteps = 0;
+    for (let tick = 0; tick < 100; tick++) pal.advance(0.01, () => palSteps++);
+    expect(palSteps).toBeGreaterThanOrEqual(49);
+    expect(palSteps).toBeLessThanOrEqual(51);
+
+    // После долгой паузы (скрытая вкладка) догон ограничен тремя кадрами.
+    let catchUp = 0;
+    expect(loop.advance(10, () => catchUp++)).toBe(3);
+  });
+
   it("InputState и маппинг клавиатуры/геймпада", () => {
     expect(keyboardCodeToButton("ArrowUp")).toBe("up");
     expect(keyboardCodeToButton("KeyW")).toBe("up");

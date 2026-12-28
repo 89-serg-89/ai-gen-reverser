@@ -560,6 +560,14 @@ async function boot(): Promise<void> {
   let nativeDemoStep = 0;
 
   const loop = new FixedStepLoop();
+  // Режим точной копии привязан к реальному времени: один эмуляционный кадр
+  // Genesis = 1/60 с (NTSC) или 1/50 с (PAL), независимо от частоты монитора
+  // (на 144-Гц requestAnimationFrame иначе ускоряет и игру, и звук).
+  const nativeStepSeconds = nativeScene?.native?.region === "pal" ? 1 / 50 : 1 / 60;
+  const nativeLoop = new FixedStepLoop({
+    stepSeconds: nativeStepSeconds,
+    maxFrameSeconds: nativeStepSeconds * 3,
+  });
   let lastTime = performance.now();
   let lastStatus = "";
 
@@ -677,14 +685,30 @@ async function boot(): Promise<void> {
     // Этап 12.4: режим точной копии — скомпилированное ядро на HLE-железе, VDP-кадр на Canvas.
     if (mode === "fidelity" && nativeSession) {
       try {
-        let inputMask = keyboard.mask | gamepad.mask;
-        if (demoMode && inputMask === 0) {
-          if (nativeDemoStep < demoLength) inputMask = replayInputAt(demoScript, nativeDemoStep);
-          nativeDemoStep++;
+        const framesToRun = nativeLoop.advance(deltaSeconds, () => undefined);
+        if (framesToRun === 0) {
+          // Тик монитора короче кадра Genesis (например, 144-Гц): кадр ещё не накопился.
+          requestAnimationFrame(frame);
+          return;
         }
-        const nativeResult = nativeSession.runFrame(inputMask);
-        const nativePcm = nativeSession.takeCapturedAudio();
-        if (nativePcm.length > 0) nativeAudio?.pushPcm(nativePcm);
+        const heldMask = keyboard.mask | gamepad.mask;
+        let nativeResult: ReturnType<NativeCoreSession["runFrame"]> | null = null;
+        for (let step = 0; step < framesToRun; step++) {
+          let inputMask = heldMask;
+          if (demoMode && inputMask === 0) {
+            if (nativeDemoStep < demoLength) inputMask = replayInputAt(demoScript, nativeDemoStep);
+            nativeDemoStep++;
+          }
+          const frameResult = nativeSession.runFrame(inputMask);
+          const nativePcm = nativeSession.takeCapturedAudio();
+          if (nativePcm.length > 0) nativeAudio?.pushPcm(nativePcm);
+          nativeResult = frameResult;
+          if (frameResult.halted) break;
+        }
+        if (!nativeResult) {
+          requestAnimationFrame(frame);
+          return;
+        }
         context.imageSmoothingEnabled = false;
         context.fillStyle = "#000000";
         context.fillRect(0, 0, pack.viewport.width, pack.viewport.height);

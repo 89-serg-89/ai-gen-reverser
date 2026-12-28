@@ -527,6 +527,117 @@ describe("m68k linked program (11.2)", () => {
     expect(negativeRun.wasmState.cycles).toBe(negativeRun.tsState.cycles);
   });
 
+  it("keeps scanning signed16-relative jump tables across duplicate targets", () => {
+    const rom = Buffer.alloc(0x2000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200 reset: moveq #0,d0; jsr 0x300; rts
+    putWord(rom, 0x200, 0x7000, 0x4eb9);
+    putLong(rom, 0x204, 0x00000300);
+    putWord(rom, 0x208, 0x4e75);
+    // 0x300 dispatch: lea 0x312(pc),a0; move.w (a0,d0.w),d1; jmp (a0,d1.w)
+    putWord(rom, 0x300, 0x41fa, 0x0010);
+    putWord(rom, 0x304, 0x3230, 0x0000);
+    putWord(rom, 0x308, 0x4ef0, 0x1000);
+    // 0x312: +0x0e -> 0x320, +0x16 -> 0x328 (дважды), +0x1e -> 0x330, terminator 0.
+    putWord(rom, 0x312, 0x000e, 0x0016, 0x0016, 0x001e, 0x0000);
+    // Обработчики стоят вплотную за таблицей: следующий слот таблицы совпадает с целью.
+    putWord(rom, 0x320, 0x7001, 0x4e75); // moveq #1,d0; rts
+    putWord(rom, 0x328, 0x7002, 0x4e75); // moveq #2,d0; rts
+    putWord(rom, 0x330, 0x7003, 0x4e75); // moveq #3,d0; rts
+
+    const program = linkM68kProgram(rom, { discoverRamCode: false });
+    expect(program.jumpTables).toHaveLength(1);
+    expect(program.jumpTables[0]).toMatchObject({
+      tableAddress: 0x312,
+      relativeBase: 0x312,
+      entryCount: 4,
+      targets: [0x320, 0x328, 0x330],
+    });
+    expect(program.jumpTables[0]!.entries).toEqual([
+      { index: 0, rawValue: 0x000e, targetAddress: 0x320 },
+      { index: 1, rawValue: 0x0016, targetAddress: 0x328 },
+      { index: 2, rawValue: 0x0016, targetAddress: 0x328 },
+      { index: 3, rawValue: 0x001e, targetAddress: 0x330 },
+    ]);
+    const site = program.indirectSites.find((item) => item.instructionAddress === 0x308)!;
+    expect(site).toMatchObject({ check: "target-set", resolvedTargets: [0x320, 0x328, 0x330] });
+    expect(program.functions.map((fn) => fn.entryAddress)).toEqual(
+      expect.arrayContaining([0x320, 0x328, 0x330]),
+    );
+    const tableSegment = program.dataSegments.find((segment) => segment.startAddress === 0x312)!;
+    expect(tableSegment).toMatchObject({ endAddress: 0x31a, kind: "jump-table" });
+
+    // d0=6 (word index 3) -> последний обработчик 0x330 не должен давать indirect-bounds.
+    const run = runBothCores(rom, { pc: 0x300, d: [6, 0, 0, 0, 0, 0, 0, 0] });
+    for (const state of [run.tsState, run.wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(3);
+    }
+  });
+
+  it("accepts signed16-relative jump tables with zero hole slots and returns indirect-bounds for a hole", () => {
+    const rom = Buffer.alloc(0x2000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200 reset: jsr 0x300; rts
+    putWord(rom, 0x200, 0x4eb9);
+    putLong(rom, 0x202, 0x00000300);
+    putWord(rom, 0x206, 0x4e75);
+    // 0x300 dispatch (как sub_418dc в Dune): lea 0x318(pc),a0;
+    // move.w (a0,d0.w),d0; jsr (a0,d0.w); rts
+    putWord(rom, 0x300, 0x41fa, 0x0016);
+    putWord(rom, 0x304, 0x3030, 0x0000);
+    putWord(rom, 0x308, 0x4eb0, 0x0000);
+    putWord(rom, 0x30c, 0x4e75);
+    // 0x318: слот 0 — нулевая заглушка, слот 1 (+0x06 -> 0x31e), слот 2 (+0x0a -> 0x322).
+    // Следующий слот (0x31e) уже код — таблица заканчивается на границе цели.
+    putWord(rom, 0x318, 0x0000, 0x0006, 0x000a);
+    putWord(rom, 0x31e, 0x7001, 0x4e75); // moveq #1,d0; rts
+    putWord(rom, 0x322, 0x7002, 0x4e75); // moveq #2,d0; rts
+
+    const program = linkM68kProgram(rom, { discoverRamCode: false });
+    expect(program.jumpTables).toHaveLength(1);
+    expect(program.jumpTables[0]).toMatchObject({
+      tableAddress: 0x318,
+      entrySize: 2,
+      interpretation: "signed16-relative",
+      relativeBase: 0x318,
+      entryCount: 3,
+      targets: [0x31e, 0x322],
+    });
+    expect(program.jumpTables[0]!.entries).toEqual([
+      { index: 1, rawValue: 0x0006, targetAddress: 0x31e },
+      { index: 2, rawValue: 0x000a, targetAddress: 0x322 },
+    ]);
+    const site = program.indirectSites.find((item) => item.instructionAddress === 0x308)!;
+    expect(site).toMatchObject({
+      mnemonic: "jsr",
+      isCall: true,
+      check: "target-set",
+      resolvedTargets: [0x31e, 0x322],
+    });
+    expect(program.functions.map((fn) => fn.entryAddress)).toEqual(expect.arrayContaining([0x31e, 0x322]));
+    const tableSegment = program.dataSegments.find((segment) => segment.startAddress === 0x318)!;
+    expect(tableSegment).toMatchObject({ endAddress: 0x31e, kind: "jump-table" });
+    expect(Buffer.from(tableSegment.bytesBase64, "base64")).toEqual(
+      Buffer.from([0x00, 0x00, 0x00, 0x06, 0x00, 0x0a]),
+    );
+    expect(parseM68kLinkedProgram(program)).toEqual(program);
+
+    // d0=4 (байтовый слот 2) -> 0x322 (moveq #2,d0; rts) без indirect-bounds.
+    const run = runBothCores(rom, { pc: 0x300, d: [4, 0, 0, 0, 0, 0, 0, 0] });
+    for (const state of [run.tsState, run.wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(2);
+    }
+    // Слот 0 — заглушка: переход в саму таблицу данных остаётся indirect-bounds.
+    const holeRun = runBothCores(rom, { pc: 0x300, d: [0, 0, 0, 0, 0, 0, 0, 0] });
+    for (const state of [holeRun.tsState, holeRun.wasmState]) {
+      expect(state.stopReason).toBe("indirect-bounds");
+    }
+  });
+
   it("merges adjacent jump-table and referenced-data into a mixed data segment", () => {
     const rom = Buffer.alloc(0x2000);
     putLong(rom, 0, 0x00fffffc);
@@ -672,6 +783,38 @@ describe("m68k linked program (11.2)", () => {
     };
     expect(() => parseM68kLinkedProgram(badSegment)).toThrow(M68kLinkedProgramValidationError);
 
+    const table = program.jumpTables[0]!;
+    const badEntryOrder = {
+      ...program,
+      jumpTables: [
+        { ...table, entries: [table.entries[0]!, { ...table.entries[1]!, index: 0 }] },
+      ],
+    };
+    expect(() => parseM68kLinkedProgram(badEntryOrder)).toThrow(M68kLinkedProgramValidationError);
+    const badEntryRange = {
+      ...program,
+      jumpTables: [
+        { ...table, entryCount: 2, entries: [table.entries[0]!, { ...table.entries[1]!, index: 2 }] },
+      ],
+    };
+    expect(() => parseM68kLinkedProgram(badEntryRange)).toThrow(M68kLinkedProgramValidationError);
+    const badEntryCount = {
+      ...program,
+      jumpTables: [{ ...table, entryCount: 3 }],
+    };
+    expect(() => parseM68kLinkedProgram(badEntryCount)).toThrow(M68kLinkedProgramValidationError);
+    const absolute32Gap = {
+      ...program,
+      jumpTables: [
+        {
+          ...table,
+          entryCount: 3,
+          entries: [table.entries[0]!, { ...table.entries[1]!, index: 2 }],
+        },
+      ],
+    };
+    expect(() => parseM68kLinkedProgram(absolute32Gap)).toThrow(M68kLinkedProgramValidationError);
+
     // Новые ветки валидации: entryAddress (нечётный/вне 24 бит/не граница инструкции) и span за codeRegion.
     expect(() => parseM68kLinkedProgram({ ...program, entryAddress: 0x201 })).toThrow(
       M68kLinkedProgramValidationError,
@@ -762,6 +905,41 @@ describe.skipIf(!fs.existsSync(duneRomPath))("m68k linked program: локаль�
     expect(program.jumpTables.length).toBeGreaterThan(0);
     // Обратные ветви могут декодировать инструкции ниже entryAddress внутри той же функции.
     expect(program.functions.some((fn) => fn.instructions.some((inst) => inst.address < fn.entryAddress))).toBe(true);
+    // 0x1f774: signed16-таблица с дубликатами целей (0x2c, 0x2c, 0x2c, затем 0x4e).
+    // До исправления сканирование обрывалось на первом повторе (2 записи), и
+    // jmp 0x1f770 на брифинге Харконенов падал в halt indirect-bounds на 0x1f7c2.
+    const briefingTable = program.jumpTables.find((table) => table.tableAddress === 0x1f774);
+    expect(briefingTable).toMatchObject({
+      entryCount: 5,
+      targets: [0x1f77e, 0x1f7a0, 0x1f7c2],
+    });
+    expect(program.indirectSites.find((site) => site.instructionAddress === 0x1f770)?.resolvedTargets).toEqual(
+      expect.arrayContaining([0x1f77e, 0x1f7a0, 0x1f7c2]),
+    );
+    expect(program.functions.some((fn) => fn.entryAddress === 0x1f7c2)).toBe(true);
+    // 0x41936: switch-таблица sub_418dc с нулевым слотом 0 (туториал/меню):
+    // 27 слотов int16, слоты 1..26 ведут на обработчики 0x4196c..0x41b16.
+    // До исправления таблица не детектилась, и jsr 0x41908 падал в
+    // halt indirect-bounds (PC 0x4190c) при выборе Tutorial на кадре 2324.
+    const menuTable = program.jumpTables.find((table) => table.tableAddress === 0x41936);
+    expect(menuTable).toMatchObject({
+      entrySize: 2,
+      interpretation: "signed16-relative",
+      relativeBase: 0x41936,
+      entryCount: 27,
+    });
+    expect(menuTable!.entries).toHaveLength(26);
+    expect(menuTable!.entries[0]).toMatchObject({ index: 1, targetAddress: 0x4196c });
+    expect(menuTable!.targets).toEqual(expect.arrayContaining([0x4196c, 0x41b16]));
+    expect(program.indirectSites.find((site) => site.instructionAddress === 0x41908)).toMatchObject({
+      mnemonic: "jsr",
+      isCall: true,
+      check: "target-set",
+    });
+    expect(program.indirectSites.find((site) => site.instructionAddress === 0x41908)!.resolvedTargets).toEqual(
+      expect.arrayContaining([0x4196c, 0x41b16]),
+    );
+    expect(program.functions.some((fn) => fn.entryAddress === 0x4196c)).toBe(true);
     expect(parseM68kLinkedProgram(program)).toEqual(program);
   });
 });
