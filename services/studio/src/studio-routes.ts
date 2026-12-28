@@ -21,7 +21,7 @@ import { STUDIO_CLIENT_JS, STUDIO_CLIENT_PATH } from "./studio-client-source.js"
 import { StudioEditError, parseStudioEdit, applyStudioEdit } from "./studio-edit.js";
 import { StudioProjectError } from "./project-session.js";
 import { ProjectRebaseError, rebaseProjectToBaseDetailed } from "./project-rebase.js";
-import { checkProjectBase } from "@ai-gen-reverser/contracts/project.js";
+import { checkProjectBase, resolveProjectPlan } from "@ai-gen-reverser/contracts/project.js";
 import { MOD_HOOK_POINTS } from "@ai-gen-reverser/contracts/mods.js";
 import {
   STUDIO_ASSISTANT_MAX_ACTIONS,
@@ -31,6 +31,11 @@ import {
   type StudioAssistantModel,
 } from "./studio-assistant.js";
 import { MAX_STUDIO_HEADLESS_FRAMES } from "./studio-headless.js";
+import type {
+  StudioProjectExportOutcome,
+  StudioPublishBuildOutcome,
+  StudioPublishService,
+} from "./studio-publish.js";
 import {
   STUDIO_CSP,
   renderStudioIndexPage,
@@ -61,6 +66,10 @@ function isSafeRelPath(value: string): boolean {
   if (value.length === 0 || value.length > 1024) return false;
   if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
   return value.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+function isSafeRelativeGamePath(value: string): boolean {
+  return isSafeRelPath(value);
 }
 
 async function readGameFile(gameDirReal: string, relPath: string): Promise<ReadGameFileResult | ReadGameFileError> {
@@ -232,6 +241,171 @@ function checkSameOrigin(req: http.IncomingMessage, res: http.ServerResponse): b
 export interface StudioRequestOptions {
   /** Этап 13.6: модель ассистента Studio (внедряется CLI-слоем; Studio не импортирует LLM-провайдера Extractor). */
   assistantModel?: StudioAssistantModel;
+  /** Этап 13.7: сервис публикации/экспорта проекта (внедряется CLI-слоем; Studio не импортирует Builder). */
+  publishService?: StudioPublishService;
+  /** Корень workspace для внедрённого сервиса публикации. */
+  workspaceRoot?: string;
+}
+
+function resolvePublishWorkspaceRoot(
+  extractedRoot: string,
+  options: StudioRequestOptions | undefined,
+): string {
+  return options?.workspaceRoot ?? path.dirname(extractedRoot);
+}
+
+async function handleStudioPublish(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+  options: StudioRequestOptions | undefined,
+): Promise<void> {
+  if (!checkSameOrigin(req, res)) return;
+  await readJsonBody(req, 64 * 1024);
+  if (!options?.publishService) {
+    sendJson(req, res, 503, {
+      ok: false,
+      error:
+        "Studio publish service is not configured (start the server with 'node dist/index.js web' or 'build-remake --serve')",
+    });
+    return;
+  }
+  const workspace = await loadStudioWorkspace(extractedRoot, game);
+  if (workspace.projectError) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Project cannot be published because remake/project.json is invalid: ${workspace.projectError}`,
+    });
+    return;
+  }
+  if (workspace.project) {
+    const compatibility = checkProjectBase(workspace.project, workspace.base);
+    if (!compatibility.compatible) {
+      sendJson(req, res, 409, {
+        ok: false,
+        error: "Project is not compatible with the current Base Pack (rebase required)",
+        compatibility,
+      });
+      return;
+    }
+    const plan = resolveProjectPlan(workspace.project);
+    if (!plan.ok) {
+      sendJson(req, res, 409, {
+        ok: false,
+        error: `Project has ${plan.unresolved.length} unresolved layer conflict(s)`,
+        conflicts: plan.unresolved,
+      });
+      return;
+    }
+  }
+  let outcome: StudioPublishBuildOutcome;
+  try {
+    outcome = await options.publishService.build({
+      game,
+      workspaceRoot: resolvePublishWorkspaceRoot(extractedRoot, options),
+      extractedRoot,
+    });
+  } catch (error) {
+    sendJson(req, res, 422, {
+      ok: false,
+      error: `Publish failed: ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return;
+  }
+  const reloaded = await loadStudioWorkspace(extractedRoot, game);
+  sendJson(req, res, 200, {
+    ok: true,
+    game,
+    published: true,
+    output: {
+      url: `/remake/${encodeURIComponent(game)}/`,
+      packPath: outcome.packPath,
+      basePath: outcome.basePath,
+      ...(outcome.projectPath !== undefined ? { projectPath: outcome.projectPath } : {}),
+      outputDir: outcome.outputDir,
+      indexPath: outcome.indexPath,
+      runtimePath: outcome.runtimePath,
+      manifestPath: outcome.manifestPath,
+    },
+    manifest: outcome.manifest,
+    warnings: outcome.warnings,
+    projectContentHash: reloaded.project?.contentHash ?? null,
+    revision: reloaded.snapshot.revision,
+    state: reloaded.snapshot,
+  });
+}
+
+async function handleStudioExportProject(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+  options: StudioRequestOptions | undefined,
+): Promise<void> {
+  if (!checkSameOrigin(req, res)) return;
+  await readJsonBody(req, 64 * 1024);
+  if (!options?.publishService) {
+    sendJson(req, res, 503, {
+      ok: false,
+      error:
+        "Studio export service is not configured (start the server with 'node dist/index.js web' or 'build-remake --serve')",
+    });
+    return;
+  }
+  const workspace = await loadStudioWorkspace(extractedRoot, game);
+  if (workspace.projectError) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Project cannot be exported because remake/project.json is invalid: ${workspace.projectError}`,
+    });
+    return;
+  }
+  let outcome: StudioProjectExportOutcome;
+  try {
+    outcome = await options.publishService.exportProject({
+      game,
+      workspaceRoot: resolvePublishWorkspaceRoot(extractedRoot, options),
+      extractedRoot,
+    });
+  } catch (error) {
+    sendJson(req, res, 422, {
+      ok: false,
+      error: `Project export failed: ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return;
+  }
+  const relativePath =
+    outcome.relativePath !== undefined && isSafeRelativeGamePath(outcome.relativePath)
+      ? outcome.relativePath
+      : null;
+  const rawUrl =
+    relativePath !== null
+      ? `/raw/${encodeURIComponent(game)}/${relativePath
+          .split("/")
+          .map((segment) => encodeURIComponent(segment))
+          .join("/")}`
+      : null;
+  const reloaded = await loadStudioWorkspace(extractedRoot, game);
+  sendJson(req, res, 200, {
+    ok: true,
+    game,
+    export: {
+      path: outcome.exportPath,
+      relativePath: relativePath,
+      url: rawUrl,
+      bytes: outcome.bytes,
+      sha256: outcome.sha256,
+      layers: outcome.layers,
+      changes: outcome.changes,
+      projectContentHash: outcome.projectContentHash,
+      includes: { baseAssets: false, romImage: false },
+    },
+    warnings: outcome.warnings,
+    projectContentHash: reloaded.project?.contentHash ?? null,
+    revision: reloaded.snapshot.revision,
+    state: reloaded.snapshot,
+  });
 }
 
 async function handleStudioAssistant(
@@ -492,6 +666,16 @@ async function handleStudioApi(
   if (endpoint === "rebase" && rest.length === 1) {
     if (!checkMethods(req, res, ["POST"])) return;
     await handleStudioRebase(req, res, extractedRoot, game);
+    return;
+  }
+  if (endpoint === "publish" && rest.length === 1) {
+    if (!checkMethods(req, res, ["POST"])) return;
+    await handleStudioPublish(req, res, extractedRoot, game, options);
+    return;
+  }
+  if (endpoint === "export-project" && rest.length === 1) {
+    if (!checkMethods(req, res, ["POST"])) return;
+    await handleStudioExportProject(req, res, extractedRoot, game, options);
     return;
   }
   if (endpoint === "assistant" && rest.length === 1) {

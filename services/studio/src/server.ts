@@ -28,6 +28,8 @@ export interface WebServerOptions {
   port?: number;
   /** Этап 13.6: модель ИИ-ассистента Studio (внедряется CLI-слоем). */
   assistantModel?: StudioRequestOptions["assistantModel"];
+  /** Этап 13.7: сервис публикации/экспорта проекта (внедряется CLI-слоем). */
+  publishService?: StudioRequestOptions["publishService"];
 }
 
 export interface WebServerHandle {
@@ -601,6 +603,8 @@ async function handleRequest(
   if (segments[0] === "studio") {
     await handleStudioRequest(req, res, extractedRoot, segments.slice(1), {
       ...(options.assistantModel !== undefined ? { assistantModel: options.assistantModel } : {}),
+      ...(options.publishService !== undefined ? { publishService: options.publishService } : {}),
+      workspaceRoot: path.resolve(options.workspaceRoot ?? path.dirname(extractedRoot)),
     });
     return;
   }

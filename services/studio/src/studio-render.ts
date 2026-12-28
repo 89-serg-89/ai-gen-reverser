@@ -471,6 +471,31 @@ ${diffHtml}
 </section>`;
 }
 
+function renderPublishPanel(snapshot: StudioWorkspaceSnapshot): string {
+  const game = encodeURIComponent(snapshot.game);
+  const web = snapshot.preview.web;
+  return `<section class="panel" id="panel-publish" data-panel="publish"><h2>Публикация</h2>
+<p class="muted">Сборка модифицированной игры одной кнопкой: «Base Pack + Project» → <code>remake/web/{{index.html, runtime.js, build.json}}</code> без ROM, Node и сети в готовой сборке. Экспорт проекта сохраняет только JSON-слои (<code>remake/project-export.json</code>) отдельно от базы — без байтов базовых ассетов и ROM-образа.</p>
+<div class="two-col">
+<article class="card">
+<h3>Собрать и опубликовать</h3>
+<form data-publish-form action="/studio/${attr(game)}/api/publish" method="post">
+<button class="button" type="submit">Опубликовать игру</button>
+</form>
+<p class="muted" style="margin-top:8px">${web.present ? `Текущая сборка: <a href="${attr(web.url)}" target="_blank" rel="noopener">${escapeHtml(web.url)}</a>${web.withinBudget === false ? " — <strong>вне бюджета</strong>" : ""}` : "Сборка ещё не создана."}</p>
+</article>
+<article class="card">
+<h3>Экспортировать проект</h3>
+<form data-export-project-form action="/studio/${attr(game)}/api/export-project" method="post">
+<button class="button" type="submit">Экспортировать JSON-слои</button>
+</form>
+<p class="muted" style="margin-top:8px">Только слои Project (<code>assets/data/bindings/hooks/overrides/patches/new</code>) и ссылка на базу; база и её ассеты не копируются.</p>
+</article>
+</div>
+<div data-publish-result><p class="muted">Результат публикации/экспорта появится здесь.</p></div>
+</section>`;
+}
+
 function renderAssistantPanel(snapshot: StudioWorkspaceSnapshot): string {
   return `<section class="panel" id="panel-assistant" data-panel="assistant"><h2>ИИ-ассистент Studio</h2>
 <p class="muted">Ассистент видит только Base Pack, разметку и Mod SDK v0 (без ROM и файлов). Каждое предложенное изменение применяется к Project и подтверждается детерминированным headless-прогоном; отклонённые правки не сохраняются. Нужна настроенная модель (<code>OPENAI_API_KEY</code> у сервера Studio).</p>
@@ -626,6 +651,7 @@ export function renderStudioPage(params: StudioPageParams): string {
 <a href="#inspector-entities">Сущности</a>
 <a href="#panel-timeline">Timeline</a>
 <a href="#panel-frame-diff">Diff</a>
+<a href="#panel-publish">Публикация</a>
 <a href="#panel-assistant">Ассистент</a>
 <a href="#panel-conflicts">Конфликты</a>
 </nav>
@@ -633,7 +659,7 @@ export function renderStudioPage(params: StudioPageParams): string {
 <a class="button" href="/game/${encodeURIComponent(snapshot.game)}/">Просмотр ассетов</a>
 ${snapshot.preview.web.present ? `<a class="button" href="${attr(snapshot.preview.web.url)}" target="_blank" rel="noopener">Открыть ремейк</a>` : ""}
 </header>
-<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-assistant-url="/studio/${encodeURIComponent(snapshot.game)}/api/assistant" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-interval-ms="${hotReload.intervalMs}">
+<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-assistant-url="/studio/${encodeURIComponent(snapshot.game)}/api/assistant" data-publish-url="/studio/${encodeURIComponent(snapshot.game)}/api/publish" data-export-project-url="/studio/${encodeURIComponent(snapshot.game)}/api/export-project" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-interval-ms="${hotReload.intervalMs}">
 ${renderTree(snapshot)}
 <main class="panels">
 ${renderPreviewPanel(snapshot)}
@@ -644,6 +670,7 @@ ${renderSoundEditor(snapshot)}
 ${renderEntityInspector(snapshot)}
 ${renderTimeline(snapshot)}
 ${renderFrameDiffPanel(params)}
+${renderPublishPanel(snapshot)}
 ${renderAssistantPanel(snapshot)}
 ${renderDataPanels(snapshot)}
 ${renderConflictsPanel(snapshot)}

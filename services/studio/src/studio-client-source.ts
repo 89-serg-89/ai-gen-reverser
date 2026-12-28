@@ -14,6 +14,8 @@ export const STUDIO_CLIENT_JS = `(function () {
     stateUrl: root.getAttribute("data-state-url") || "",
     editUrl: root.getAttribute("data-edit-url") || "",
     assistantUrl: root.getAttribute("data-assistant-url") || "",
+    publishUrl: root.getAttribute("data-publish-url") || "",
+    exportProjectUrl: root.getAttribute("data-export-project-url") || "",
     diffUrl: root.getAttribute("data-diff-url") || "",
     intervalMs: Number(root.getAttribute("data-interval-ms") || "1000"),
   };
@@ -233,6 +235,121 @@ export const STUDIO_CLIENT_JS = `(function () {
     }
   }
 
+  function renderPublishResult(lines) {
+    var container = document.querySelector("[data-publish-result]");
+    if (!container) return;
+    container.replaceChildren();
+    for (var i = 0; i < lines.length; i++) {
+      var entry = lines[i] || {};
+      var paragraph = document.createElement("p");
+      if (entry.href) {
+        var link = document.createElement("a");
+        link.setAttribute("href", entry.href);
+        link.textContent = entry.text || entry.href;
+        if (entry.newTab) {
+          link.setAttribute("target", "_blank");
+          link.setAttribute("rel", "noopener");
+        }
+        if (entry.download) link.setAttribute("download", entry.download);
+        paragraph.appendChild(link);
+        if (entry.suffix) paragraph.appendChild(document.createTextNode(" " + entry.suffix));
+      } else {
+        paragraph.textContent = entry.text || "";
+      }
+      if (entry.muted) paragraph.className = "muted";
+      container.appendChild(paragraph);
+    }
+  }
+
+  function submitPublish() {
+    if (!state.publishUrl) return;
+    statusText("Сборка и публикация…", false);
+    fetch(state.publishUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    })
+      .then(function (response) {
+        return response.json().then(function (payload) {
+          return { ok: response.ok, payload: payload };
+        });
+      })
+      .then(function (result) {
+        var payload = result.payload || {};
+        if (!result.ok) {
+          var errorText = payload.error ? payload.error : "Ошибка публикации";
+          statusText(errorText, true);
+          renderPublishResult([{ text: errorText }]);
+          return;
+        }
+        if (payload.revision) applyRevision(payload.revision);
+        var output = payload.output || {};
+        var lines = [];
+        if (output.url) {
+          lines.push({ href: output.url, newTab: true, text: "Открыть опубликованную игру: " + output.url });
+        }
+        if (output.indexPath) {
+          lines.push({ text: "Сборка: " + output.indexPath, muted: true });
+        }
+        var warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+        lines.push({
+          text: "Предупреждений: " + warnings.length + (warnings.length > 0 ? " — " + warnings.slice(0, 3).join("; ") : ""),
+          muted: true,
+        });
+        renderPublishResult(lines);
+        statusText("Опубликовано: " + (output.url || "сборка обновлена"), false);
+      })
+      .catch(function (error) {
+        statusText("Ошибка сети публикации: " + (error && error.message ? error.message : String(error)), true);
+      });
+  }
+
+  function submitExportProject() {
+    if (!state.exportProjectUrl) return;
+    statusText("Экспорт проекта…", false);
+    fetch(state.exportProjectUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    })
+      .then(function (response) {
+        return response.json().then(function (payload) {
+          return { ok: response.ok, payload: payload };
+        });
+      })
+      .then(function (result) {
+        var payload = result.payload || {};
+        if (!result.ok) {
+          var errorText = payload.error ? payload.error : "Ошибка экспорта проекта";
+          statusText(errorText, true);
+          renderPublishResult([{ text: errorText }]);
+          return;
+        }
+        if (payload.revision) applyRevision(payload.revision);
+        var info = payload.export || {};
+        var lines = [
+          {
+            text: "Экспорт проекта: " + String(info.path || "") +
+              " (" + Number(info.layers || 0) + " слоёв, " + Number(info.changes || 0) + " изменений)",
+          },
+        ];
+        if (info.url) {
+          lines.push({
+            href: info.url,
+            download: "project-export.json",
+            newTab: true,
+            text: "Скачать JSON-слои",
+            suffix: "· " + Number(info.bytes || 0) + " байт, sha256 " + String(info.sha256 || "").slice(0, 12),
+          });
+        }
+        renderPublishResult(lines);
+        statusText("Проект экспортирован", false);
+      })
+      .catch(function (error) {
+        statusText("Ошибка сети экспорта: " + (error && error.message ? error.message : String(error)), true);
+      });
+  }
+
   function submitAssistant(form) {
     var prompt = stringValue(form, "prompt");
     if (prompt === undefined || prompt.trim().length === 0) {
@@ -274,6 +391,16 @@ export const STUDIO_CLIENT_JS = `(function () {
   document.addEventListener("submit", function (event) {
     var target = event.target;
     if (!target || !target.matches) return;
+    if (target.matches("form[data-publish-form]")) {
+      event.preventDefault();
+      submitPublish();
+      return;
+    }
+    if (target.matches("form[data-export-project-form]")) {
+      event.preventDefault();
+      submitExportProject();
+      return;
+    }
     if (target.matches("form[data-assistant-form]")) {
       event.preventDefault();
       submitAssistant(target);

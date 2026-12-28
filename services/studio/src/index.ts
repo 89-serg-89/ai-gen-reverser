@@ -15,4 +15,5 @@ export * from "./studio-routes.js";
 export * from "./studio-client-source.js";
 export * from "./studio-headless.js";
 export * from "./studio-assistant.js";
+export * from "./studio-publish.js";
 export * from "./http.js";

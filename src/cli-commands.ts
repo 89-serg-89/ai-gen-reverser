@@ -99,6 +99,20 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     details: ["Полностью совпадает с `remake`."],
   },
   {
+    name: "export-project",
+    usage: "export-project [game] [--project <path>] [--output <path>]",
+    summary: "Экспорт Project (JSON-слои) отдельно от Base Pack: remake/project-export.json",
+    group: "start",
+    details: [
+      "Пишет versioned-документ `project-export` v1 только со слоями `Project` (`assets/data/bindings/hooks/overrides/patches/new`), политикой конфликтов, происхождением и ссылкой `base` (`game`/`contentHash`) в `workspace/extracted/<game>/remake/project-export.json` (или `--output` внутри `workspace/extracted/`, с symlink-проверкой; перезапись `base/`, `project.json`, `pack.json`, `manifest.json`/`report.md` запрещена). Байты базовых ассетов, `base.json` и ROM-образ в экспорт не попадают (`includes: { baseAssets:false, romImage:false }`). `--project <path>` — явный файл проекта внутри `workspace/` (относительно workspace или абсолютный, symlink-проверка); без `project.json` и при наличии `base.json` экспортируется пустой проект для текущей базы. `project-export.json` проверяется тем же парсером и детерминирован (2 пробела + перевод строки).",
+      "Если проект не совпадает с текущей базой, он экспортируется без изменений с предупреждением (для восстановления/переноса нужен `rebase-project` перед сборкой).",
+    ],
+    examples: [
+      "export-project dune",
+      "export-project dune --output extracted/dune/remake/project-export.json",
+    ],
+  },
+  {
     name: "rebase-project",
     usage: "rebase-project <game> [--project <path>] [--dry-run] [--allow-conflicts]",
     summary: "Перебазирование Project на текущую Base Pack (открытая логика, цели, патчи)",

@@ -40,6 +40,7 @@ export * from "./mutability-markup.js";
 export * from "./exact-core.js";
 export * from "./function-contracts.js";
 export * from "./project.js";
+export * from "./project-export.js";
 export * from "./project-patches.js";
 export * from "./mods.js";
 export * from "./vdp-state.js";

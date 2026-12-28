@@ -15,6 +15,7 @@
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
   - [`remake`](#remake) — Экспорт Remake Pack из уже извлечённых ассетов (Base Pack + Project)
   - [`export-remake-pack`](#export-remake-pack) — Алиас remake — только экспорт Remake Pack без сборки рантайма
+  - [`export-project`](#export-project) — Экспорт Project (JSON-слои) отдельно от Base Pack: remake/project-export.json
   - [`rebase-project`](#rebase-project) — Перебазирование Project на текущую Base Pack (открытая логика, цели, патчи)
 - **ROM: графика, звук, спрайты, уровни**
   - [`inspect`](#inspect) — Разбор заголовка Sega ROM и отчёт header.md
@@ -158,6 +159,25 @@ node dist/index.js export-remake-pack [game] [--project <path>]
 Алиас remake — только экспорт Remake Pack без сборки рантайма
 
 Полностью совпадает с `remake`.
+
+### export-project
+
+```bash
+node dist/index.js export-project [game] [--project <path>] [--output <path>]
+```
+
+Экспорт Project (JSON-слои) отдельно от Base Pack: remake/project-export.json
+
+Пишет versioned-документ `project-export` v1 только со слоями `Project` (`assets/data/bindings/hooks/overrides/patches/new`), политикой конфликтов, происхождением и ссылкой `base` (`game`/`contentHash`) в `workspace/extracted/<game>/remake/project-export.json` (или `--output` внутри `workspace/extracted/`, с symlink-проверкой; перезапись `base/`, `project.json`, `pack.json`, `manifest.json`/`report.md` запрещена). Байты базовых ассетов, `base.json` и ROM-образ в экспорт не попадают (`includes: { baseAssets:false, romImage:false }`). `--project <path>` — явный файл проекта внутри `workspace/` (относительно workspace или абсолютный, symlink-проверка); без `project.json` и при наличии `base.json` экспортируется пустой проект для текущей базы. `project-export.json` проверяется тем же парсером и детерминирован (2 пробела + перевод строки).
+
+Если проект не совпадает с текущей базой, он экспортируется без изменений с предупреждением (для восстановления/переноса нужен `rebase-project` перед сборкой).
+
+Примеры:
+
+```bash
+node dist/index.js export-project dune
+node dist/index.js export-project dune --output extracted/dune/remake/project-export.json
+```
 
 ### rebase-project
 

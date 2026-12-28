@@ -34,6 +34,8 @@ import type { StudioAssistantModel } from "@ai-gen-reverser/studio/studio-assist
 import { callGraphSummary } from "@ai-gen-reverser/extractor/core/call-graph.js";
 import { exportRemakePack, type RemakeExportResult } from "@ai-gen-reverser/builder/remake-export.js";
 import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
+import { exportProject } from "@ai-gen-reverser/builder/project-export.js";
+import type { StudioPublishService } from "@ai-gen-reverser/studio/studio-publish.js";
 import { GameplayAnalyzerAgent } from "@ai-gen-reverser/extractor/agents/gameplay-analyzer-agent.js";
 import { DataTableTool } from "@ai-gen-reverser/extractor/tools/data-table-tool.js";
 import { validateLogicDataConfig } from "@ai-gen-reverser/contracts/gameplay.js";
@@ -147,6 +149,7 @@ const KNOWN_COMMANDS = new Set([
   "web",
   "remake",
   "export-remake-pack",
+  "export-project",
   "rebase-project",
   "build-remake",
   "play",
@@ -190,6 +193,78 @@ function createStudioAssistantModel(): StudioAssistantModel | undefined {
         },
       );
       return response.content;
+    },
+  };
+}
+
+/** Этап 13.7: адаптер Builder для публикации/экспорта проекта Studio (Studio не импортирует Builder). */
+function createStudioPublishService(): StudioPublishService {
+  // Публикация и экспорт пишут в один каталог remake/: операции сериализуются,
+  // чтобы параллельные запросы не перезаписывали файлы друг друга.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task, task);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  const assertExtractedRoot = (request: Parameters<StudioPublishService["build"]>[0]): void => {
+    const expected = path.resolve(request.workspaceRoot, "extracted");
+    if (path.resolve(request.extractedRoot) !== expected) {
+      throw new Error(
+        `Studio extractedRoot does not match workspaceRoot/extracted (${expected})`,
+      );
+    }
+  };
+  return {
+    build(request) {
+      return serialize(async () => {
+        assertExtractedRoot(request);
+        const result = await buildRemakeWeb({
+          game: request.game,
+          workspaceRoot: request.workspaceRoot,
+        });
+        const relative = (abs: string): string =>
+          path.relative(request.workspaceRoot, abs).split(path.sep).join("/");
+        return {
+          game: result.game,
+          packPath: result.packPath,
+          basePath: result.basePath,
+          ...(result.projectPath !== undefined ? { projectPath: result.projectPath } : {}),
+          outputDir: result.outputDir,
+          indexPath: relative(result.absoluteIndexPath),
+          runtimePath: relative(result.absoluteRuntimePath),
+          manifestPath: relative(result.absoluteManifestPath),
+          manifest: result.manifest as unknown as Record<string, unknown>,
+          warnings: result.warnings,
+        };
+      });
+    },
+    exportProject(request) {
+      return serialize(async () => {
+        assertExtractedRoot(request);
+        const result = await exportProject({
+          game: request.game,
+          workspaceRoot: request.workspaceRoot,
+        });
+        const gameDirAbs = path.join(request.workspaceRoot, "extracted", request.game);
+        const relativePath = isInside(gameDirAbs, result.absoluteExportPath)
+          ? path.relative(gameDirAbs, result.absoluteExportPath).split(path.sep).join("/")
+          : undefined;
+        return {
+          game: result.game,
+          exportPath: result.exportPath,
+          ...(relativePath !== undefined ? { relativePath } : {}),
+          bytes: result.bytes,
+          sha256: result.sha256,
+          layers: result.layers,
+          changes: result.changes,
+          projectContentHash: result.project.contentHash,
+          warnings: result.warnings,
+        };
+      });
     },
   };
 }
@@ -2531,9 +2606,11 @@ async function main(): Promise<void> {
     }
     try {
       const assistantModel = createStudioAssistantModel();
+      const publishService = createStudioPublishService();
       const handle = await startWebServer({
         host: hostArg,
         port,
+        publishService,
         ...(assistantModel !== undefined ? { assistantModel } : {}),
       });
       console.log(`Web viewer: ${handle.url}`);
@@ -2578,6 +2655,51 @@ async function main(): Promise<void> {
       console.log("Remake export completed");
     } catch (error) {
       console.error(`Remake export failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "export-project") {
+    const args = process.argv.slice(3);
+    let gameArg: string | undefined;
+    let projectPath: string | undefined;
+    let outputPath: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--project" || arg === "--output") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          console.error(`Error: ${arg} requires a non-empty path`);
+          process.exit(1);
+        }
+        if (arg === "--project") projectPath = value.trim();
+        else outputPath = value.trim();
+      } else if (arg.startsWith("--")) {
+        console.error(`Error: unknown option ${arg}`);
+        process.exit(1);
+      } else if (gameArg === undefined) {
+        gameArg = arg.trim();
+      } else {
+        console.error(`Error: unexpected argument ${arg}`);
+        process.exit(1);
+      }
+    }
+    try {
+      const result = await exportProject({
+        ...(gameArg ? { game: gameArg } : {}),
+        ...(projectPath ? { projectPath } : {}),
+        ...(outputPath ? { outputPath } : {}),
+      });
+      console.log(`Project: ${result.project.id} (${result.game})`);
+      console.log(`Project export: workspace/${formatWorkspacePath(result.absoluteExportPath)}`);
+      console.log(
+        `Project layers: ${result.layers} layer(s), ${result.changes} change(s), ${result.bytes} bytes, sha256 ${result.sha256}`,
+      );
+      for (const warning of result.warnings) console.log(`Warning: ${warning}`);
+      console.log("Project export completed");
+    } catch (error) {
+      console.error(`Project export failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
@@ -2769,9 +2891,11 @@ async function main(): Promise<void> {
 
       if (serve) {
         const assistantModel = createStudioAssistantModel();
+        const publishService = createStudioPublishService();
         const handle = await startWebServer({
           host,
           port,
+          publishService,
           ...(assistantModel !== undefined ? { assistantModel } : {}),
         });
         console.log(`Remake preview: ${handle.url}/remake/${encodeURIComponent(result.game)}/`);
