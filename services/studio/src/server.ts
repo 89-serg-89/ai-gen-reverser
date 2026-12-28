@@ -15,7 +15,7 @@ import {
   type FilePreview,
   type GameSummary,
 } from "./pages.js";
-import { handleStudioRequest } from "./studio-routes.js";
+import { handleStudioRequest, type StudioRequestOptions } from "./studio-routes.js";
 
 export interface WebServerOptions {
   /** Корень workspace (по умолчанию getWorkspaceRoot()). */
@@ -24,8 +24,10 @@ export interface WebServerOptions {
   extractedRoot?: string;
   /** Адрес прослушивания (по умолчанию 127.0.0.1 — только локально). */
   host?: string;
-  /** Порт (0 — выбрать свободный; по умолчанию 3000). */
+  /** Порт (0 - выбрать свободный; по умолчанию 3000). */
   port?: number;
+  /** Этап 13.6: модель ИИ-ассистента Studio (внедряется CLI-слоем). */
+  assistantModel?: StudioRequestOptions["assistantModel"];
 }
 
 export interface WebServerHandle {
@@ -581,6 +583,7 @@ async function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   extractedRoot: string,
+  options: WebServerOptions = {},
 ): Promise<void> {
   let url: URL;
   try {
@@ -596,7 +599,9 @@ async function handleRequest(
   }
 
   if (segments[0] === "studio") {
-    await handleStudioRequest(req, res, extractedRoot, segments.slice(1));
+    await handleStudioRequest(req, res, extractedRoot, segments.slice(1), {
+      ...(options.assistantModel !== undefined ? { assistantModel: options.assistantModel } : {}),
+    });
     return;
   }
 
@@ -645,7 +650,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<We
   }
 
   const server = http.createServer((req, res) => {
-    handleRequest(req, res, extractedRoot).catch((error) => {
+    handleRequest(req, res, extractedRoot, options).catch((error) => {
       if (!res.headersSent) {
         sendErrorPage(req, res, 500, error instanceof Error ? error.message : String(error));
       } else if (!res.writableEnded) {

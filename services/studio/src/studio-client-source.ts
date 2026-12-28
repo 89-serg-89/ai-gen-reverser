@@ -13,6 +13,7 @@ export const STUDIO_CLIENT_JS = `(function () {
     pollUrl: root.getAttribute("data-poll-url") || "",
     stateUrl: root.getAttribute("data-state-url") || "",
     editUrl: root.getAttribute("data-edit-url") || "",
+    assistantUrl: root.getAttribute("data-assistant-url") || "",
     diffUrl: root.getAttribute("data-diff-url") || "",
     intervalMs: Number(root.getAttribute("data-interval-ms") || "1000"),
   };
@@ -196,9 +197,88 @@ export const STUDIO_CLIENT_JS = `(function () {
       });
   }
 
+  function renderAssistantResult(payload) {
+    var container = document.querySelector("[data-assistant-result]");
+    if (!container) return;
+    container.replaceChildren();
+    var message = document.createElement("p");
+    message.textContent = payload.message || "";
+    container.appendChild(message);
+    var summary = document.createElement("p");
+    summary.className = "muted";
+    var headless = payload.headless || {};
+    var finalRun = headless.final || {};
+    summary.textContent =
+      "Принято: " + Number(payload.accepted || 0) +
+      ", отклонено: " + Number(payload.rejected || 0) +
+      ", headless: " + (finalRun.ok ? "ok" : "fail") +
+      " (" + Number(finalRun.framesRun || 0) + " кадров, digest " +
+      String(finalRun.digest || "").slice(0, 12) + ")" +
+      (payload.applied ? " — сохранено в project.json" : " — не сохранено");
+    container.appendChild(summary);
+    var actions = Array.isArray(payload.actions) ? payload.actions : [];
+    if (actions.length > 0) {
+      var list = document.createElement("ul");
+      for (var i = 0; i < actions.length; i++) {
+        var entry = actions[i] || {};
+        var item = document.createElement("li");
+        var text = "#" + (Number(entry.index || 0) + 1) + " " + String(entry.kind || "") +
+          ": " + (entry.status === "accepted" ? "принято" : "отклонено");
+        if (entry.reason) text += " — " + String(entry.reason);
+        if (entry.rationale) text += " (" + String(entry.rationale) + ")";
+        item.textContent = text;
+        list.appendChild(item);
+      }
+      container.appendChild(list);
+    }
+  }
+
+  function submitAssistant(form) {
+    var prompt = stringValue(form, "prompt");
+    if (prompt === undefined || prompt.trim().length === 0) {
+      statusText("Введите запрос для ассистента", true);
+      return;
+    }
+    statusText("Ассистент готовит предложение и проверяет headless-прогоном…", false);
+    fetch(state.assistantUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: prompt, apply: true }),
+    })
+      .then(function (response) {
+        return response.json().then(function (payload) {
+          return { ok: response.ok, payload: payload };
+        });
+      })
+      .then(function (result) {
+        var payload = result.payload || {};
+        if (!result.ok) {
+          var errorText = payload.error ? payload.error : "Ошибка ассистента";
+          statusText(errorText, true);
+          renderAssistantResult({ message: errorText, accepted: 0, rejected: 0, actions: [], headless: {} });
+          return;
+        }
+        if (payload.revision) applyRevision(payload.revision);
+        renderAssistantResult(payload);
+        statusText(
+          "Ассистент: принято " + Number(payload.accepted || 0) +
+            ", отклонено " + Number(payload.rejected || 0),
+          false,
+        );
+      })
+      .catch(function (error) {
+        statusText("Ошибка сети ассистента: " + (error && error.message ? error.message : String(error)), true);
+      });
+  }
+
   document.addEventListener("submit", function (event) {
     var target = event.target;
     if (!target || !target.matches) return;
+    if (target.matches("form[data-assistant-form]")) {
+      event.preventDefault();
+      submitAssistant(target);
+      return;
+    }
     if (target.matches("form[data-edit-type]")) {
       event.preventDefault();
       submitEdit(target);

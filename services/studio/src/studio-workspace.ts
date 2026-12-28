@@ -445,6 +445,8 @@ export interface StudioWorkspace {
   base: BasePack;
   project: Project | null;
   projectError: string | null;
+  /** Байты базовых ассетов (assets/...) без core-артефактов. */
+  baseAssets: Map<string, Buffer>;
   previewPack: RemakePack;
   previewAssets: Map<string, Buffer>;
   snapshot: StudioWorkspaceSnapshot;
@@ -1700,6 +1702,7 @@ export async function loadStudioWorkspace(
     base,
     project,
     projectError,
+    baseAssets,
     previewPack,
     previewAssets,
     snapshot,

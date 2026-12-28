@@ -19,6 +19,7 @@ import type {
   ProjectAssetChange,
   ProjectDataChange,
   ProjectLayer,
+  ProjectProvenance,
 } from "@ai-gen-reverser/contracts/project.js";
 import {
   StudioProjectSession,
@@ -120,6 +121,8 @@ export interface ApplyStudioEditInput {
   /** Текущее состояние предпросмотра (pack + байты ассетов). */
   pack: RemakePack;
   assets: ReadonlyMap<string, Buffer>;
+  /** Этап 13.6: происхождение правки (например, llm/studio-assistant для ассистента). */
+  provenance?: ProjectProvenance;
 }
 
 export interface ApplyStudioEditResult {
@@ -527,11 +530,11 @@ function planEdit(input: ApplyStudioEditInput): EditPlan {
   }
 }
 
-function createSession(base: BasePack): StudioProjectSession {
+function createSession(base: BasePack, provenance?: ProjectProvenance): StudioProjectSession {
   return createStudioProject(base, {
     id: `project-${base.game}`,
     name: `${base.title ?? base.game} Studio project`,
-    provenance: {
+    provenance: provenance ?? {
       source: "manual",
       tool: "studio",
       toolVersion: "0.1.0",
@@ -547,7 +550,9 @@ export function applyStudioEdit(input: ApplyStudioEditInput): ApplyStudioEditRes
   const plan = planEdit(normalized);
 
   const createdProject = input.project === null || input.project === undefined;
-  const session = createdProject ? createSession(input.base) : openStudioProject(input.base, input.project);
+  const session = createdProject
+    ? createSession(input.base, input.provenance)
+    : openStudioProject(input.base, input.project);
 
   const layerId = layerIdFor(plan.layerKind, plan.area === "assets" ? "assets" : plan.area);
   const existing = session.layer(layerId);
@@ -564,13 +569,17 @@ export function applyStudioEdit(input: ApplyStudioEditInput): ApplyStudioEditRes
       if (index >= 0) changes[index] = planned;
       else changes.push(planned);
     }
-    session.updateLayer(layerId, { changes: changes as ProjectLayer["changes"] });
+    session.updateLayer(layerId, {
+      changes: changes as ProjectLayer["changes"],
+      ...(input.provenance !== undefined ? { provenance: input.provenance } : {}),
+    });
   } else {
     session.addLayer({
       id: layerId,
       kind: plan.layerKind,
       name: LAYER_NAMES[plan.layerKind === "assets" ? "assets" : plan.area] ?? "Studio edits",
       changes: plan.changes as ProjectLayer["changes"],
+      ...(input.provenance !== undefined ? { provenance: input.provenance } : {}),
     } as Parameters<StudioProjectSession["addLayer"]>[0]);
   }
 

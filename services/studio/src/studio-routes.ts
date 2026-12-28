@@ -21,6 +21,16 @@ import { STUDIO_CLIENT_JS, STUDIO_CLIENT_PATH } from "./studio-client-source.js"
 import { StudioEditError, parseStudioEdit, applyStudioEdit } from "./studio-edit.js";
 import { StudioProjectError } from "./project-session.js";
 import { ProjectRebaseError, rebaseProjectToBaseDetailed } from "./project-rebase.js";
+import { checkProjectBase } from "@ai-gen-reverser/contracts/project.js";
+import { MOD_HOOK_POINTS } from "@ai-gen-reverser/contracts/mods.js";
+import {
+  STUDIO_ASSISTANT_MAX_ACTIONS,
+  STUDIO_ASSISTANT_MAX_PROMPT_CHARS,
+  StudioAssistantError,
+  runStudioAssistant,
+  type StudioAssistantModel,
+} from "./studio-assistant.js";
+import { MAX_STUDIO_HEADLESS_FRAMES } from "./studio-headless.js";
 import {
   STUDIO_CSP,
   renderStudioIndexPage,
@@ -201,12 +211,7 @@ async function handleStudioPage(
   sendHtmlWithCsp(req, res, 200, html, STUDIO_CSP);
 }
 
-async function handleStudioEdit(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  extractedRoot: string,
-  game: string,
-): Promise<void> {
+function checkSameOrigin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
   const origin = req.headers.origin;
   if (origin) {
     let originHost = "";
@@ -214,13 +219,143 @@ async function handleStudioEdit(
       originHost = new URL(origin).host;
     } catch {
       sendJson(req, res, 403, { ok: false, error: "Invalid Origin header" });
-      return;
+      return false;
     }
     if (originHost !== req.headers.host) {
       sendJson(req, res, 403, { ok: false, error: "Cross-origin edit is forbidden" });
-      return;
+      return false;
     }
   }
+  return true;
+}
+
+export interface StudioRequestOptions {
+  /** Этап 13.6: модель ассистента Studio (внедряется CLI-слоем; Studio не импортирует LLM-провайдера Extractor). */
+  assistantModel?: StudioAssistantModel;
+}
+
+async function handleStudioAssistant(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+  options: StudioRequestOptions | undefined,
+): Promise<void> {
+  if (!checkSameOrigin(req, res)) return;
+  const body = await readJsonBody(req, 64 * 1024);
+  const raw =
+    body !== null && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  const prompt = typeof raw.prompt === "string" ? raw.prompt.trim() : "";
+  if (prompt.length === 0 || prompt.length > STUDIO_ASSISTANT_MAX_PROMPT_CHARS) {
+    sendJson(req, res, 400, {
+      ok: false,
+      error: `prompt must be a non-empty string up to ${STUDIO_ASSISTANT_MAX_PROMPT_CHARS} characters`,
+    });
+    return;
+  }
+  if (raw.apply !== undefined && typeof raw.apply !== "boolean") {
+    sendJson(req, res, 400, { ok: false, error: "apply must be a boolean" });
+    return;
+  }
+  const apply = raw.apply !== false;
+  let maxFrames: number | undefined;
+  if (raw.maxFrames !== undefined) {
+    if (
+      typeof raw.maxFrames !== "number" ||
+      !Number.isInteger(raw.maxFrames) ||
+      raw.maxFrames < 1 ||
+      raw.maxFrames > MAX_STUDIO_HEADLESS_FRAMES
+    ) {
+      sendJson(req, res, 400, {
+        ok: false,
+        error: `maxFrames must be an integer in 1..${MAX_STUDIO_HEADLESS_FRAMES}`,
+      });
+      return;
+    }
+    maxFrames = raw.maxFrames;
+  }
+  if (!options?.assistantModel) {
+    sendJson(req, res, 503, {
+      ok: false,
+      error: "Studio assistant model is not configured (set OPENAI_API_KEY for the Studio server)",
+    });
+    return;
+  }
+  const workspace = await loadStudioWorkspace(extractedRoot, game);
+  if (workspace.projectError) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Project cannot be edited by assistant because remake/project.json is invalid: ${workspace.projectError}`,
+    });
+    return;
+  }
+  if (
+    workspace.project &&
+    !checkProjectBase(workspace.project, workspace.base).compatible
+  ) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: "Project is not compatible with the current Base Pack (rebase required)",
+    });
+    return;
+  }
+  const result = await runStudioAssistant({
+    game: workspace.game,
+    base: workspace.base,
+    project: workspace.project,
+    baseAssets: workspace.baseAssets,
+    prompt,
+    model: options.assistantModel,
+    ...(maxFrames !== undefined ? { maxFrames } : {}),
+  });
+  let saved = false;
+  if (apply && result.accepted > 0 && result.project) {
+    const latest = await loadStudioWorkspace(extractedRoot, game);
+    if (latest.projectError) {
+      sendJson(req, res, 409, {
+        ok: false,
+        error: `Project changed while assistant was running and is now invalid: ${latest.projectError}`,
+      });
+      return;
+    }
+    if ((latest.project?.contentHash ?? null) !== (workspace.project?.contentHash ?? null)) {
+      sendJson(req, res, 409, {
+        ok: false,
+        error: "Project changed while assistant was running; retry the request",
+      });
+      return;
+    }
+    await saveStudioProject(extractedRoot, game, result.project);
+    saved = true;
+  }
+  const reloaded = await loadStudioWorkspace(extractedRoot, game);
+  sendJson(req, res, 200, {
+    ok: true,
+    message: result.message,
+    applied: saved,
+    dryRun: !apply,
+    accepted: result.accepted,
+    rejected: result.rejected,
+    actions: result.actions,
+    headless: {
+      baseline: result.baselineHeadless,
+      final: result.finalHeadless,
+    },
+    projectContentHash: result.project?.contentHash ?? null,
+    revision: reloaded.snapshot.revision,
+    state: reloaded.snapshot,
+  });
+}
+
+async function handleStudioEdit(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+): Promise<void> {
+  if (!checkSameOrigin(req, res)) return;
   const body = await readJsonBody(req, 512 * 1024);
   const rawEdit =
     body && typeof body === "object" && !Array.isArray(body) && Object.hasOwn(body, "edit")
@@ -263,20 +398,7 @@ async function handleStudioRebase(
   extractedRoot: string,
   game: string,
 ): Promise<void> {
-  const origin = req.headers.origin;
-  if (origin) {
-    let originHost = "";
-    try {
-      originHost = new URL(origin).host;
-    } catch {
-      sendJson(req, res, 403, { ok: false, error: "Invalid Origin header" });
-      return;
-    }
-    if (originHost !== req.headers.host) {
-      sendJson(req, res, 403, { ok: false, error: "Cross-origin edit is forbidden" });
-      return;
-    }
-  }
+  if (!checkSameOrigin(req, res)) return;
   const body = await readJsonBody(req, 64 * 1024);
   const options =
     body !== null && typeof body === "object" && !Array.isArray(body)
@@ -347,6 +469,7 @@ async function handleStudioApi(
   game: string,
   rest: string[],
   url: URL,
+  options?: StudioRequestOptions,
 ): Promise<void> {
   const [endpoint] = rest;
   if (endpoint === "state" && rest.length === 1) {
@@ -369,6 +492,23 @@ async function handleStudioApi(
   if (endpoint === "rebase" && rest.length === 1) {
     if (!checkMethods(req, res, ["POST"])) return;
     await handleStudioRebase(req, res, extractedRoot, game);
+    return;
+  }
+  if (endpoint === "assistant" && rest.length === 1) {
+    if (!checkMethods(req, res, ["GET", "HEAD", "POST"])) return;
+    if (req.method === "POST") {
+      await handleStudioAssistant(req, res, extractedRoot, game, options);
+      return;
+    }
+    sendJson(req, res, 200, {
+      ok: true,
+      available: Boolean(options?.assistantModel),
+      scope: "base-pack+markup+sdk",
+      maxActions: STUDIO_ASSISTANT_MAX_ACTIONS,
+      maxPromptChars: STUDIO_ASSISTANT_MAX_PROMPT_CHARS,
+      maxHeadlessFrames: MAX_STUDIO_HEADLESS_FRAMES,
+      hookPoints: MOD_HOOK_POINTS,
+    });
     return;
   }
   if (endpoint === "diff" && rest.length === 1) {
@@ -441,6 +581,7 @@ export async function handleStudioRequest(
   res: http.ServerResponse,
   extractedRoot: string,
   rest: string[],
+  options?: StudioRequestOptions,
 ): Promise<void> {
   let url: URL;
   try {
@@ -482,7 +623,7 @@ export async function handleStudioRequest(
       return;
     }
     if (tail[0] === "api") {
-      await handleStudioApi(req, res, extractedRoot, game, tail.slice(1), url);
+      await handleStudioApi(req, res, extractedRoot, game, tail.slice(1), url, options);
       return;
     }
     if (tail[0] === "preview") {
@@ -497,10 +638,12 @@ export async function handleStudioRequest(
         ? error.status
         : error instanceof StudioWorkspaceError
           ? error.status
-          : error instanceof StudioEditError ||
-              error instanceof StudioProjectError ||
-              error instanceof RemakePackValidationError
-            ? 400
+          : error instanceof StudioAssistantError
+            ? error.status
+            : error instanceof StudioEditError ||
+                error instanceof StudioProjectError ||
+                error instanceof RemakePackValidationError
+              ? 400
             : error instanceof PngCodecError
               ? 422
               : 500;

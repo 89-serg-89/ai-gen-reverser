@@ -25,6 +25,7 @@
 | [overrides.md](overrides.md) | Слой `overrides` (13.3): замена функции по имени/адресу с контрактом (входы/выходы/регистры/память), проверка совместимости и трасс, `RemakePack.overrides`, Runtime-реестр |
 | [studio-ui.md](studio-ui.md) | Studio UI (13.4): маршруты `/studio/...`, снимок `StudioWorkspaceSnapshot`, редакторы палитр/спрайтов/уровней/звука как слои Project, инспектор сущностей, timeline, diff PNG-кадров, hot reload предпросмотра, конфликты и регрессии |
 | [patches-rebase.md](patches-rebase.md) | Слой `patches` (13.5): правка открытой логики TS/diff/text по `function`/`open`/`asset` ID, проверка экспорта; перебазирование Project на новую Base Pack (перенос целей, повторное применение diff со сдвигом строк, отчёт конфликтов, CLI `rebase-project`, Studio `POST /api/rebase`) |
+| [studio-assistant.md](studio-assistant.md) | ИИ-ассистент Studio (13.6): контекст только Base Pack/markup/SDK, zod-валидация `StudioEdit`/SDK-хуков, детерминированное подтверждение каждым изменением `GameRuntime`-прогоном с SDK-хуками, `POST /studio/<game>/api/assistant`, внедрение LLM из CLI |
 | [sound-map.md](sound-map.md) | Звук из трасс: Z80 ROM-окно, PCM трассы, GEMS-песни/таблицы патчей через существующие парсеры (`sound-map` v1) |
 | [autoconfig.md](autoconfig.md) | Автогенерация `autoconfig` v1 с evidence/confidence из `code-map`/`data-map`/`sound-map`/`vdp-assets`; diff с ручным конфигом игры |
 | [corpus-metrics.md](corpus-metrics.md) | Метрики авторазбора по корпусу (`corpus-metrics` v1): покрытие кода, доля разобранных данных, частые пробелы |

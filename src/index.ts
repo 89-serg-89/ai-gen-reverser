@@ -30,6 +30,7 @@ import { buildSoundBankFromConfig, renderSoundBankSongToWav } from "@ai-gen-reve
 import { DEFAULT_SYNTH_SAMPLE_RATE, encodeWavPcm16 } from "@ai-gen-reverser/runtime/core/audio-synth.js";
 import { defaultFunctionName, logicFunctionFileName, MAX_LOGIC_INSTRUCTION_COUNT } from "@ai-gen-reverser/extractor/core/m68k.js";
 import { startWebServer } from "@ai-gen-reverser/studio/server.js";
+import type { StudioAssistantModel } from "@ai-gen-reverser/studio/studio-assistant.js";
 import { callGraphSummary } from "@ai-gen-reverser/extractor/core/call-graph.js";
 import { exportRemakePack, type RemakeExportResult } from "@ai-gen-reverser/builder/remake-export.js";
 import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
@@ -161,6 +162,36 @@ function optionalLLM(): { llm?: ReturnType<typeof createOptionalLLM>["provider"]
     messageBus.log("Main", "info", `LLM unavailable: ${result.reason}`);
   }
   return { llm: result.provider, reason: result.reason };
+}
+
+/** Этап 13.6: адаптер LLM-провайдера Extractor для ИИ-ассистента Studio (LLM остаётся только в Extractor). */
+function createStudioAssistantModel(): StudioAssistantModel | undefined {
+  const provider = optionalLLM().llm;
+  if (!provider) return undefined;
+  return {
+    async complete(input) {
+      const response = await provider.chat(
+        [
+          { role: "system", content: input.system },
+          {
+            role: "user",
+            content: JSON.stringify({ prompt: input.prompt, context: input.context }),
+          },
+        ],
+        undefined,
+        {
+          responseFormat: {
+            name: input.responseSchema.name,
+            schema: input.responseSchema.schema,
+            ...(input.responseSchema.strict !== undefined
+              ? { strict: input.responseSchema.strict }
+              : {}),
+          },
+        },
+      );
+      return response.content;
+    },
+  };
 }
 
 /** Канонизирует существующих предков пути (Windows short names 8.3, symlink/junction). */
@@ -2499,7 +2530,12 @@ async function main(): Promise<void> {
       }
     }
     try {
-      const handle = await startWebServer({ host: hostArg, port });
+      const assistantModel = createStudioAssistantModel();
+      const handle = await startWebServer({
+        host: hostArg,
+        port,
+        ...(assistantModel !== undefined ? { assistantModel } : {}),
+      });
       console.log(`Web viewer: ${handle.url}`);
       console.log(`Extracted root: workspace/${formatWorkspacePath(handle.extractedRoot)}`);
       console.log("Press Ctrl+C to stop.");
@@ -2732,7 +2768,12 @@ async function main(): Promise<void> {
       console.log("Remake web build completed");
 
       if (serve) {
-        const handle = await startWebServer({ host, port });
+        const assistantModel = createStudioAssistantModel();
+        const handle = await startWebServer({
+          host,
+          port,
+          ...(assistantModel !== undefined ? { assistantModel } : {}),
+        });
         console.log(`Remake preview: ${handle.url}/remake/${encodeURIComponent(result.game)}/`);
         console.log(`Web viewer: ${handle.url}`);
         console.log("Press Ctrl+C to stop.");

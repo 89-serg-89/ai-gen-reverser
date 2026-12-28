@@ -471,6 +471,17 @@ ${diffHtml}
 </section>`;
 }
 
+function renderAssistantPanel(snapshot: StudioWorkspaceSnapshot): string {
+  return `<section class="panel" id="panel-assistant" data-panel="assistant"><h2>ИИ-ассистент Studio</h2>
+<p class="muted">Ассистент видит только Base Pack, разметку и Mod SDK v0 (без ROM и файлов). Каждое предложенное изменение применяется к Project и подтверждается детерминированным headless-прогоном; отклонённые правки не сохраняются. Нужна настроенная модель (<code>OPENAI_API_KEY</code> у сервера Studio).</p>
+<form data-assistant-form action="/studio/${attr(encodeURIComponent(snapshot.game))}/api/assistant" method="post">
+<label class="field" style="display:block;margin-bottom:8px">Запрос<br><textarea name="prompt" rows="3" maxlength="4000" style="width:100%;box-sizing:border-box" placeholder="Например: сделай палитру титульного экрана теплее и добавь хук авто-старта"></textarea></label>
+<button class="button" type="submit">Предложить и подтвердить</button>
+</form>
+<div data-assistant-result><p class="muted">Отчёт ассистента появится здесь: сообщение, статусы действий и headless-прогон.</p></div>
+</section>`;
+}
+
 function renderPreviewPanel(snapshot: StudioWorkspaceSnapshot): string {
   const web = snapshot.preview.web;
   const hotLevels = snapshot.tree.data.levels
@@ -615,13 +626,14 @@ export function renderStudioPage(params: StudioPageParams): string {
 <a href="#inspector-entities">Сущности</a>
 <a href="#panel-timeline">Timeline</a>
 <a href="#panel-frame-diff">Diff</a>
+<a href="#panel-assistant">Ассистент</a>
 <a href="#panel-conflicts">Конфликты</a>
 </nav>
 <span class="badge">revision <code data-revision-badge>${escapeHtml(snapshot.revision.slice(0, 12))}</code></span>
 <a class="button" href="/game/${encodeURIComponent(snapshot.game)}/">Просмотр ассетов</a>
 ${snapshot.preview.web.present ? `<a class="button" href="${attr(snapshot.preview.web.url)}" target="_blank" rel="noopener">Открыть ремейк</a>` : ""}
 </header>
-<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-interval-ms="${hotReload.intervalMs}">
+<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-assistant-url="/studio/${encodeURIComponent(snapshot.game)}/api/assistant" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-interval-ms="${hotReload.intervalMs}">
 ${renderTree(snapshot)}
 <main class="panels">
 ${renderPreviewPanel(snapshot)}
@@ -632,6 +644,7 @@ ${renderSoundEditor(snapshot)}
 ${renderEntityInspector(snapshot)}
 ${renderTimeline(snapshot)}
 ${renderFrameDiffPanel(params)}
+${renderAssistantPanel(snapshot)}
 ${renderDataPanels(snapshot)}
 ${renderConflictsPanel(snapshot)}
 </main>
