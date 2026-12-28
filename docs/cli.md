@@ -11,6 +11,7 @@
 - **Быстрый старт: распаковка и ремейк**
   - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
   - [`process-all`](#process-all) — Очередь «обработать всё»: все ROM из workspace/roms с кэшем по хэшу, параллельностью и продолжением после прерывания
+  - [`quality-passport`](#quality-passport) — Паспорт качества A/B/C/D по корпусу ROM: кластеризация причин, автоочередь доработок, перепрогон после улучшения
   - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
   - [`web`](#web) — Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
@@ -104,6 +105,31 @@ node dist/index.js process-all
 node dist/index.js process-all --mode exact --jobs 2
 node dist/index.js process-all --rom "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --no-scan
 node dist/index.js process-all --dry-run --force
+```
+
+### quality-passport
+
+```bash
+node dist/index.js quality-passport [--rom <path>]... [--no-scan] [--frames n] [--region ntsc|pal] [--oracle] [--output <path>] [--tool-fingerprint <label>] [--improvement <label>] [--force-rerun]
+```
+
+Паспорт качества A/B/C/D по корпусу ROM: кластеризация причин, автоочередь доработок, перепрогон после улучшения
+
+Сканирует ROM как `process-all` (по умолчанию `workspace/roms/`, `--rom <path>` добавляет явный файл, `--no-scan` отключает скан), прогоняет корпус через эмулятор (`runCorpus`, `--frames 1..600`, `--region ntsc|pal`, `--oracle` — сверка с установленным dev-оракулом), читает артефакты `workspace/extracted/<game>/` (`core/`, `remake/pack.json`, `lifted/lifted-program.json`, `gameplay/generated-rules.json`, `analysis/mutability_markup.json`, `analysis/semantic-coverage.json`, `analysis/equivalence.json`) и при наличии `extracted/queue/report.json` прикрепляет ошибки очереди.
+
+Грейды: **A** — корпус доходит до gameplay, точное ядро (`exact-core`/`linked-core`/WASM/ROM-образ) согласовано, Remake Pack валиден с ассетами и сценами, lifted/rules/markup/`semantic-coverage` полные, а точная копия подтверждена оракулом или `equivalence` (кадры/RAM/аудио); **B** — то же играбельное ядро и пак, но не хватает проверки точной копии или полноты semantic-артефактов; **C** — работает часть (меню/старт) или есть gameplay без ядра/пака; **D** — корпус не запустился/не показал кадр (`failed`/`no-display`). У каждой записи есть `checks`, `capabilities`, `metrics`, `causes` и `contentHash`.
+
+Причины (`causes`) нормализуются в стабильные id (`corpus.fatal-stop.<reason>`, `corpus.no-display`, `core.missing`, `remake.invalid`, `semantic.coverage-incomplete`, `oracle.unverified`, `tool.r2-missing`, `io.empty-rom`, …; произвольные ошибки — `<category>.<slug>.<sha8>` от текста без путей/чисел/хэшей). `clusters[]` группирует «одна причина — много игр» (`entryCount`, `entries`, `grades`). `queue[]` — автоочередь доработок: для каждой причины считается, сколько записей поднимут грейд при её устранении (`expectedChanges`, `potentialBestGrade`), сортировка по числу улучшаемых игр/затронутых игр/потенциальному грейду/id, с готовым `action`.
+
+Перепрогон корпуса автоматический при смене fingerprint (`--frames`/`--region`/`--oracle`/`--tool-fingerprint`, версия правил/контракта, а также состав/содержимое корпуса — `corpusDigest` по id/game/sha256 ROM) или при новом `--improvement <label>`; без изменений отчёт берётся из кэша (`cached`). История `rerun.history[]` (до 100 запусков) хранит fingerprint, improvement, сводку по грейдам и открытые причины; `rerun.changes` показывает улучшенные/ухудшенные грейды, добавленные/удалённые записи и закрытые/новые/оставшиеся причины (`resolvedCauses`, `newCauses`, `stillOpenCauses`, `byGradeDelta`). `--force-rerun` перепрогоняет принудительно. Отчёт `quality-passport` v1 пишется атомарно в `extracted/corpus/passport.json` (или `--output`, только `.json` внутри `workspace/extracted/`); код 0 при успешном отчёте (в том числе с грейдами C/D), 1 при ошибках опций/путей/входа.
+
+Примеры:
+
+```bash
+node dist/index.js quality-passport
+node dist/index.js quality-passport --frames 60 --tool-fingerprint 2026-12-28
+node dist/index.js quality-passport --improvement fix-no-display --tool-fingerprint v2
+node dist/index.js quality-passport --rom ./workspace/roms/dune/game.gen --no-scan --oracle
 ```
 
 ### build-remake

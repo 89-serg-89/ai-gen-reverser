@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 29 |
+| hardening | 30 |
 | тесты | 18 |
-| улучшение | 16 |
+| улучшение | 17 |
 | доки | 13 |
-| **Всего** | **110** |
+| **Всего** | **112** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -111,7 +111,7 @@
 | TD-56 | hardening | `scripts/mcp-browser.mjs` | `pack.json`/`base.json`/`exact-core.json`/wasm/romImage читаются и парсятся целиком без лимитов размера; `catch {}` в цикле кандидатов проглатывает и ошибки path-guard/`realpath`, маскируя их под «pack не найден». | [security-180356](process/security-opencode-20261228-180356.md) P2-3 |
 | TD-57 | hardening | `scripts/mcp-browser.mjs`, `packages/runtime/src/remake/native-headless.ts` | `MAX_HEADLESS_FRAMES = 28_000` для `open`/`frame_digest` без общего дедлайна/отмены на хендлер — некорректный вызов надолго занимает stdio-сервер и CPU. | [security-180356](process/security-opencode-20261228-180356.md) P2-4 |
 | TD-58 | hardening | `scripts/mcp-browser.mjs` | `formatError` возвращает сырой `error.message` (абсолютные пути из Node/Studio/Builder) локальному MCP-клиенту. | [security-180356](process/security-opencode-20261228-180356.md) P2-5 |
-| TD-59 | hardening | `Dockerfile`, `package.json`, `package-lock.json` | Dev-only `@modelcontextprotocol/sdk` (`^1.32.3`) ставится в Docker-образ (`npm ci --production=false`) и тянет ~100 транзитивных пакетов; caret-пины `playwright-core`/MCP SDK; pre-existing `zod@^3.23.8` (GHSA-mrhx-c7xc-m3w5, 2 high в `npm audit --omit=dev` через `openai`). | [audit-175753](process/audit-opencode-20261228-175753.md) P2-6, [security-180356](process/security-opencode-20261228-180356.md) P2-7/P2-8 |
+| TD-59 | hardening | `Dockerfile`, `package.json`, `package-lock.json` | Dev-only `@modelcontextprotocol/sdk` (`^1.32.3`) ставится в Docker-образ (`npm ci --production=false`) и тянет ~100 транзитивных пакетов; caret-пины `playwright-core`/MCP SDK; pre-existing `zod@^3.23.8` (GHSA-mrhx-c7xc-m3w5, 2 high в `npm audit --omit=dev` через `openai`); в 15.2 новые пути отчёта/артефактов защищены preflight/лимитами issues, но обновление zod до ≥4.6.6 остаётся открытым. | [audit-175753](process/audit-opencode-20261228-175753.md) P2-6, [security-180356](process/security-opencode-20261228-180356.md) P2-7/P2-8, [security-200730](process/security-opencode-20261228-200730.md) P1-1 |
 | TD-60 | доки | `README.md`, `scripts/fetch-browser.mjs`, `package.json` | Неточная атрибуция лицензии Chromium (Apache-2.0 относится к `playwright-core`, не к Chromium) и отсутствие пина ревизии/контрольных сумм скачиваемого браузера. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-6 |
 | TD-61 | тесты | `tests/browser-e2e.test.ts` | Ветка `exportProject`/`/api/export-project` не покрыта E2E; нет негативных тестов коллекторов отчёта (`securityPolicyViolations`/`unhandledRejections`/`failedRequests`), negative-путей `startStaticServer`, `saveState`/`loadState`, `detectBrowser` без браузера; нет E2E против реального CLI-сервера (`web`/`build-remake --serve`), `dist/web` в `?mode=fidelity`/`?headless=1`, `REMAKE_OUT_DIR`, аудио-PCM, других движков и автоматизированного Dune. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-2 + пробелы тестов |
 | TD-62 | тесты | `scripts/browser-harness.mjs`, `tests/browser-e2e.test.ts` | Обвязка/тесты привязаны к русским строкам UI (`"Загрузка пака"`, `"Phase: title"`, `"Mode: fidelity"`, `"Режим: …"`, `"Сохранено:"`, `"Input: right"`) — изменение формулировки статуса сломает E2E. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-8 |
@@ -179,6 +179,13 @@
 | TD-110 | улучшение | `services/studio/src/{studio-workspace,studio-routes,server}.ts`, `services/builder/src/{remake-export,project-export}.ts` | Остались `localeCompare`-сортировки вне `src/index.ts` (зависимость порядка от ICU/локали) — унифицировать с детерминированным `compareNames` из `core/game-identity.ts`/локальным компаратором. | аудит 15.1 (P2-5) |
 | TD-111 | hardening | `src/index.ts`, `services/extractor/src/core/process-queue.ts` | Нет лимитов размера на чтение `cache.json`/`linked-core.json`/`exact-core.json`/`pack.json`/`games-configs/*.json` до валидации и на число записей discovery; `stat.size`→`readFile` в discovery имеет TOCTOU. Условие активации: повреждённые/подменённые локальные файлы или очень большой корпус. | security-190348 (P2-2) |
 | TD-112 | hardening | `src/index.ts` | `writeFileAtomic` проверяет symlink цели до записи, но не перепроверяет realpath предков в момент `rename` (TOCTOU между стартом и `persist`). | security-190348 (P2-3) |
+
+## Паспорт качества корпуса (15.2)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-113 | улучшение | `src/index.ts`, `services/extractor/src/core/quality-passport.ts`, `knowledge/quality-passport.md` | Лимит чтения прошлого `passport.json` (32 МиБ) и история из 100 полных снимков могут заблокировать перепрогон большого корпуса (тысячи ROM): файл растёт и перестаёт читаться; нужен отдельный/адаптивный лимит/компактная история или вынос истории в отдельный файл. CLI также наследует TD-109 (`discoverProcessQueueInputs` держит все ROM в памяти). | [audit-195006](process/audit-opencode-20261228-195006.md) P2-4 |
+| TD-114 | hardening | `packages/contracts/src/quality-passport.ts` | Preflight контракта проверяет типы горячих массивов, но не все вложенные поля (`entries[].gaps/checks/capabilities/metrics` значения, поля `history.entries[]` кроме `id`): крафченый JSON ~4 МБ может дать ~1.3–2.2 млн транзиентных zod-issues, пик ~380–435 МБ heap и ~1.3–2.2 с (при `--max-old-space-size=512` проверенные кейсы выживают). Условие активации: недоверенный/подменённый `passport.json`; закрыть расширением типового preflight, снижением лимита узлов или обновлением zod (TD-59). | [security-202345](process/security-opencode-20261228-202345.md) R-2 |
 
 ## Закрытые записи (архив)
 

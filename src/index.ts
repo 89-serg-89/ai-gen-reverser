@@ -98,6 +98,7 @@ import {
   PROCESS_QUEUE_PIPELINE_VERSION,
   createEmptyProcessQueueCache,
   parseProcessQueueCacheJson,
+  parseProcessQueueReportJson,
   stringifyProcessQueueCache,
   stringifyProcessQueueReport,
   type ProcessQueueCache,
@@ -106,10 +107,20 @@ import {
   type ProcessQueueReport,
 } from "@ai-gen-reverser/contracts/process-queue.js";
 import {
+  parseQualityPassportReportJson,
+  stringifyQualityPassportReport,
+  type QualityPassportReport,
+} from "@ai-gen-reverser/contracts/quality-passport.js";
+import {
   discoverProcessQueueInputs,
   runProcessQueue,
   type ProcessQueueInputEntry,
 } from "@ai-gen-reverser/extractor/core/process-queue.js";
+import {
+  runQualityPassport,
+  type QualityPassportRunEntry,
+} from "@ai-gen-reverser/extractor/core/quality-passport.js";
+import { redactQualityPaths } from "@ai-gen-reverser/extractor/core/quality-passport-sanitize.js";
 import {
   loadGameConfigEntries,
   resolveGameIdentityForRom,
@@ -166,6 +177,7 @@ const KNOWN_COMMANDS = new Set([
   "full-reverse",
   "extract-all",
   "process-all",
+  "quality-passport",
   "extract-palette",
   "analyze-function",
   "search-knowledge",
@@ -686,8 +698,7 @@ function sanitizeQueueMessage(message: string, workspaceRoot: string): string {
   for (const root of [...redactions].sort((a, b) => b.length - a.length)) {
     if (typeof root === "string" && root.length > 0) text = text.split(root).join("workspace");
   }
-  text = text.replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "<path>");
-  text = text.replace(/(^|[\s"'(=])\/(?:[^\s"'<>|/]+\/)+[^\s"'<>|)]*/g, "$1<path>");
+  text = redactQualityPaths(text);
   text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ").trim();
   if (text.length === 0) text = "unknown error";
   return text.length > 1024 ? `${text.slice(0, 1021)}...` : text;
@@ -961,6 +972,292 @@ async function runProcessAllCommand(): Promise<void> {
   }
 }
 
+const QUALITY_PASSPORT_MAX_REPORT_BYTES = 32 * 1024 * 1024;
+const QUALITY_PASSPORT_MAX_QUEUE_REPORT_BYTES = 16 * 1024 * 1024;
+const QUALITY_PASSPORT_MAX_ENTRY_ID = 128;
+
+async function readRegularFileWithLimit(
+  absPath: string,
+  maxBytes: number,
+  label: string,
+  rootDir?: string,
+): Promise<string | null> {
+  let lstat: fs.Stats;
+  try {
+    lstat = await fs.promises.lstat(absPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) throw new Error(`${label} must be a regular file`);
+  if (lstat.size > maxBytes) throw new Error(`${label} is too large`);
+  let realRoot: string | null = null;
+  if (rootDir !== undefined) {
+    realRoot = await fs.promises.realpath(rootDir);
+    const realBefore = await fs.promises.realpath(absPath);
+    if (!isInside(realRoot, realBefore)) throw new Error(`${label} escapes allowed directory`);
+  }
+  const openFlags =
+    fs.constants.O_RDONLY | (process.platform !== "win32" ? (fs.constants.O_NOFOLLOW ?? 0) : 0);
+  const handle = await fs.promises.open(absPath, openFlags);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error(`${label} must be a regular file`);
+    if (stat.size > maxBytes) throw new Error(`${label} is too large`);
+    const after = await fs.promises.lstat(absPath);
+    if (after.isSymbolicLink() || !after.isFile() || after.dev !== stat.dev || after.ino !== stat.ino) {
+      throw new Error(`${label} changed during read`);
+    }
+    if (realRoot !== null) {
+      const realAfter = await fs.promises.realpath(absPath);
+      if (!isInside(realRoot, realAfter)) throw new Error(`${label} escapes allowed directory`);
+    }
+    return await handle.readFile({ encoding: "utf8" });
+  } finally {
+    await handle.close();
+  }
+}
+
+async function loadQueueFailureMap(workspaceRoot: string): Promise<Map<string, string>> {
+  const failures = new Map<string, string>();
+  let reportPath: string;
+  try {
+    reportPath = await resolveExtractedOutputPath("extracted/queue/report.json");
+  } catch {
+    return failures;
+  }
+  let raw: string | null;
+  try {
+    raw = await readRegularFileWithLimit(
+      reportPath,
+      QUALITY_PASSPORT_MAX_QUEUE_REPORT_BYTES,
+      "queue report",
+      path.join(workspaceRoot, "extracted"),
+    );
+  } catch {
+    console.warn("Quality passport: queue report is invalid; pipeline errors are not attached");
+    return failures;
+  }
+  if (raw === null) return failures;
+  try {
+    const parsed = parseProcessQueueReportJson(raw);
+    for (const entry of parsed.entries) {
+      if (entry.status === "failed" && entry.game !== null && entry.error !== null) {
+        const safeError = sanitizeQueueMessage(entry.error, workspaceRoot);
+        if (!failures.has(entry.game)) failures.set(entry.game, safeError);
+      }
+    }
+  } catch {
+    console.warn("Quality passport: queue report is invalid; pipeline errors are not attached");
+  }
+  return failures;
+}
+
+function makeQualityPassportEntryId(relativeRomPath: string, used: Set<string>): string {
+  const cleaned = relativeRomPath
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[^A-Za-z0-9]+/, "")
+    .replace(/[^A-Za-z0-9]+$/, "");
+  const rawBase = cleaned.length > 0 ? cleaned : "rom";
+  const base =
+    rawBase.length > 112
+      ? rawBase.slice(0, 112).replace(/[^A-Za-z0-9]+$/, "") || "rom"
+      : rawBase;
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    const tail = `-${suffix++}`;
+    const stem = base.slice(0, QUALITY_PASSPORT_MAX_ENTRY_ID - tail.length).replace(/[^A-Za-z0-9]+$/, "") || "rom";
+    candidate = `${stem}${tail}`;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+async function runQualityPassportCommand(): Promise<void> {
+  try {
+    const args = process.argv.slice(3);
+    let scan = true;
+    let frames: number | undefined;
+    let region: "ntsc" | "pal" = "ntsc";
+    let compareOracle = false;
+    let outputPath: string | undefined;
+    let toolFingerprint: string | undefined;
+    let improvement: string | undefined;
+    let forceRerun = false;
+    const romArgs: string[] = [];
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--no-scan") {
+        scan = false;
+      } else if (arg === "--oracle") {
+        compareOracle = true;
+      } else if (arg === "--force-rerun") {
+        forceRerun = true;
+      } else if (
+        arg === "--rom" ||
+        arg === "--frames" ||
+        arg === "--region" ||
+        arg === "--output" ||
+        arg === "--tool-fingerprint" ||
+        arg === "--improvement"
+      ) {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+        const trimmed = value.trim();
+        if (arg === "--rom") romArgs.push(trimmed);
+        else if (arg === "--frames") {
+          if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > 600) {
+            throw new Error("--frames must be an integer in 1..600");
+          }
+          frames = Number(trimmed);
+        } else if (arg === "--region") {
+          if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+          region = trimmed;
+        } else if (arg === "--output") {
+          if (outputPath !== undefined) throw new Error("--output specified more than once");
+          outputPath = trimmed;
+        } else if (arg === "--tool-fingerprint") {
+          if (toolFingerprint !== undefined) throw new Error("--tool-fingerprint specified more than once");
+          if (trimmed.length > 128) throw new Error("--tool-fingerprint must be at most 128 characters");
+          toolFingerprint = trimmed;
+        } else {
+          if (improvement !== undefined) throw new Error("--improvement specified more than once");
+          if (trimmed.length > 128) throw new Error("--improvement must be at most 128 characters");
+          improvement = trimmed;
+        }
+      } else if (arg.startsWith("--")) {
+        throw new Error(`unknown option ${arg}`);
+      } else {
+        throw new Error(`unexpected argument ${arg}`);
+      }
+    }
+    if (compareOracle && !isOracleAvailable()) {
+      throw new Error("oracle is not installed (run npm run oracle:install) — required for --oracle");
+    }
+    const workspaceRoot = getWorkspaceRoot();
+    const inputs = await discoverProcessQueueInputs({ workspaceRoot, scan, romPaths: romArgs });
+    if (inputs.length === 0) {
+      throw new Error("no ROM files found (put ROMs in workspace/roms or pass --rom <path>)");
+    }
+    const outputAbs = await resolveQueueJsonPath(outputPath ?? "extracted/corpus/passport.json", "output path");
+
+    let previousReport: QualityPassportReport | null = null;
+    let previousRaw: string | null = null;
+    try {
+      previousRaw = await readRegularFileWithLimit(
+        outputAbs,
+        QUALITY_PASSPORT_MAX_REPORT_BYTES,
+        "existing passport report",
+        path.join(workspaceRoot, "extracted"),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") previousRaw = null;
+      else if (error instanceof Error && /too large/i.test(error.message)) {
+        throw new Error("existing passport report is too large (max 32 MiB); move it aside or remove it to rebuild history");
+      } else throw error;
+    }
+    if (previousRaw !== null) {
+      try {
+        previousReport = parseQualityPassportReportJson(previousRaw);
+      } catch (error) {
+        throw new Error(
+          `existing passport report is invalid: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    const configEntries = await loadGameConfigEntries(workspaceRoot);
+    const queueFailures = await loadQueueFailureMap(workspaceRoot);
+    const usedIds = new Set<string>();
+    const entries: QualityPassportRunEntry[] = [];
+    for (const input of inputs) {
+      const id = makeQualityPassportEntryId(input.id, usedIds);
+      let game: string | null = null;
+      let pipelineError: string | null = null;
+      if (input.rom !== undefined && input.loadError === undefined) {
+        const absRom = path.join(workspaceRoot, ...input.romPath.split("/"));
+        const identity = await resolveGameIdentityForRom({
+          romBytes: input.rom,
+          absRomPath: absRom,
+          workspaceRoot,
+          configEntries,
+        });
+        game = identity.game;
+        pipelineError = queueFailures.get(game) ?? null;
+      }
+      entries.push({
+        id,
+        title: game ?? path.basename(input.id),
+        kind: "local",
+        romPath: input.romPath,
+        ...(input.rom !== undefined ? { rom: input.rom } : {}),
+        ...(input.loadError !== undefined ? { loadError: input.loadError } : {}),
+        game,
+        pipelineError,
+      });
+    }
+
+    const result = await runQualityPassport({
+      workspaceRoot,
+      entries,
+      ...(frames !== undefined ? { frames } : {}),
+      region,
+      compareOracle,
+      ...(toolFingerprint !== undefined ? { toolFingerprint } : {}),
+      ...(improvement !== undefined ? { improvement } : {}),
+      ...(forceRerun ? { forceRerun: true } : {}),
+      previousReport,
+    });
+    const report = result.report;
+    const summary = report.summary;
+    if (!result.rerun) {
+      console.log(
+        `Quality passport: cached (fingerprint ${result.fingerprint.slice(0, 12)}, last run #${report.rerun.history[report.rerun.history.length - 1]!.run}); pass --improvement <label> or --tool-fingerprint <label> after an improvement to rerun`,
+      );
+      console.log(
+        `Grades: total ${summary.total} — A ${summary.byGrade.A}, B ${summary.byGrade.B}, C ${summary.byGrade.C}, D ${summary.byGrade.D}; average score ${summary.averageScore}; open causes ${summary.openCauses}, queue ${summary.queueItems}`,
+      );
+      console.log(`Passport: workspace/${formatWorkspacePath(outputAbs)}`);
+      return;
+    }
+    await writeFileAtomic(outputAbs, stringifyQualityPassportReport(report));
+    const latest = report.rerun.history[report.rerun.history.length - 1]!;
+    console.log(
+      `Quality passport: ${summary.total} ROM(s) — A ${summary.byGrade.A}, B ${summary.byGrade.B}, C ${summary.byGrade.C}, D ${summary.byGrade.D}; average score ${summary.averageScore}; open causes ${summary.openCauses}, queue ${summary.queueItems}`,
+    );
+    console.log(
+      `Rerun #${latest.run}: ${report.rerun.reason} (fingerprint ${report.rerun.fingerprint.slice(0, 12)}${report.rerun.improvement ? `, improvement "${report.rerun.improvement}"` : ""})`,
+    );
+    for (const entry of report.entries) {
+      const causes = entry.causes.length > 0 ? `; causes: ${entry.causes.map((cause) => cause.id).join(", ")}` : "";
+      console.log(`  [${entry.grade}] ${entry.id}${entry.game ? ` (${entry.game})` : ""}: score ${entry.score}${causes}`);
+    }
+    for (const item of report.queue.slice(0, 10)) {
+      console.log(
+        `  QUEUE #${item.rank} ${item.causeId}: affected ${item.affectedEntries.length}, improving ${item.improvingEntries}, potential best ${item.potentialBestGrade} — ${item.action}`,
+      );
+    }
+    if (report.queue.length > 10) console.log(`  ... and ${report.queue.length - 10} more queue item(s)`);
+    if (report.rerun.changes) {
+      const changes = report.rerun.changes;
+      console.log(
+        `Changes vs run #${changes.fromRun}: improved ${changes.gradeImproved.length}, regressed ${changes.gradeRegressed.length}, resolved causes ${changes.resolvedCauses.length}, new causes ${changes.newCauses.length}`,
+      );
+    }
+    for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    console.log(`Passport: workspace/${formatWorkspacePath(outputAbs)}`);
+  } catch (error) {
+    console.error(
+      `Quality passport failed: ${sanitizeQueueMessage(
+        error instanceof Error ? error.message : String(error),
+        getWorkspaceRoot(),
+      )}`,
+    );
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   messageBus.log("Main", "info", `AI Genesis Reverser started. Command: ${command}`);
 
@@ -977,6 +1274,11 @@ async function main(): Promise<void> {
 
   if (command === "process-all") {
     await runProcessAllCommand();
+    return;
+  }
+
+  if (command === "quality-passport") {
+    await runQualityPassportCommand();
     return;
   }
 

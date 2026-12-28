@@ -44,6 +44,7 @@ export * from "./subsystem-migration.js";
 export * from "./generated-rules.js";
 export * from "./semantic-coverage.js";
 export * from "./process-queue.js";
+export * from "./quality-passport.js";
 export * from "./exact-core.js";
 export * from "./function-contracts.js";
 export * from "./project.js";

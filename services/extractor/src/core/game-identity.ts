@@ -14,7 +14,9 @@ export function slugifyGameName(value: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return slug || "game";
+  // Контракты (process-queue/quality-passport и др.) ограничивают game 128 символами.
+  const limited = slug.length > 128 ? slug.slice(0, 128).replace(/-+$/g, "") : slug;
+  return limited || "game";
 }
 
 /** Детерминированный порядок без localeCompare (не зависит от ICU/локали). */
