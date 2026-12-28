@@ -8,6 +8,7 @@ import {
   stringifyM68kIrProgram,
   m68kIrProgramSchema,
   M68kIrValidationError,
+  decodeM68kIrInstruction,
 } from "@ai-gen-reverser/extractor/core/m68k-ir.js";
 import { emitM68kTypeScript } from "@ai-gen-reverser/extractor/core/m68k-ts-backend.js";
 import { emitM68kWasm, loadM68kWasmModule } from "@ai-gen-reverser/extractor/core/m68k-wasm-backend.js";
@@ -315,8 +316,83 @@ describe("m68k IR (11.1)", () => {
     check([0x303c, 0x0001, 0x44fc, 0x0000, 0xe258, 0x4e75]);
   });
 
+  it("decodes static bit ops with the bit number before the EA extension word", () => {
+    const decodeBytes = (bytes: number[]) => {
+      const buffer = Buffer.from(bytes);
+      const { instruction } = decodeM68kIrInstruction((address) => buffer[address], 0);
+      return instruction;
+    };
+    // bset #1, 24(a0): 08e8 0001 0018 (не bset #0x18, 1(a0)).
+    const disp = decodeBytes([0x08, 0xe8, 0x00, 0x01, 0x00, 0x18]);
+    expect(disp).toMatchObject({
+      kind: "bit",
+      operation: "bset",
+      dynamic: false,
+      bit: 1,
+      dst: { kind: "disp", register: 0, displacement: 24 },
+    });
+    expect(disp.byteLength).toBe(6);
+    // btst #5, 0x0010.w: 0838 0005 0010.
+    expect(decodeBytes([0x08, 0x38, 0x00, 0x05, 0x00, 0x10])).toMatchObject({
+      kind: "bit",
+      operation: "btst",
+      dynamic: false,
+      bit: 5,
+      dst: { kind: "absw", displacement: 0x10 },
+    });
+    // bclr #2, 0x00ff0010.l: 08b9 0002 00ff 0010.
+    expect(decodeBytes([0x08, 0xb9, 0x00, 0x02, 0x00, 0xff, 0x00, 0x10])).toMatchObject({
+      kind: "bit",
+      operation: "bclr",
+      dynamic: false,
+      bit: 2,
+      dst: { kind: "absl", address: 0x00ff0010 },
+    });
+    // bchg #3, 4(a0,d1.w): 0870 0003 0410 (одно слово расширения: disp=4, D1.w).
+    expect(decodeBytes([0x08, 0x70, 0x00, 0x03, 0x04, 0x10])).toMatchObject({
+      kind: "bit",
+      operation: "bchg",
+      dynamic: false,
+      bit: 3,
+      dst: { kind: "indexed", register: 0, extension: 0x0410 },
+    });
+    // Динамический bset d1,24(a0): 03e8 0018 — бит из регистра, disp=24.
+    expect(decodeBytes([0x03, 0xe8, 0x00, 0x18])).toMatchObject({
+      kind: "bit",
+      operation: "bset",
+      dynamic: true,
+      bitReg: 1,
+      dst: { kind: "disp", register: 0, displacement: 24 },
+    });
+  });
+
   it("matches on bit operations, BCD, ADDX/SUBX, EXT/SWAP/EXG", () => {
     check([0x7001, 0x7200, 0x08c1, 0x0003, 0x0801, 0x0003, 0x0881, 0x0003, 0x4e75]);
+    // Статические битовые операции с расширением EA: бит и displacement не должны меняться местами.
+    check(
+      [
+        0x08e8, 0x0001, 0x0018, // bset #1,24(a0)
+        0x08a8, 0x0000, 0x0018, // bclr #0,24(a0)
+        0x0868, 0x0003, 0x0018, // bchg #3,24(a0)
+        0x0828, 0x0005, 0x0018, // btst #5,24(a0)
+        0x08f9, 0x0002, 0x00ff, 0x0020, // bset #2,0x00ff0020.l
+        0x0838, 0x0006, 0x0021, // btst #6,0x0021.w
+        0x4e75,
+      ],
+      { a: [0x00ff0010, 0, 0, 0, 0, 0, 0, 0x00fffffc] },
+      500,
+      { 0x21: Buffer.from([0x40]) },
+    );
+    // Индексированная адресация: bset #2,4(a0,d1.w), d1=2 -> байт по 0x00ff0016.
+    check(
+      [0x7202, 0x08f0, 0x0002, 0x0410, 0x4e75],
+      { a: [0x00ff0010, 0, 0, 0, 0, 0, 0, 0x00fffffc], initialMemory: [{ address: 0x00ff0016, value: 0x01, size: 1 }] },
+    );
+    // Динамическая битовая операция с displacement: moveq #5,d1; bset d1,24(a0).
+    check(
+      [0x7205, 0x03e8, 0x0018, 0x4e75],
+      { a: [0x00ff0010, 0, 0, 0, 0, 0, 0, 0x00fffffc] },
+    );
     check([0x7015, 0x7227, 0xc300, 0x4e75]);
     check([0x7042, 0x7215, 0x8101, 0x4e75]);
     check([0x7015, 0x4800, 0x4e75]);

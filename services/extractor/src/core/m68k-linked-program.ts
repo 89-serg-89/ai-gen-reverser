@@ -22,7 +22,7 @@ export const M68K_LINKED_PROGRAM_FORMAT = "m68k-linked-program" as const;
 export const M68K_LINKED_PROGRAM_GENERATOR = "ai-gen-reverser/m68k-linker" as const;
 export const M68K_LINKED_PROGRAM_GENERATOR_VERSION = "0.1.0" as const;
 
-export const DEFAULT_LINK_MAX_FUNCTIONS = 1024;
+export const DEFAULT_LINK_MAX_FUNCTIONS = 2048;
 export const MAX_LINK_FUNCTIONS = 16_384;
 export const DEFAULT_LINK_MAX_INSTRUCTIONS = 200_000;
 export const MAX_LINK_INSTRUCTIONS = 1_000_000;
@@ -938,6 +938,47 @@ interface ExtractedJumpTable {
   targets: number[];
 }
 
+/**
+ * Inline-таблица переходов: сразу после `JMP (d8(pc),Dn.w)` идут короткие кодовые
+ * заглушки (RTS и/или BRA.W/BRA.S), а регистр индекса содержит смещение в байтах
+ * на одну из них. Возвращает адреса слотов (пустой массив — это не inline-таблица).
+ */
+function extractInlineBranchSlots(
+  readByte: M68kIrByteReader,
+  isCodeAddress: (address: number) => boolean,
+  tableAddress: number,
+  maxEntries: number,
+): number[] {
+  const slots: number[] = [];
+  let cursor = tableAddress;
+  const seen = new Set<number>();
+  for (let index = 0; index < maxEntries; index++) {
+    if ((cursor & 1) !== 0 || !isCodeAddress(cursor) || seen.has(cursor)) break;
+    const decoded = decodeM68kIrInstruction(readByte, cursor).instruction;
+    const isStubBranch =
+      decoded.kind === "branch" &&
+      decoded.condition === 0 &&
+      decoded.target !== null &&
+      (decoded.target & 1) === 0 &&
+      isCodeAddress(decoded.target) &&
+      (readU16(readByte, decoded.target) ?? 0) !== 0;
+    if (decoded.kind !== "rts" && !isStubBranch) break;
+    seen.add(cursor);
+    slots.push(cursor);
+    cursor = (cursor + decoded.byteLength) & ADDRESS_MASK;
+  }
+  // Непосредственно после заглушек обычно идёт default-обработчик (fallthrough
+  // для индекса за пределами switch) — тоже допустимая цель перехода.
+  if (slots.length > 0 && (cursor & 1) === 0 && isCodeAddress(cursor) && !seen.has(cursor)) {
+    const trailingWord = readU16(readByte, cursor) ?? 0;
+    const trailing = decodeM68kIrInstruction(readByte, cursor).instruction;
+    if (trailingWord !== 0 && trailing.kind !== "unsupported" && trailing.kind !== "illegal") {
+      slots.push(cursor);
+    }
+  }
+  return slots;
+}
+
 function extractJumpTable(
   readByte: M68kIrByteReader,
   isCodeAddress: (address: number) => boolean,
@@ -974,14 +1015,11 @@ function extractJumpTable(
     };
   }
 
-  // Массив inline-переходов (jmp по индексу в цепочку BRA.W/BRA.S) — это код,
-  // а не таблица смещений: такие байты не должны сканироваться как данные
-  // (иначе в «цели» попадают адреса посреди инструкций). Для них сохраняем
-  // прежнее консервативное поведение (обрыв на повторе цели).
-  const startsWithUnconditionalBranch = (() => {
-    const first = decodeM68kIrInstruction(readByte, tableAddress).instruction;
-    return first.kind === "branch" && first.condition === 0;
-  })();
+  // Inline-переходы (jmp по индексу в цепочку BRA.W/BRA.S) — это код, а не таблица
+  // смещений: не сканируем их как данные, обработка слотов отдельная
+  // (extractInlineBranchSlots в обходе).
+  const first = decodeM68kIrInstruction(readByte, tableAddress).instruction;
+  if (first.kind === "branch" && first.condition === 0) return null;
 
   let best: ExtractedJumpTable | null = null;
   let bestEndedAtCode = false;
@@ -1038,10 +1076,7 @@ function extractJumpTable(
     // она не начинается с безусловного перехода и упирается в собственную цель
     // (следующий слот уже код). Иначе откатываемся к обрыву на первом повторе.
     let acceptedEntries = baseScan.entries;
-    if (
-      (startsWithUnconditionalBranch || !baseScan.endedAtCode) &&
-      baseScan.firstDuplicateIndex !== null
-    ) {
+    if (!baseScan.endedAtCode && baseScan.firstDuplicateIndex !== null) {
       acceptedEntries = baseScan.entries.slice(0, baseScan.firstDuplicateIndex);
     }
     let acceptedEndedAtCode =
@@ -1052,12 +1087,10 @@ function extractJumpTable(
     // в том числе первым слотом: тогда базовое сканирование обрывается на нуле.
     // Принимаем скан с дырками только при чистом конце (слот совпал с целью),
     // чтобы не «уехать» в код после настоящего нулевого терминатора.
-    if (!startsWithUnconditionalBranch) {
-      const holeScan = scan(true);
-      if (holeScan.endedAtSeenTarget && holeScan.entries.length > acceptedEntries.length) {
-        acceptedEntries = holeScan.entries;
-        acceptedEndedAtCode = true;
-      }
+    const holeScan = scan(true);
+    if (holeScan.endedAtSeenTarget && holeScan.entries.length > acceptedEntries.length) {
+      acceptedEntries = holeScan.entries;
+      acceptedEndedAtCode = true;
     }
     if (acceptedEntries.length === 0) continue;
     // Кандидат с «чистым» концом (следующий слот уже код) надёжнее длинного
@@ -1456,8 +1489,17 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
   const processedSeeds = new Set<number>();
   const dataRefCandidates: DataRefCandidate[] = [];
   const pointerCandidates = new Set<number>();
+  const explicitPointerCandidates = new Set<number>();
+  // LEA label(pc|abs),aN — адрес функции-хелпера в регистре, который вызывается
+  // косвенно (`JSR (aN)`) в другой функции. Кандидат принимается, только если
+  // регистр действительно встречается как цель косвенного JMP/JSR, чтобы не
+  // сеять данные из обычных LEA-ссылок на таблицы.
+  const indirectCallRegisters = new Set<number>();
+  const leaPointerCandidates = new Map<number, Set<number>>();
   const testedPointerCandidates = new Set<number>();
+  const scannedPointerTables = new Set<number>();
   const decodedEndKinds = new Map<number, string>();
+  const unconditionalBranchEnds = new Set<number>();
   let totalInstructions = 0;
   let limitReached = false;
 
@@ -1476,7 +1518,8 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
     const prevWord = readU16(readByte, (address - 2) & ADDRESS_MASK);
     if (prevWord === 0x4e75 || prevWord === 0x4e73 || prevWord === 0x4e77) return true;
     const kind = decodedEndKinds.get(address);
-    return kind === "rts" || kind === "rte" || kind === "rtr" || kind === "jump";
+    if (kind === "rts" || kind === "rte" || kind === "rtr" || kind === "jump") return true;
+    return unconditionalBranchEnds.has(address);
   };
 
   /**
@@ -1484,11 +1527,11 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
    * только если он лежит в ROM, не разобран, стоит на границе кода (после RTS/RTE/RTR/JMP)
    * и линейный проход по инструкциям без unsupported/исключений доходит до терминатора.
    */
-  const isPlausiblePointerCode = (address: number): boolean => {
+  const isPlausiblePointerCode = (address: number, requireBoundary = true): boolean => {
     if (!Number.isInteger(address) || (address & 1) !== 0) return false;
     if (address < CODE_START_MIN || address >= ROM_LIMIT || address >= rom.length) return false;
     if (owner.has(address) || isInsideDecodedGlobal(address)) return false;
-    if (!hasCodeBoundaryBefore(address)) return false;
+    if (requireBoundary && !hasCodeBoundaryBefore(address)) return false;
     let cursor = address;
     for (let step = 0; step < 128; step++) {
       if (cursor < CODE_START_MIN || cursor >= rom.length || (cursor & 1) !== 0) return false;
@@ -1516,7 +1559,10 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
     for (const candidate of pending) {
       testedPointerCandidates.add(candidate);
       if (owner.has(candidate) || processedSeeds.has(candidate)) continue;
-      if (!isPlausiblePointerCode(candidate)) continue;
+      // Явно сохранённый указатель (MOVE.L #func,<mem>) без границы кода перед целью
+      // принимаем только для 4-байтово выровненного адреса (данные/выравнивание перед функцией).
+      const requireBoundary = !(explicitPointerCandidates.has(candidate) && (candidate & 3) === 0);
+      if (!isPlausiblePointerCode(candidate, requireBoundary)) continue;
       if (functions.length >= maxFunctions || totalInstructions >= maxInstructions) break;
       if (pushSeed(candidate, "pointer")) added = true;
     }
@@ -1663,7 +1709,47 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
 
         // Этап 12.6: указатель на код, сохраняемый в память (LEA sub, aN + MOVE.L aN, abs).
         const storedPointer = storedCodePointerValue(inst, block.constants);
-        if (storedPointer !== null) pointerCandidates.add(storedPointer & ADDRESS_MASK);
+        if (storedPointer !== null) {
+          const candidate = storedPointer & ADDRESS_MASK;
+          pointerCandidates.add(candidate);
+          // Явная запись адреса (MOVE.L #func, <mem> / LEA func + MOVE.L aN,<mem>) —
+          // сильное свидетельство указателя на функцию: граница кода перед целью не обязательна.
+          explicitPointerCandidates.add(candidate);
+        }
+        // PEA #addr / PEA label(pc) часто пушит адрес возврата для tail-jump трюка
+        // (pea ret(pc); ...; jmp helper), поэтому адрес — кандидат в код.
+        if (inst.kind === "pea") {
+          const peaTarget = staticEaAddress(inst.src);
+          if (peaTarget !== null) pointerCandidates.add(peaTarget & ADDRESS_MASK);
+        }
+        // LEA label(pc),aN — адрес функции-хелпера, вызываемой позже через JSR (aN)
+        // (например, диспетчер 0x78d0 загружает a5 и вызывает 0x771c/0x7774/0x7820/0x7878).
+        if (inst.kind === "lea") {
+          const leaTarget = staticEaAddress(inst.src);
+          if (leaTarget !== null) {
+            const candidate = leaTarget & ADDRESS_MASK;
+            if (indirectCallRegisters.has(inst.areg)) {
+              pointerCandidates.add(candidate);
+            } else {
+              let pending = leaPointerCandidates.get(inst.areg);
+              if (!pending) {
+                pending = new Set<number>();
+                leaPointerCandidates.set(inst.areg, pending);
+              }
+              pending.add(candidate);
+            }
+          }
+        }
+        if (inst.kind === "jump" && typeof (inst.target as { register?: unknown }).register === "number") {
+          const reg = (inst.target as { register: number }).register;
+          if (Number.isInteger(reg) && reg >= 0 && reg < 8) {
+            indirectCallRegisters.add(reg);
+            const pending = leaPointerCandidates.get(reg);
+            if (pending) {
+              for (const candidate of pending) pointerCandidates.add(candidate);
+            }
+          }
+        }
 
         // Статические ссылки на данные (будут отфильтрованы по кодовым диапазонам).
         for (const ea of instructionEas(inst)) {
@@ -1674,17 +1760,46 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
               address: target,
               kind: eaIsPcRelative(ea) ? "pcrel" : "abs",
             });
+            // Таблицы 32-битных указателей на функции (LEA table,a0 + (a0,Dn.w)):
+            // читаем подряд идущие «похожие на адрес ROM» long-слова как кандидатов в код;
+            // окончательно их отфильтрует isPlausiblePointerCode.
+            if (!scannedPointerTables.has(target) && target < rom.length) {
+              scannedPointerTables.add(target);
+              for (let entryIndex = 0; entryIndex < 64; entryIndex++) {
+                const entryAddress = (target + entryIndex * 4) & ADDRESS_MASK;
+                if (entryAddress + 3 >= rom.length) break;
+                const value = readU32(readByte, entryAddress);
+                if (value === null) break;
+                const candidate = value & ADDRESS_MASK;
+                if ((candidate & 1) !== 0 || candidate < CODE_START_MIN || candidate >= ROM_LIMIT || candidate >= rom.length) {
+                  break;
+                }
+                pointerCandidates.add(candidate);
+              }
+            }
           }
         }
 
         // Jump-таблицы: переход по индексированному EA или загрузка указателя из таблицы в A-регистр.
         const resolvedTables: Array<{ ea: M68kIrEa; table: ExtractedJumpTable }> = [];
+        const inlineBranchTargets = new Map<M68kIrEa, number[]>();
         for (const ea of instructionEas(inst)) {
           if (ea.kind !== "indexed" && ea.kind !== "pcindexed") continue;
           const isJumpTarget = inst.kind === "jump" && inst.target === ea;
           const isPointerLoadToAreg =
             inst.kind === "move" && inst.moveAddress && inst.dst.kind === "areg" && inst.src === ea;
           if (!isJumpTarget && !isPointerLoadToAreg) continue;
+          if (isJumpTarget) {
+            const tableAddress = jumpTableAddressForEa(ea, block.constants);
+            const slots =
+              tableAddress !== null
+                ? extractInlineBranchSlots(readByte, isCodeAddress, tableAddress, maxJumpTableEntries)
+                : [];
+            if (slots.length > 0) {
+              inlineBranchTargets.set(ea, slots);
+              continue;
+            }
+          }
           const entrySize = isJumpTarget ? jumpTableEntrySize(ea) : inst.size === 4 ? 4 : 2;
           if (entrySize === null) continue;
           const table = resolveTableForEa(ea, block.constants, entrySize);
@@ -1708,6 +1823,9 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
         const fallthrough = (): void => enqueue(inst.nextAddress, nextConstants, nextTargets);
 
         if (inst.kind === "branch") {
+          if (inst.condition === 0 && inst.nextAddress !== undefined) {
+            unconditionalBranchEnds.add(inst.nextAddress);
+          }
           if (inst.condition === 1) {
             // BSR: вызов функции + продолжение после возврата.
             pushSeed(inst.target, "call");
@@ -1736,6 +1854,24 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
             } else if (!pushSeed(staticTarget, "jump")) {
               warnOnce(`target:${staticTarget}`, `jump target ${hex(staticTarget)} is outside the loaded code image`);
             }
+            continue;
+          }
+
+          // Inline-цепочка BRA.W/BRA.S: цель перехода — сам слот (код перехода),
+          // адреса слотов — в target-set, каждый слот становится точкой входа.
+          const inlineTargets = inlineBranchTargets.get(inst.target);
+          if (inlineTargets) {
+            const targets = sortedUnique(inlineTargets);
+            indirectSites.push({
+              instructionAddress: address,
+              mnemonic: inst.isCall ? "jsr" : "jmp",
+              isCall: inst.isCall,
+              check: "target-set",
+              bounds: [],
+              resolvedTargets: targets,
+            });
+            for (const target of targets) pushSeed(target, "jump-table");
+            if (inst.isCall) fallthrough();
             continue;
           }
 

@@ -315,6 +315,134 @@ describe("m68k linked program (11.2)", () => {
     expect(endless.functions.some((fn) => fn.entryAddress === 0x300 && fn.sources.includes("pointer"))).toBe(false);
   });
 
+  it("seeds PEA-pushed return address after an unconditional branch as code", () => {
+    const rom = Buffer.alloc(0x1000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200: jsr 0x300; rts
+    putWord(rom, 0x200, 0x4eb9);
+    putLong(rom, 0x202, 0x00000300);
+    putWord(rom, 0x206, 0x4e75);
+    // 0x300: pea 0x310(pc) (pcBase = 0x302, disp = 0x0e); nop*5; bra.s 0x320; 0x310: addq.l #1,d0; rts
+    putWord(rom, 0x300, 0x487a, 0x000e);
+    for (let i = 0; i < 5; i++) putWord(rom, 0x304 + i * 2, 0x4e71);
+    putWord(rom, 0x30e, 0x6010);
+    putWord(rom, 0x310, 0x5280, 0x4e75);
+    // 0x320: moveq #41,d0; rts (rts возвращается на push-адрес 0x310)
+    putWord(rom, 0x320, 0x7029, 0x4e75);
+
+    const linked = linkM68kProgram(rom);
+    const retFn = linked.functions.find((fn) => fn.entryAddress === 0x310);
+    expect(retFn).toBeDefined();
+    expect(retFn!.sources).toContain("pointer");
+    expect(retFn!.instructions.map((inst) => inst.kind)).toEqual(["alu", "rts"]);
+    expect(linked.dataSegments.some((seg) => seg.startAddress <= 0x310 && seg.endAddress > 0x310)).toBe(false);
+
+    const { tsState, wasmState } = runBothCores(rom);
+    const reference = runM68kEmulator(rom, { maxSteps: 10_000, sentinelReturn: true });
+    for (const state of [tsState, wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(42);
+      expect(state.d).toEqual(reference.registers.d);
+      expect(state.a).toEqual(reference.registers.a);
+      expect(state.sr & 0xffff).toBe(reference.registers.sr & 0xffff);
+    }
+  });
+
+  it("handles inline BRA.W jump chains as code slots with target-set bounds", () => {
+    const rom = Buffer.alloc(0x1000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200: moveq #0,d0; jmp (12(pc),d0.w) -> target 0x210
+    putWord(rom, 0x200, 0x7000);
+    putWord(rom, 0x202, 0x4efb, 0x000c);
+    // 0x210: bra.w 0x220; 0x220: moveq #7,d0; rts
+    putWord(rom, 0x210, 0x6000, 0x000e);
+    putWord(rom, 0x220, 0x7007, 0x4e75);
+
+    const linked = linkM68kProgram(rom);
+    expect(linked.jumpTables.some((table) => table.tableAddress === 0x210)).toBe(false);
+    const site = linked.indirectSites.find((entry) => entry.instructionAddress === 0x202);
+    expect(site).toMatchObject({ mnemonic: "jmp", check: "target-set", resolvedTargets: [0x210] });
+    const slot = linked.functions.find((fn) => fn.entryAddress === 0x210);
+    expect(slot).toBeDefined();
+    expect(slot!.instructions.map((inst) => inst.kind)).toEqual(["branch", "moveq", "rts"]);
+
+    const { tsState, wasmState } = runBothCores(rom);
+    const reference = runM68kEmulator(rom, { maxSteps: 10_000, sentinelReturn: true });
+    for (const state of [tsState, wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(7);
+      expect(state.d).toEqual(reference.registers.d);
+    }
+  });
+
+  it("seeds code entry points from 32-bit function-pointer tables referenced by LEA", () => {
+    const rom = Buffer.alloc(0x1000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200: lea 0x310(pc),a0 (pcBase=0x202, disp=0x10e); movea.l (a0),a2; jsr (a2); rts
+    putWord(rom, 0x200, 0x41fa, 0x010e);
+    putWord(rom, 0x204, 0x2450);
+    putWord(rom, 0x206, 0x4e92, 0x4e75);
+    putWord(rom, 0x2fe, 0x4e75);
+    // 0x300: moveq #7,d0; rts
+    putWord(rom, 0x300, 0x7007, 0x4e75);
+    // 0x310: таблица указателей (0x300, затем 0-терминатор).
+    putLong(rom, 0x310, 0x00000300);
+    putLong(rom, 0x314, 0x00000000);
+
+    const linked = linkM68kProgram(rom);
+    const callback = linked.functions.find((fn) => fn.entryAddress === 0x300);
+    expect(callback).toBeDefined();
+    expect(callback!.sources).toContain("pointer");
+    expect(linked.indirectSites.find((site) => site.instructionAddress === 0x206)).toMatchObject({
+      check: "code-bounds",
+    });
+
+    const { tsState, wasmState } = runBothCores(rom);
+    for (const state of [tsState, wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(7);
+    }
+  });
+
+  it("seeds LEA function pointers only for registers used by indirect JSR/JMP", () => {
+    const rom = Buffer.alloc(0x1000);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200: lea 0x310(pc),a5 (pcBase=0x202, disp=0x10e); bsr.w 0x300; lea 0x340(pc),a4; rts
+    putWord(rom, 0x200, 0x4bfa, 0x010e);
+    putWord(rom, 0x204, 0x6100, 0x00fa);
+    putWord(rom, 0x208, 0x49fa, 0x0136);
+    putWord(rom, 0x20c, 0x4e75);
+    // 0x300: jsr (a5); rts
+    putWord(rom, 0x300, 0x4e95, 0x4e75);
+    // 0x310: addq.l #1,d0; rts (граница кода — rts перед функцией)
+    putWord(rom, 0x30e, 0x4e75);
+    putWord(rom, 0x310, 0x5280, 0x4e75);
+    // 0x340: moveq #5,d0; rts — цель LEA в a4, регистр не используется в JSR/JMP (не seed)
+    putWord(rom, 0x33e, 0x4e75);
+    putWord(rom, 0x340, 0x7005, 0x4e75);
+
+    const linked = linkM68kProgram(rom);
+    const helper = linked.functions.find((fn) => fn.entryAddress === 0x310);
+    expect(helper).toBeDefined();
+    expect(helper!.sources).toContain("pointer");
+    expect(helper!.instructions.map((inst) => inst.kind)).toEqual(["alu", "rts"]);
+    expect(linked.functions.some((fn) => fn.entryAddress === 0x340 && fn.sources.includes("pointer"))).toBe(false);
+    expect(linked.indirectSites.find((site) => site.instructionAddress === 0x300)).toMatchObject({
+      mnemonic: "jsr",
+      check: "code-bounds",
+    });
+
+    const { tsState, wasmState } = runBothCores(rom);
+    for (const state of [tsState, wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(1);
+    }
+  });
+
   it("enforces indirect bounds checks in TS and WASM backends (target-set and code-bounds)", () => {
     const rom = buildLinkedRom();
     // Индекс d0=8 читает 0x41c (за таблицей) -> a1=0 -> jmp (a1) нарушает target-set [0x420, 0x430].
@@ -940,6 +1068,47 @@ describe.skipIf(!fs.existsSync(duneRomPath))("m68k linked program: локаль�
       expect.arrayContaining([0x4196c, 0x41b16]),
     );
     expect(program.functions.some((fn) => fn.entryAddress === 0x4196c)).toBe(true);
+    // 0x2458a: bset #1,24(a0) — слово номера бита идёт до расширения EA
+    // (иначе флаги объектов анимации карты не обновляются и падение карты зацикливается).
+    const planetMapInst = program.functions
+      .flatMap((fn) => fn.instructions)
+      .find((inst) => inst.address === 0x2458a);
+    expect(planetMapInst).toMatchObject({
+      kind: "bit",
+      operation: "bset",
+      dynamic: false,
+      bit: 1,
+      dst: { kind: "disp", register: 0, displacement: 24 },
+    });
+    // 0x6e78: jmp (d8(pc),D0.w) в inline-цепочку BRA.W (0x6e7c..): слоты — код,
+    // а не signed16-таблица; 0x181a вызывает колбэк 0x6d10 из VBlank.
+    const inlineSite = program.indirectSites.find((site) => site.instructionAddress === 0x6e78);
+    expect(inlineSite).toMatchObject({ mnemonic: "jmp", check: "target-set" });
+    expect(inlineSite!.resolvedTargets).toContain(0x6e7c);
+    expect(program.jumpTables.some((table) => table.tableAddress === 0x6e7c)).toBe(false);
+    expect(program.functions.some((fn) => fn.entryAddress === 0x6e7c)).toBe(true);
+    // 0x2e312: jmp (d8(pc),D0.w) в inline-таблицу заглушек RTS/BRA.S (0x2e316..).
+    const rtsStubSite = program.indirectSites.find((site) => site.instructionAddress === 0x2e312);
+    expect(rtsStubSite).toMatchObject({ mnemonic: "jmp", check: "target-set" });
+    expect(rtsStubSite!.resolvedTargets).toEqual([0x2e316, 0x2e318, 0x2e31a, 0x2e31c, 0x2e31e]);
+    expect(program.functions.some((fn) => fn.entryAddress === 0x2e198)).toBe(true);
+    expect(program.functions.some((fn) => fn.entryAddress === 0x2e316)).toBe(true);
+    expect(program.functions.some((fn) => fn.entryAddress === 0x6d10)).toBe(true);
+    // 0x78d0 (диспетчер на старте миссии) грузит LEA label(pc),a5 и вызывает
+    // 0x771c/0x7774/0x7820/0x7878, которые делают JSR (a5) на 0x746c/0x7508/
+    // 0x75b4/0x7652. Без seed'ов из LEA-регистра — halt indirect-bounds (PC 0x77ca).
+    for (const helperAddress of [0x746c, 0x7508, 0x75b4, 0x7652]) {
+      const helper = program.functions.find((fn) => fn.entryAddress === helperAddress);
+      expect(helper).toBeDefined();
+      expect(helper!.sources).toContain("pointer");
+      expect(program.codeRegions.some((region) => region.startAddress <= helperAddress && region.endAddress > helperAddress)).toBe(
+        true,
+      );
+    }
+    expect(program.indirectSites.find((site) => site.instructionAddress === 0x77c8)).toMatchObject({
+      mnemonic: "jsr",
+      check: "code-bounds",
+    });
     expect(parseM68kLinkedProgram(program)).toEqual(program);
   });
 });

@@ -16,7 +16,7 @@ node dist/index.js recompile <rom-path> [address] [instruction-count] \
 
 - `address` — чётный адрес >= 2 (hex/число); по умолчанию reset PC из вектора `0x4` ROM.
 - `instruction-count` — 1..10000 (по умолчанию 128); окно декодируется последовательно.
-- `--from-code-map` — взять функции из статической карты `code-map` (без fuzz), `--max-functions` 1..1024 (16); позиционные address/instruction-count не используются (их передача — ошибка).
+- `--from-code-map` — взять функции из статической карты `code-map` (без fuzz), `--max-functions` 1..2048 (16); позиционные address/instruction-count не используются (их передача — ошибка).
 - `--output` — каталог только внутри `workspace/extracted/` (path-guard + realpath/symlink); по умолчанию `workspace/extracted/<slug-rom-файла>/core/`.
 - ROM читается только из `workspace/` (`resolveExistingInsideWorkspace`). Пишутся только `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и `native-core.json`.
 

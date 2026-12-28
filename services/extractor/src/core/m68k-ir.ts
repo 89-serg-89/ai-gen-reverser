@@ -793,6 +793,9 @@ class IrDecoder {
     } else if (!isDataAlterable(mode, eaReg) || mode === 1) {
       throw new IrDecodeFailure(`${bitOperation.toUpperCase()} with invalid effective address`);
     }
+    // У статических битовых операций слово номера бита идёт до расширения EA
+    // (d16(An)/indexed/abs/pc-relative); иначе бит и displacement меняются местами.
+    const bit = dynamic ? 0 : this.fetch16();
     const dst = this.decodeEa(mode, eaReg, 1);
     if (dynamic) {
       const bitReg = (op >> 9) & 7;
@@ -813,7 +816,6 @@ class IrDecoder {
             : (bitOperation === "btst" ? 4 : 8) + eaCycles(mode, eaReg, 1),
       };
     }
-    const bit = this.fetch16();
     const eaMode = mode;
     return {
       kind: "bit",

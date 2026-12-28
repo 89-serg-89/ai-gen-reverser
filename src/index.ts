@@ -1771,10 +1771,10 @@ async function main(): Promise<void> {
         } else if (arg === "--max-functions") {
           const value = args[++index];
           if (value === undefined || !/^\d+$/.test(value.trim())) {
-            throw new Error("--max-functions must be an integer in 1..1024");
+            throw new Error("--max-functions must be an integer in 1..2048");
           }
           maxFunctions = Number(value.trim());
-          if (maxFunctions < 1 || maxFunctions > 1024) throw new Error("--max-functions must be an integer in 1..1024");
+          if (maxFunctions < 1 || maxFunctions > 2048) throw new Error("--max-functions must be an integer in 1..2048");
         } else if (arg.startsWith("--")) {
           throw new Error(`unknown option ${arg}`);
         } else if (romArg === undefined) romArg = arg;
