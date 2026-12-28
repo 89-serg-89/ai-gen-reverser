@@ -356,6 +356,23 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "generate-rules",
+    usage:
+      "generate-rules <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--markup <path>] [--lifted <path>] [--code-map <path>] [--data-map <path>] [--id <id>] [--max-tables n] [--max-constants n] [--max-entities n] [--max-entry-points n]",
+    summary: "Автогенерация правил и данных (GameplayAsset) без адаптеров под игру: generated-rules v1",
+    group: "analysis",
+    details: [
+      "Детерминированно собирает `generated-rules` v1 и готовый `gameplay.json` из ROM и авторазборщиков: `code-map`/`data-map` (статически, если не переданы `--code-map`/`--data-map`), `mutability-markup` (`--markup`), `lifted-program` (`--lifted`), а также явных ручных патчей `--game-config` (`GameConfig`) и `--gameplay` (`GameplayAsset` v1 или `GameplayConfig`). Ручные данные имеют приоритет и накладываются поверх автогенерации; ветвлений по id игры и LLM нет.",
+      "Генерируются: сущности (из markup/config/gameplay, при отсутствии — минимальный fallback-игрок), стартовые размещения от spawn/вьюпорта, правила игрока/победы/поражения/миссии, таблицы из data-map (с чтением строк из ROM), числовые константы, entry points из имён/подсистем функций и тексты data-map (метаданные). Каждое правило/элемент данных имеет `confidence` и `evidence[]`; в отчёт не попадают ROM-пути и байты ROM.",
+      "Пишутся два файла: JSON-отчёт `generated-rules` v1 (по умолчанию `workspace/extracted/<slug>/gameplay/generated-rules.json`) и `gameplay.json` рядом с ним (по умолчанию `workspace/extracted/<slug>/gameplay/gameplay.json`; путь можно изменить позиционным `output-path`, тогда gameplay.json пишется в тот же каталог). Входы — только из `workspace/`, выходы — только в `workspace/extracted/` (path-guard + symlink-проверки). `extract-all` вызывает генератор автоматически и использует результат в Remake Pack.",
+      "По умолчанию лимиты: `max-entities=32`, `max-tables=16`, `max-constants=64`, `max-entry-points=16`. Подробности/ограничения — `knowledge/generated-rules.md`.",
+    ],
+    examples: [
+      `generate-rules ${ROM_EXAMPLE}`,
+      `generate-rules ${ROM_EXAMPLE} extracted/dune/gameplay/generated-rules.json --markup extracted/dune/analysis/mutability_markup.json --lifted extracted/dune/lifted/lifted-program.json --id dune`,
+    ],
+  },
+  {
     name: "sound-map",
     usage: "sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]",
     summary: "Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры",

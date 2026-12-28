@@ -40,6 +40,7 @@
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
   - [`mutability-markup`](#mutability-markup) — Разметка изменяемости: сущности/функции, привязки адресов памяти (игрок/камера/HP/инвентарь), события и точки-хуки (в т.ч. по трассам для неразобранных игр)
+  - [`generate-rules`](#generate-rules) — Автогенерация правил и данных (GameplayAsset) без адаптеров под игру: generated-rules v1
   - [`sound-map`](#sound-map) — Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
   - [`autoconfig`](#autoconfig) — Автогенерация autoconfig с evidence/confidence из code-map/data-map/sound-map/vdp-assets и diff с ручным конфигом игры
   - [`corpus-metrics`](#corpus-metrics) — Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы
@@ -593,6 +594,29 @@ node dist/index.js mutability-markup <rom-path> [output-path] [--game-config <pa
 ```bash
 node dist/index.js mutability-markup "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 node dist/index.js mutability-markup "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/analysis/mutability_markup.json --game-config workspace/games-configs/dune.json --gameplay extracted/dune/gameplay/gameplay.json
+```
+
+### generate-rules
+
+```bash
+node dist/index.js generate-rules <rom-path> [output-path] [--game-config <path>] [--gameplay <path>] [--markup <path>] [--lifted <path>] [--code-map <path>] [--data-map <path>] [--id <id>] [--max-tables n] [--max-constants n] [--max-entities n] [--max-entry-points n]
+```
+
+Автогенерация правил и данных (GameplayAsset) без адаптеров под игру: generated-rules v1
+
+Детерминированно собирает `generated-rules` v1 и готовый `gameplay.json` из ROM и авторазборщиков: `code-map`/`data-map` (статически, если не переданы `--code-map`/`--data-map`), `mutability-markup` (`--markup`), `lifted-program` (`--lifted`), а также явных ручных патчей `--game-config` (`GameConfig`) и `--gameplay` (`GameplayAsset` v1 или `GameplayConfig`). Ручные данные имеют приоритет и накладываются поверх автогенерации; ветвлений по id игры и LLM нет.
+
+Генерируются: сущности (из markup/config/gameplay, при отсутствии — минимальный fallback-игрок), стартовые размещения от spawn/вьюпорта, правила игрока/победы/поражения/миссии, таблицы из data-map (с чтением строк из ROM), числовые константы, entry points из имён/подсистем функций и тексты data-map (метаданные). Каждое правило/элемент данных имеет `confidence` и `evidence[]`; в отчёт не попадают ROM-пути и байты ROM.
+
+Пишутся два файла: JSON-отчёт `generated-rules` v1 (по умолчанию `workspace/extracted/<slug>/gameplay/generated-rules.json`) и `gameplay.json` рядом с ним (по умолчанию `workspace/extracted/<slug>/gameplay/gameplay.json`; путь можно изменить позиционным `output-path`, тогда gameplay.json пишется в тот же каталог). Входы — только из `workspace/`, выходы — только в `workspace/extracted/` (path-guard + symlink-проверки). `extract-all` вызывает генератор автоматически и использует результат в Remake Pack.
+
+По умолчанию лимиты: `max-entities=32`, `max-tables=16`, `max-constants=64`, `max-entry-points=16`. Подробности/ограничения — `knowledge/generated-rules.md`.
+
+Примеры:
+
+```bash
+node dist/index.js generate-rules "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js generate-rules "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/gameplay/generated-rules.json --markup extracted/dune/analysis/mutability_markup.json --lifted extracted/dune/lifted/lifted-program.json --id dune
 ```
 
 ### sound-map

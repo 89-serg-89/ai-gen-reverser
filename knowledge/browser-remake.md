@@ -199,21 +199,20 @@ node scripts/build-web.mjs sonic
   - `runGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })`,
     `replayInputAt(script, step)`, `replayLength(script)` — детерминированные скриптованные
     прогоны (фиксированные отрезки `{ frames, input }`), основа для 7.7 и `?demo=1`.
-- **Адаптеры `services/studio/src/games/`**:
+- **Адаптер `services/studio/src/games/` (с 14.3 без адаптеров под игру)**:
   - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
     выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и
     констант/переменных (`goalX/Y/Width/Height`, `missionMs`), выбирает level-сцену/ассет
     (или фон title-сцены), музыку сцен.
-  - `dune/index.ts` — `createDuneSlice`: Dune-специфика (fallback-сущности `missile`/`raider`
-    и позиции, если gameplay отсутствует/неполон, привязка анимаций из `pack.sprites[].animations`,
-    аудио id `missionSelect`/`titleCue` при наличии в `pack.audio.sfx`, подписи). Конфиг Dune
-    дополнен боевыми сущностями `missile` (игрок, hp/огонь) и `raider` (враг, контактный урон),
-    миссией из трёх размещений, `missionMs` и условиями победы/поражения. Level-ассета в
-    конфиге Dune пока нет — срез рендерит заглавный фон как арену 320×224; при появлении
-    `levels`/level-сцены адаптер автоматически использует тайловый уровень.
-  - `dune/demo.ts` (`DUNE_DEMO_SCRIPT`) и `index.ts` (`createGameSlice`,
-    `createGameDemoScript`) — реестр; `?demo=1` в браузере проигрывает фиксированный ввод
-    title → menu → mission → победа (после терминальной фазы ввод обнуляется).
+  - `index.ts` — единый реестр: `createGameSlice(context)` всегда вызывает
+    `createGenericSlice(context)`, `createGameDemoScript(game)` возвращает один и тот же
+    детерминированный demo-скрипт для любой игры (`?demo=1`: title → menu → mission → победа,
+    после терминальной фазы ввод обнуляется). Ветвлений по id игры нет.
+  - Исторический Dune-адаптер (`games/dune/index.ts` с `createDuneSlice`, fallback-сущностями
+    `missile`/`raider`, аудио id `missionSelect`/`titleCue` и подписями; `games/dune/demo.ts`)
+    удалён на этапе 14.3 вместе с `DUNE_DEMO_SCRIPT`: данные игры и правила теперь приходят
+    из автогенерации `generated-rules`/`gameplay.json` (`generate-rules`, `extract-all`),
+    см. [generated-rules.md](generated-rules.md).
 - **Рантайм/браузер**: `entity-renderer.ts` рисует сущности из атласов (`drawAtlasFrame`,
   анимация по `animationMs`, камера, origin, hflip) и снаряды; `overlay.ts` — HUD-панель
   с полупрозрачным фоном и подсказками; текст рисуется встроенным пиксельным шрифтом 5x7

@@ -21,7 +21,7 @@ import {
   parseRemakePackJson,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { GameRuntime, type GameEvent } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
-import { createDuneSlice } from "@ai-gen-reverser/studio/games/dune/index.js";
+import { createGameSlice } from "@ai-gen-reverser/studio/games/index.js";
 import {
   buildSyntheticRemakeFixture,
   SYNTHETIC_DEMO_SCRIPT,
@@ -37,7 +37,7 @@ import { REPO_WORKSPACE } from "./helpers/fixture-rom.js";
 
 function referenceTrace() {
   const fixture = buildSyntheticRemakeFixture();
-  const slice = createDuneSlice({
+  const slice = createGameSlice({
     pack: fixture.pack,
     gameplay: fixture.gameplay,
     levelAssets: new Map([[fixture.level.id, fixture.level]]),
@@ -56,7 +56,7 @@ function tinyRom(codeHex: string, size = 0x400): Buffer {
 describe("Этап 7.7: запись/сравнение трасс реплея", () => {
   it("recordGameReplay детерминирован, hash воспроизводим, формат событий стабилен", () => {
     const fixture = buildSyntheticRemakeFixture();
-    const slice = createDuneSlice({
+    const slice = createGameSlice({
       pack: fixture.pack,
       gameplay: fixture.gameplay,
       levelAssets: new Map([[fixture.level.id, fixture.level]]),
@@ -281,7 +281,7 @@ describe("Этап 7.7: headless-прогон браузерного ранта�
         activeSfx: string[];
       };
       expect(audioState.musicSongId).toBe("mainTheme");
-      expect(audioState.activeSfx).toEqual(expect.arrayContaining(["missionSelect", "titleCue"]));
+      expect(audioState.activeSfx).toEqual([]);
     } finally {
       headless.dispose();
     }

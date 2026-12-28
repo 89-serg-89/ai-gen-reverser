@@ -249,7 +249,7 @@ describe("Этап 8.1: границы монорепозитория", () => {
       expect(fs.existsSync(path.join(extractorSrc, rel)), `Extractor должен содержать ${rel}`).toBe(true);
     }
     // Игровые адаптеры, регрессии и проектные правки принадлежат Studio.
-    for (const rel of ["games/index.ts", "games/generic.ts", "games/dune/index.ts", "games/dune/demo.ts", "validation.ts", "project-session.ts"]) {
+    for (const rel of ["games/index.ts", "games/generic.ts", "validation.ts", "project-session.ts"]) {
       expect(fs.existsSync(path.join(studioSrc, rel)), `Studio должен содержать ${rel}`).toBe(true);
     }
 
@@ -261,7 +261,6 @@ describe("Этап 8.1: границы монорепозитория", () => {
       "remake/logic-bridge.ts",
       "games/index.ts",
       "games/generic.ts",
-      "games/dune/index.ts",
     ]) {
       expect(fs.existsSync(path.join(runtimeSrc, rel)), `Runtime не должен содержать ${rel}`).toBe(false);
     }

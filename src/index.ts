@@ -81,6 +81,7 @@ import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomMutabilityMarkup } from "@ai-gen-reverser/extractor/core/mutability-markup.js";
 import { liftM68kProgram } from "@ai-gen-reverser/extractor/core/ir-lift.js";
 import { migrateSubsystems } from "@ai-gen-reverser/extractor/core/subsystem-migration.js";
+import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extractor/core/generated-rules.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -145,6 +146,7 @@ const KNOWN_COMMANDS = new Set([
   "mutability-markup",
   "lift-ir",
   "migrate-subsystems",
+  "generate-rules",
   "sound-map",
   "autoconfig",
   "corpus-metrics",
@@ -2172,6 +2174,134 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Data map failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "generate-rules") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let outputPath: string | undefined;
+      let gameConfigPath: string | undefined;
+      let gameplayPath: string | undefined;
+      let markupPath: string | undefined;
+      let liftedPath: string | undefined;
+      let codeMapPath: string | undefined;
+      let dataMapPath: string | undefined;
+      let id: string | undefined;
+      let maxTables: number | undefined;
+      let maxConstants: number | undefined;
+      let maxEntities: number | undefined;
+      let maxEntryPoints: number | undefined;
+      const valueOptions = new Set([
+        "--game-config",
+        "--gameplay",
+        "--markup",
+        "--lifted",
+        "--code-map",
+        "--data-map",
+        "--id",
+        "--max-tables",
+        "--max-constants",
+        "--max-entities",
+        "--max-entry-points",
+      ]);
+      const parsePositiveInt = (raw: string, label: string): number => {
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 1) throw new Error(`${label} must be a positive integer`);
+        return value;
+      };
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i]!;
+        if (arg.startsWith("--")) {
+          if (!valueOptions.has(arg)) throw new Error(`unknown option ${arg}`);
+          const value = args[i + 1];
+          if (value === undefined || value.startsWith("--")) throw new Error(`option ${arg} requires a value`);
+          i++;
+          if (arg === "--game-config") gameConfigPath = value;
+          else if (arg === "--gameplay") gameplayPath = value;
+          else if (arg === "--markup") markupPath = value;
+          else if (arg === "--lifted") liftedPath = value;
+          else if (arg === "--code-map") codeMapPath = value;
+          else if (arg === "--data-map") dataMapPath = value;
+          else if (arg === "--id") id = value;
+          else if (arg === "--max-tables") maxTables = parsePositiveInt(value, "--max-tables");
+          else if (arg === "--max-constants") maxConstants = parsePositiveInt(value, "--max-constants");
+          else if (arg === "--max-entities") maxEntities = parsePositiveInt(value, "--max-entities");
+          else if (arg === "--max-entry-points") maxEntryPoints = parsePositiveInt(value, "--max-entry-points");
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (outputPath === undefined) {
+          outputPath = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (!romArg) throw new Error("ROM path is required");
+      if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+        throw new Error("--id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = id ?? slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const readWorkspaceJson = async (rawPath: string | undefined, label: string): Promise<unknown> => {
+        if (rawPath === undefined) return undefined;
+        const abs = await resolveExistingInsideWorkspace(rawPath, label);
+        try {
+          return JSON.parse(fs.readFileSync(abs, "utf-8")) as unknown;
+        } catch (error) {
+          throw new Error(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      const [config, gameplay, markup, lifted, codeMap, dataMap] = await Promise.all([
+        readWorkspaceJson(gameConfigPath, "game config path"),
+        readWorkspaceJson(gameplayPath, "gameplay path"),
+        readWorkspaceJson(markupPath, "markup path"),
+        readWorkspaceJson(liftedPath, "lifted path"),
+        readWorkspaceJson(codeMapPath, "code-map path"),
+        readWorkspaceJson(dataMapPath, "data-map path"),
+      ]);
+      const rawOutput =
+        outputPath ?? path.join("extracted", defaultGame, "gameplay", "generated-rules.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("generate-rules output path must end with .json");
+      if (path.basename(absOutput).toLowerCase() === "gameplay.json") {
+        throw new Error("generate-rules output path must not be gameplay.json; choose a report file name");
+      }
+      const rawGameplayOutput = path.join(path.dirname(rawOutput), "gameplay.json");
+      const absGameplayOutput = await resolveExtractedOutputPath(rawGameplayOutput);
+      if (!/\.json$/i.test(absGameplayOutput)) {
+        throw new Error("generated gameplay output path must end with .json");
+      }
+      const report = generateRules(rom, {
+        game: defaultGame,
+        ...(config !== undefined ? { config } : {}),
+        ...(gameplay !== undefined ? { gameplay } : {}),
+        ...(markup !== undefined ? { markup } : {}),
+        ...(lifted !== undefined ? { lifted } : {}),
+        ...(codeMap !== undefined ? { codeMap } : {}),
+        ...(dataMap !== undefined ? { dataMap } : {}),
+        limits: {
+          ...(maxTables !== undefined ? { maxTables } : {}),
+          ...(maxConstants !== undefined ? { maxConstants } : {}),
+          ...(maxEntities !== undefined ? { maxEntities } : {}),
+          ...(maxEntryPoints !== undefined ? { maxEntryPoints } : {}),
+        },
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      fs.mkdirSync(path.dirname(absGameplayOutput), { recursive: true });
+      fs.writeFileSync(absGameplayOutput, `${JSON.stringify(report.gameplay, null, 2)}\n`, "utf8");
+      console.log(`Generated rules saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(`Generated gameplay saved: workspace/${formatWorkspacePath(absGameplayOutput)}`);
+      console.log(
+        `Rules: ${report.summary.rules}, data: ${report.summary.data} (entities ${report.summary.entities}, placements ${report.summary.placements}, tables ${report.summary.tables}, constants ${report.summary.constants}, entry points ${report.summary.entryPoints}), confidence H/M/L ${report.summary.highConfidence}/${report.summary.mediumConfidence}/${report.summary.lowConfidence}`,
+      );
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Generate rules failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;
@@ -4465,6 +4595,7 @@ async function main(): Promise<void> {
       let extractAllLinked: M68kLinkedProgram | undefined;
       let extractAllMarkup: unknown;
       let extractAllGameplay: unknown;
+      let extractAllLifted: LiftedProgram | undefined;
       try {
         const agent = new FullReverseAgent({ llm, llmUnavailableReason: reason });
         const result = await agent.reverse(romPath);
@@ -4580,6 +4711,7 @@ async function main(): Promise<void> {
         if (hasGameplay) {
           try {
             const gameplayResult = await new GameplayAnalyzerAgent().analyze(romPath);
+            extractAllGameplay = gameplayResult.asset;
             console.log(`Gameplay data saved: workspace/${formatWorkspacePath(gameplayResult.absolutePath)}`);
             console.log(
               `Gameplay: ${Object.keys(gameplayResult.asset.entities).length} entities, ${gameplayResult.asset.initialState.entities.length} placements, ${gameplayResult.asset.tables.length} table(s), ${gameplayResult.asset.entryPoints.length} entry point(s)`,
@@ -4590,7 +4722,7 @@ async function main(): Promise<void> {
             console.error(`Gameplay failed: ${error instanceof Error ? error.message : String(error)}`);
           }
         } else {
-          console.log("Gameplay: gameplay/logic.data is not defined; skipped");
+          console.log("Gameplay: gameplay/logic.data is not defined; auto-generation will create gameplay.json");
         }
 
         // Этап 13.1: разметка изменяемости (сущности/функции/память/события/хуки)
@@ -4601,10 +4733,18 @@ async function main(): Promise<void> {
           const gameplayAbs = await resolveExtractedOutputPath(
             path.join("extracted", game, "gameplay", "gameplay.json"),
           );
-          let gameplayAsset: unknown;
-          if (fs.existsSync(gameplayAbs) && fs.statSync(gameplayAbs).isFile()) {
+          // Берём только ручной gameplay (из GameplayAnalyzerAgent этого прогона или
+          // отредактированный вручную файл); собственный автогенерат не должен влиять
+          // на markup/lifted/повторную генерацию (идемпотентность повторного extract-all).
+          let gameplayAsset: unknown = extractAllGameplay;
+          if (
+            gameplayAsset === undefined &&
+            fs.existsSync(gameplayAbs) &&
+            fs.statSync(gameplayAbs).isFile()
+          ) {
             try {
-              gameplayAsset = JSON.parse(fs.readFileSync(gameplayAbs, "utf-8")) as unknown;
+              const parsedGameplay = JSON.parse(fs.readFileSync(gameplayAbs, "utf-8")) as unknown;
+              if (!isGeneratedGameplayAsset(parsedGameplay)) gameplayAsset = parsedGameplay;
             } catch (error) {
               console.error(
                 `Mutability markup: gameplay.json parse failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -4647,12 +4787,45 @@ async function main(): Promise<void> {
             lifted,
             path.join("extracted", game, "lifted", "lifted-program.json"),
           );
+          extractAllLifted = lifted;
           console.log(
             `Lifted program saved: workspace/${formatWorkspacePath(written.reportAbs)} (subsystems ${lifted.summary.subsystems}, functions ${lifted.summary.functions}, annotations ${lifted.summary.annotations}, files ${lifted.files.length})`,
           );
         } catch (error) {
           failed = true;
           console.error(`Lift IR failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+
+        // Этап 14.3: автогенерация правил и данных без адаптеров под игру.
+        // Ручные config/gameplay накладываются поверх как явные патчи.
+        try {
+          const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+          const rom = fs.readFileSync(absRom);
+          const generated = generateRules(rom, {
+            game,
+            ...(context.gameConfig !== undefined ? { config: context.gameConfig } : {}),
+            ...(extractAllGameplay !== undefined ? { gameplay: extractAllGameplay } : {}),
+            ...(extractAllMarkup !== undefined ? { markup: extractAllMarkup } : {}),
+            ...(extractAllLifted !== undefined ? { lifted: extractAllLifted } : {}),
+          });
+          const reportPath = await resolveExtractedOutputPath(
+            path.join("extracted", game, "gameplay", "generated-rules.json"),
+          );
+          const gameplayPath = await resolveExtractedOutputPath(
+            path.join("extracted", game, "gameplay", "gameplay.json"),
+          );
+          fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+          fs.writeFileSync(reportPath, `${JSON.stringify(generated, null, 2)}\n`, "utf8");
+          fs.writeFileSync(gameplayPath, `${JSON.stringify(generated.gameplay, null, 2)}\n`, "utf8");
+          extractAllGameplay = generated.gameplay;
+          console.log(`Generated rules saved: workspace/${formatWorkspacePath(reportPath)}`);
+          console.log(
+            `Generated gameplay: ${Object.keys(generated.gameplay.entities).length} entities, ${generated.gameplay.initialState.entities.length} placements, ${generated.gameplay.tables.length} table(s), ${generated.gameplay.constants ? Object.keys(generated.gameplay.constants).length : 0} constant(s), ${generated.gameplay.entryPoints.length} entry point(s), confidence H/M/L ${generated.summary.highConfidence}/${generated.summary.mediumConfidence}/${generated.summary.lowConfidence}`,
+          );
+          for (const warning of generated.warnings) console.log(`Warning: ${warning}`);
+        } catch (error) {
+          failed = true;
+          console.error(`Generate rules failed: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         try {

@@ -4,6 +4,7 @@ import * as path from "path";
 import { spawnSync } from "child_process";
 import { makeTmpWorkspace, hasRadare2, ENTRY_POINT } from "./helpers/fixture-rom.js";
 import { parseLiftedProgramJson } from "@ai-gen-reverser/contracts/lifted-program.js";
+import { parseGeneratedRulesJson } from "@ai-gen-reverser/contracts/generated-rules.js";
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
@@ -158,6 +159,27 @@ describe("CLI smoke: extract-all / play", () => {
     expect(coreManifest.functions[0].entryAddress).toBe(ENTRY_POINT);
     expect(fs.existsSync(path.join(base, "core", coreManifest.functions[0].wasmFile))).toBe(true);
     expect(run.stdout).toContain("Lifted program saved: workspace/extracted/test-all/lifted/lifted-program.json");
+    expect(run.stdout).toContain("Generated rules saved: workspace/extracted/test-all/gameplay/generated-rules.json");
+    const generatedReportPath = path.join(base, "gameplay", "generated-rules.json");
+    const generatedGameplayPath = path.join(base, "gameplay", "gameplay.json");
+    expect(fs.existsSync(generatedReportPath)).toBe(true);
+    expect(fs.existsSync(generatedGameplayPath)).toBe(true);
+    const generated = parseGeneratedRulesJson(fs.readFileSync(generatedReportPath, "utf-8"));
+    expect(generated.game).toBe("test-all");
+    expect(generated.gameplay.entities.player.faction).toBe("player");
+    expect(generated.rules.some((rule) => rule.kind === "subsystem")).toBe(true);
+    expect(JSON.parse(fs.readFileSync(generatedGameplayPath, "utf-8"))).toEqual(generated.gameplay);
+    const firstGeneratedJson = fs.readFileSync(generatedReportPath, "utf-8");
+    const repeat = spawnSync(process.execPath, [distEntry, "extract-all", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(repeat.status).toBe(1);
+    expect(repeat.stderr).toContain("Extract all completed with errors");
+    // Повторный extract-all идемпотентен: собственный автогенерат не становится ручным патчем.
+    expect(fs.readFileSync(generatedReportPath, "utf-8")).toBe(firstGeneratedJson);
+    expect(fs.readFileSync(generatedGameplayPath, "utf-8")).toBe(JSON.stringify(generated.gameplay, null, 2) + "\n");
     const liftedPath = path.join(base, "lifted", "lifted-program.json");
     expect(fs.existsSync(liftedPath)).toBe(true);
     const lifted = parseLiftedProgramJson(fs.readFileSync(liftedPath, "utf-8"));

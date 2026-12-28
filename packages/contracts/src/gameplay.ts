@@ -290,6 +290,16 @@ export interface GameplayAssetRules {
   defeatCondition?: string;
 }
 
+/** Этап 14.3: происхождение автогенерированного gameplay.json (для идемпотентного повтора). */
+export const gameplayProvenanceSchema = z
+  .object({
+    format: z.literal("generated-rules"),
+    generatorVersion: z.string().min(1).max(64),
+    gameplayHash: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+export type GameplayProvenance = z.output<typeof gameplayProvenanceSchema>;
+
 /** Этап 7.5: валидируемый JSON-ассет данных игры (extracted/<game>/gameplay/gameplay.json). */
 export interface GameplayAsset {
   schemaVersion: 1;
@@ -306,6 +316,8 @@ export interface GameplayAsset {
   constants: Record<string, number>;
   entryPoints: GameplayEntryPoint[];
   warnings: string[];
+  /** Этап 14.3: метка автогенерации; не влияет на Runtime, используется генератором для идемпотентности. */
+  provenance?: GameplayProvenance;
 }
 
 function formatAddress(value: number): string {
@@ -375,6 +387,7 @@ export const gameplayAssetSchema = z.object({
     }),
   ),
   warnings: z.array(z.string()),
+  provenance: gameplayProvenanceSchema.optional(),
 });
 
 export interface BuildGameplayAssetInput {

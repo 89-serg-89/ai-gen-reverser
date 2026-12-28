@@ -22,8 +22,6 @@ import {
   type GameSliceDefinition,
 } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 import { createGameDemoScript, createGameSlice } from "@ai-gen-reverser/studio/games/index.js";
-import { createDuneSlice } from "@ai-gen-reverser/studio/games/dune/index.js";
-import { DUNE_DEMO_SCRIPT } from "@ai-gen-reverser/studio/games/dune/demo.js";
 import { createGenericSlice } from "@ai-gen-reverser/studio/games/generic.js";
 import {
   INPUT_A,
@@ -496,11 +494,20 @@ describe("игровой слой ремейка: состояния, сущно
   });
 });
 
-describe("адаптеры игр: Dune и обобщённый (Этап 7.6)", () => {
-  it("адаптер Dune собирает срез из gameplay/пака и проходит демо-реплей до победы", () => {
+const DEMO_SCRIPT = [
+  { frames: 2, input: 0 },
+  { frames: 1, input: INPUT_START },
+  { frames: 1, input: 0 },
+  { frames: 1, input: INPUT_START },
+  { frames: 2, input: 0 },
+  { frames: 300, input: INPUT_RIGHT | INPUT_A },
+] as const;
+
+describe("обобщённый адаптер без привязки к игре (Этап 7.6 / 14.3)", () => {
+  it("createGameSlice собирает срез из gameplay/пака для любого id и проходит демо-реплей до победы", () => {
     const pack = dunePack();
     const gameplay = parseGameplayAssetJson(JSON.stringify(duneGameplay()));
-    const slice = createDuneSlice({ pack, gameplay });
+    const slice = createGameSlice({ pack, gameplay });
     expect(slice.game).toBe("dune");
     expect(slice.title).toBe("Dune Remake Test");
     expect(slice.playerType).toBe("missile");
@@ -509,18 +516,17 @@ describe("адаптеры игр: Dune и обобщённый (Этап 7.6)",
     expect(slice.initialEntities.map((entity) => entity.id)).toEqual(["player", "raider-1", "raider-2"]);
     expect(slice.rules.victory).toBe("defeatEnemies");
     expect(slice.rules.defeat).toEqual(expect.arrayContaining(["playerDead", "timeout"]));
-    expect(slice.audio).toMatchObject({
-      titleMusic: "mainTheme",
-      menuMusic: "mainTheme",
-      levelMusic: "mainTheme",
-      startSfx: "missionSelect",
-      victorySfx: "titleCue",
-    });
+    expect(slice.audio).toMatchObject({ titleMusic: "mainTheme" });
+    expect(slice.audio?.menuMusic).toBeUndefined();
+    expect(slice.audio?.levelMusic).toBeUndefined();
+    expect(slice.audio?.startSfx).toBeUndefined();
+    expect(slice.audio?.victorySfx).toBeUndefined();
+    // Никаких ветвлений по id игры: тот же набор правил/данных даёт тот же срез.
     expect(createGameSlice({ pack, gameplay }).playerType).toBe("missile");
-    expect(createGameDemoScript("dune")).toBe(DUNE_DEMO_SCRIPT);
+    expect(createGameDemoScript("dune")).toBe(createGameDemoScript("other-game"));
 
     const runtime = new GameRuntime(slice);
-    const result = runGameReplay(runtime, DUNE_DEMO_SCRIPT, { stopOnTerminal: true });
+    const result = runGameReplay(runtime, DEMO_SCRIPT, { stopOnTerminal: true });
     expect(result.snapshot.phase).toBe("victory");
     expect(result.stoppedEarly).toBe(true);
     expect(result.snapshot.enemiesLeft).toBe(0);
@@ -529,23 +535,20 @@ describe("адаптеры игр: Dune и обобщённый (Этап 7.6)",
       event.type === "sfx" || event.type === "music" ? `${event.type}:${event.id}` : event.type,
     );
     expect(eventTypes).toContain("music:mainTheme");
-    expect(eventTypes).toContain("sfx:missionSelect");
-    expect(eventTypes).toContain("sfx:titleCue");
+    expect(eventTypes.some((event) => event.startsWith("sfx:"))).toBe(false);
     expect(result.events.some((event) => event.type === "victory")).toBe(true);
 
     // Повторный прогон детерминирован.
-    const second = runGameReplay(new GameRuntime(slice), DUNE_DEMO_SCRIPT, { stopOnTerminal: true });
+    const second = runGameReplay(new GameRuntime(slice), DEMO_SCRIPT, { stopOnTerminal: true });
     expect(second.snapshot).toEqual(result.snapshot);
     expect(second.steps).toBe(result.steps);
   });
 
-  it("адаптер Dune добирает fallback-сущности/позиции и умеет проиграть при контакте", () => {
+  it("обобщённый адаптер умеет проиграть при контакте и не подмешивает fallback-сущности", () => {
     const pack = dunePack();
-    // Без gameplay: fallback-сущности и позиции, всё равно можно играть.
-    const fallback = createDuneSlice({ pack, gameplay: null });
-    expect(fallback.entities.missile.faction).toBe("player");
-    expect(fallback.initialEntities).toHaveLength(3);
-    expect(fallback.rules.victory).toBe("defeatEnemies");
+    const withoutGameplay = createGameSlice({ pack, gameplay: null });
+    expect(Object.keys(withoutGameplay.entities)).toEqual([]);
+    expect(withoutGameplay.initialEntities).toEqual([]);
 
     // Кастомный gameplay: игрок с 1 hp и враг вплотную → поражение.
     const lethal = buildGameplayAsset({
@@ -574,7 +577,7 @@ describe("адаптеры игр: Dune и обобщённый (Этап 7.6)",
         rules: { player: "missile" },
       },
     });
-    const runtime = new GameRuntime(createDuneSlice({ pack, gameplay: lethal }));
+    const runtime = new GameRuntime(createGameSlice({ pack, gameplay: lethal }));
     enterMission(runtime);
     const result = runtime.step(1 / 60, 0);
     expect(result.phase).toBe("gameOver");

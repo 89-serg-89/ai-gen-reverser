@@ -38,7 +38,7 @@ import { assembleRemakePack } from "@ai-gen-reverser/builder/remake-assemble.js"
 import { bundleRemakeRuntime } from "@ai-gen-reverser/builder/remake-build.js";
 import { normalizeRemakeHookSource } from "@ai-gen-reverser/builder/remake-mods-bundle.js";
 import { recordGameReplay, compareReplayTraces } from "@ai-gen-reverser/studio/validation.js";
-import { createDuneSlice } from "@ai-gen-reverser/studio/games/dune/index.js";
+import { createGameSlice } from "@ai-gen-reverser/studio/games/index.js";
 import {
   buildSyntheticRemakeFixture,
   SYNTHETIC_DEMO_SCRIPT,
@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 function makeSlice(fixture: SyntheticRemakeFixture) {
-  return createDuneSlice({
+  return createGameSlice({
     pack: fixture.pack,
     gameplay: fixture.gameplay,
     levelAssets: new Map([[fixture.level.id, fixture.level]]),
