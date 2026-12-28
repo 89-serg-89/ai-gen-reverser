@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 27 |
-| тесты | 17 |
-| улучшение | 14 |
+| hardening | 29 |
+| тесты | 18 |
+| улучшение | 16 |
 | доки | 13 |
-| **Всего** | **105** |
+| **Всего** | **110** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -77,7 +77,6 @@
 | TD-31 | дефект | `services/builder/src/remake-export.ts`, `knowledge/patches-rebase.md` | После неудачного auto-rebase старая `base.json` восстанавливается, но ассеты новой базы уже записаны в `base/`, старые удалены — каталог внутренне несогласован (старая метадата + новые байты); док пишет только о сохранении `base.json`. | [audit-094736](process/audit-opencode-20261228-094736.md) P2-1/P2-3 |
 | TD-32 | дефект | `services/builder/src/remake-export.ts` | Битая/нечитаемая старая `base.json` молча обнуляет `previousBasePack`/`previousBaseBytes` (`catch {}` без warning), отключая перенос целей. | [audit-094736](process/audit-opencode-20261228-094736.md) P2-4 |
 | TD-33 | улучшение | `src/index.ts`, `services/studio/src/studio-routes.ts`, `knowledge/patches-rebase.md` | Ручной rebase (CLI и `POST /studio/<game>/api/rebase`) не передаёт `previousBase` — перенос целей по старому имени/адресу после подмены базы недоступен; в доке ограничение не распространено на HTTP-маршрут. | [audit-094736](process/audit-opencode-20261228-094736.md) P2-5 |
-| TD-34 | hardening | `src/index.ts` | CLI `rebase-project` пишет `project.json` напрямую `fs.writeFileSync` без temp+rename (не атомарно). | [audit-094736](process/audit-opencode-20261228-094736.md) P2-6 |
 | TD-35 | тесты | `tests/patches-rebase.test.ts`, `tests/base-project-export.test.ts` | Нет тестов на предсуществующий неразрешённый конфликт слоёв (`warnings`, а не `conflicts`), неоднозначный `resolution`, retry после конфликта с проверкой реального переноса цели по `previousBase`. | [audit-094736](process/audit-opencode-20261228-094736.md) (повторная проверка P2-2) |
 
 ## Автоподъём IR, миграция, generated-rules, semantic-coverage
@@ -132,7 +131,6 @@
 | TD-71 | дефект | `services/extractor/src/oracle/corpus.ts` | `artifacts.oracle: true` при `compareOracle: false` молча ничего не делает — нет ошибки/warning при несовместимой комбинации. | [audit-9.7](process/audit-9.7.md) P2-5 |
 | TD-72 | дефект | `packages/runtime/src/core/hle-genesis.ts` | `HleTimerController.advance` бросает `timer advance exceeded safety limit` на валидном большом `delta` с `periodCycles: 1`; лимит не задокументирован. | [audit-1502](process/audit-opencode-20261224-1502.md) P2-2 |
 | TD-73 | дефект | `services/extractor/src/core/data-map.ts` | При `elementCountOverride` без динамических адресов чтение идёт с шагом `recordStride` без ограничения `endAddress`/`rom.length`; `decodeTableValue` (`null -> 0`) даёт расхождение `valuesPreview`/`byteLength`/`endAddress`. | [audit-182739](process/audit-opencode-20261223-182739.md) P2-4 |
-| TD-74 | дефект | `src/index.ts` | Сортировка обхода `workspace/roms` через `localeCompare` делает порядок `entries[]` и суффиксы `makeUniqueId` зависимыми от локали/ICU. | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 |
 | TD-75 | дефект | `services/extractor/src/core/corpus-metrics.ts` | Входная проверка `runCorpusMetrics` не валидирует пустые `title`/`romPath` — ошибка всплывает поздно как `internal corpus metrics report validation failed`. | [audit-115900](process/audit-opencode-20261224-115900.md) P2-2 |
 | TD-76 | дефект | `services/extractor/src/core/m68k-linked-core.ts` | `compileLinkedCore` объявляет `LinkedCoreError`, но ошибки `linkM68kProgram` (`M68kLinkerError`, не наследник) пробрасываются без обёртки. | [audit-1409](process/audit-opencode-20261224-1409.md) P2-4 |
 | TD-77 | hardening | `services/extractor/src/oracle/corpus.ts` | `runCorpus`/`writeArtifacts` не проверяют `artifacts.dir` через path-guard/realpath на уровне API и пишут по symlink-цели; защита держится только на CLI. | [audit-9.7](process/audit-9.7.md) P2-1 |
@@ -170,8 +168,22 @@
 | TD-104 | hardening | `services/builder/src/remake-export.ts` | Запись core-ассетов не атомарна и I/O-ошибка маскируется как `invalid exact-core artifact ...; skipped`; частично записанный файл не откатывается (очистка только по `extraBaseAssets`). | [audit-1608](process/audit-opencode-20261224-1608.md) P2-2 |
 | TD-105 | тесты | `tests/boundaries.test.ts` | Границы оракула проверяют `extractor`/workspace-пакеты и lock, но не корневой `package.json`, `Dockerfile`, `dist/web`/Remake Pack и не allowlist лицензий зависимостей. | [audit-1732](process/audit-opencode-20261222-1732.md) P2-5 |
 
+## Очередь «обработать всё» (15.1)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-106 | hardening | `src/index.ts` | `isCacheOutputValid` для `remake` проверяет ключевые выходы и ассеты `pack.json`, но не `remake/base/base.json` и файлы `remake/base/...`: их удаление не инвалидирует кэш. Условие активации: ручное удаление/повреждение base-ассетов после успешного прогона. | ревью 15.1 (P2-3) |
+| TD-107 | тесты | `tests/process-queue.test.ts` | Нет реального CLI-сценария `SIGINT`/`SIGTERM` (kill дочернего процесса, сохранение `pending` в отчёте/кэше); движковый `AbortSignal` покрыт юнит-тестом. | ревью 15.1 (P2-4) |
+| TD-108 | дефект | `src/index.ts` | У дочерней задачи очереди (`runQueueChild` для `recompile --link`/`extract-all`) нет таймаута: зависший процесс навсегда занимает слот пула `jobs` (доступен только ручной Ctrl+C); `child.kill()` не убивает внучатые процессы (например, r2). | аудит 15.1 (P2-2), security-190348 (P2-4) |
+| TD-109 | улучшение | `services/extractor/src/core/process-queue.ts` | `discoverProcessQueueInputs` читает байты всех найденных ROM в память до запуска задач независимо от `jobs`; для больших корпусов — ленивое чтение/хэширование по мере слотов. | аудит 15.1 (P2-3) |
+| TD-110 | улучшение | `services/studio/src/{studio-workspace,studio-routes,server}.ts`, `services/builder/src/{remake-export,project-export}.ts` | Остались `localeCompare`-сортировки вне `src/index.ts` (зависимость порядка от ICU/локали) — унифицировать с детерминированным `compareNames` из `core/game-identity.ts`/локальным компаратором. | аудит 15.1 (P2-5) |
+| TD-111 | hardening | `src/index.ts`, `services/extractor/src/core/process-queue.ts` | Нет лимитов размера на чтение `cache.json`/`linked-core.json`/`exact-core.json`/`pack.json`/`games-configs/*.json` до валидации и на число записей discovery; `stat.size`→`readFile` в discovery имеет TOCTOU. Условие активации: повреждённые/подменённые локальные файлы или очень большой корпус. | security-190348 (P2-2) |
+| TD-112 | hardening | `src/index.ts` | `writeFileAtomic` проверяет symlink цели до записи, но не перепроверяет realpath предков в момент `rename` (TOCTOU между стартом и `persist`). | security-190348 (P2-3) |
+
 ## Закрытые записи (архив)
 
 | ID | Источник | Итог |
 | --- | --- | --- |
+| TD-34 | [audit-094736](process/audit-opencode-20261228-094736.md) P2-6 | Закрыто в 15.1: `rebase-project` пишет `project.json` через `writeFileAtomic` (temp с `randomUUID` + `rename`, отказ перезаписывать symlink/не-файл). |
+| TD-74 | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 | Закрыто в 15.1: обход `workspace/roms` в CLI (`corpus`, `corpus-metrics`) сортируется по кодовым точкам вместо `localeCompare`; новая очередь `process-queue` использует тот же детерминированный порядок. |
 | — | — | P2 из отчётов, которые к HEAD `2ab6386` уже исправлены последующими шагами или потеряли смысл после смены архитектуры (например, P2 шагов 13.6 и 13.7, P1 15.0b про MCP-тесты в `npm test`), в реестр не заносятся — их история остаётся в `docs/process/` и `docs/history.md`. При закрытии записи из таблиц выше переносить сюда одной строкой: `ID`, источник, итог. |

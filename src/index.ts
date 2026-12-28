@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { execFile } from "child_process";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -22,6 +23,8 @@ import { createOptionalLLM } from "@ai-gen-reverser/extractor/core/llm-provider.
 import { formatKnowledgeMatches, searchKnowledge } from "@ai-gen-reverser/extractor/core/knowledge.js";
 import { getWorkspaceRoot, isInside, resolveExistingInsideWorkspace, resolveExtractedOutputPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 import { parseBasePack } from "@ai-gen-reverser/contracts/base-pack.js";
+import { parseExactCoreArtifactJson } from "@ai-gen-reverser/contracts/exact-core.js";
+import { parseRemakePackJson } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { parseProjectJson } from "@ai-gen-reverser/contracts/project.js";
 import { rebaseProjectToBaseDetailed } from "@ai-gen-reverser/studio/project-session.js";
 import { toSnakeCase } from "@ai-gen-reverser/extractor/core/text.js";
@@ -90,6 +93,27 @@ import {
   parseSemanticCoverageJson,
   stringifySemanticCoverage,
 } from "@ai-gen-reverser/contracts/semantic-coverage.js";
+import {
+  PROCESS_QUEUE_MAX_JOBS,
+  PROCESS_QUEUE_PIPELINE_VERSION,
+  createEmptyProcessQueueCache,
+  parseProcessQueueCacheJson,
+  stringifyProcessQueueCache,
+  stringifyProcessQueueReport,
+  type ProcessQueueCache,
+  type ProcessQueueCacheRecord,
+  type ProcessQueueMode,
+  type ProcessQueueReport,
+} from "@ai-gen-reverser/contracts/process-queue.js";
+import {
+  discoverProcessQueueInputs,
+  runProcessQueue,
+  type ProcessQueueInputEntry,
+} from "@ai-gen-reverser/extractor/core/process-queue.js";
+import {
+  loadGameConfigEntries,
+  resolveGameIdentityForRom,
+} from "@ai-gen-reverser/extractor/core/game-identity.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import {
@@ -107,7 +131,11 @@ import {
   type NativeCoreCompileResult,
   type NativeCoreFunctionRequest,
 } from "@ai-gen-reverser/extractor/core/m68k-native-core.js";
-import { compileLinkedCore, type LinkedCoreCompileResult } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
+import {
+  compileLinkedCore,
+  parseLinkedCoreManifestJson,
+  type LinkedCoreCompileResult,
+} from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { buildExactCoreArtifact } from "@ai-gen-reverser/extractor/core/exact-core.js";
 import { loadM68kWasmModule } from "@ai-gen-reverser/extractor/core/m68k-wasm-backend.js";
 import { createM68kHleCoreFromWasm, runM68kHle } from "@ai-gen-reverser/extractor/core/m68k-hle-runtime.js";
@@ -137,6 +165,7 @@ const KNOWN_COMMANDS = new Set([
   "extract-data-table",
   "full-reverse",
   "extract-all",
+  "process-all",
   "extract-palette",
   "analyze-function",
   "search-knowledge",
@@ -573,6 +602,365 @@ function runBuildWebScript(repoRoot: string, game: string): Promise<{ code: numb
   });
 }
 
+async function resolveQueueJsonPath(rawPath: string, label: string): Promise<string> {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) throw new Error(`${label} must be a non-empty path`);
+  const trimmed = rawPath.trim();
+  const abs = await resolveExtractedOutputPath(trimmed);
+  if (!/\.json$/i.test(abs)) throw new Error(`${label} must end with .json: ${trimmed}`);
+  try {
+    const stat = await fs.promises.lstat(abs);
+    if (stat.isSymbolicLink()) throw new Error(`${label} must not be a symlink: ${trimmed}`);
+    if (!stat.isFile()) throw new Error(`${label} must be a regular file: ${trimmed}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return abs;
+}
+
+function canonicalizeQueuePath(target: string): string {
+  const canonical = canonicalizePathSync(path.resolve(target));
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+async function writeFileAtomic(targetAbs: string, content: string): Promise<void> {
+  await fs.promises.mkdir(path.dirname(targetAbs), { recursive: true });
+  try {
+    const stat = await fs.promises.lstat(targetAbs);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`refusing to overwrite non-regular file: ${path.basename(targetAbs)}`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const tmp = path.join(
+    path.dirname(targetAbs),
+    `.${path.basename(targetAbs)}.tmp-${process.pid}-${crypto.randomUUID()}`,
+  );
+  try {
+    await fs.promises.writeFile(tmp, content, "utf8");
+    await fs.promises.rename(tmp, targetAbs);
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+function runQueueChild(
+  args: string[],
+  signal?: AbortSignal,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [fileURLToPath(import.meta.url), ...args],
+      { cwd: process.cwd(), env: process.env, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        const rawCode = error ? (error as NodeJS.ErrnoException & { code?: unknown }).code : 0;
+        const code = error ? (typeof rawCode === "number" ? rawCode : 1) : 0;
+        resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+      },
+    );
+    const onAbort = (): void => {
+      try {
+        child.kill();
+      } catch {
+        // процесс уже завершился
+      }
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+function sanitizeQueueMessage(message: string, workspaceRoot: string): string {
+  let text = message;
+  const redactions = new Set<string>([
+    workspaceRoot,
+    canonicalizePathSync(workspaceRoot),
+    process.cwd(),
+    canonicalizePathSync(process.cwd()),
+  ]);
+  for (const root of [...redactions].sort((a, b) => b.length - a.length)) {
+    if (typeof root === "string" && root.length > 0) text = text.split(root).join("workspace");
+  }
+  text = text.replace(/[A-Za-z]:\\[^\s"'<>|]+/g, "<path>");
+  text = text.replace(/(^|[\s"'(=])\/(?:[^\s"'<>|/]+\/)+[^\s"'<>|)]*/g, "$1<path>");
+  text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ").trim();
+  if (text.length === 0) text = "unknown error";
+  return text.length > 1024 ? `${text.slice(0, 1021)}...` : text;
+}
+
+function queueChildFailure(
+  context: string,
+  result: { code: number; stdout: string; stderr: string },
+  workspaceRoot: string,
+): string {
+  const combined = result.stderr.trim().length > 0 ? result.stderr.trim() : result.stdout.trim();
+  const tail = combined
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(-4)
+    .join(" | ")
+    .slice(-800);
+  return sanitizeQueueMessage(`${context} exited with code ${result.code}${tail ? `: ${tail}` : ""}`, workspaceRoot);
+}
+
+async function assertQueueOutputFiles(outputs: readonly string[]): Promise<void> {
+  for (const output of outputs) {
+    const abs = await resolveExtractedOutputPath(output);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.lstat(abs);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`expected output is missing: ${output}`);
+      throw error;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`expected output is not a regular file: ${output}`);
+  }
+}
+
+function defaultQueueJobs(): number {
+  const available = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  return Math.max(1, Math.min(4, Math.max(1, available - 1)));
+}
+
+async function runProcessAllCommand(): Promise<void> {
+  try {
+    const args = process.argv.slice(3);
+    let mode: ProcessQueueMode = "remake";
+    let jobsArg: number | undefined;
+    let scan = true;
+    let force = false;
+    let dryRun = false;
+    let outputPath: string | undefined;
+    let cachePath: string | undefined;
+    const romArgs: string[] = [];
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--no-scan") {
+        scan = false;
+      } else if (arg === "--force") {
+        force = true;
+      } else if (arg === "--dry-run") {
+        dryRun = true;
+      } else if (arg === "--mode" || arg === "--jobs" || arg === "--rom" || arg === "--output" || arg === "--cache") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+        const trimmed = value.trim();
+        if (arg === "--mode") {
+          if (trimmed !== "exact" && trimmed !== "remake") throw new Error("--mode must be 'exact' or 'remake'");
+          mode = trimmed;
+        } else if (arg === "--jobs") {
+          if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > PROCESS_QUEUE_MAX_JOBS) {
+            throw new Error(`--jobs must be an integer in 1..${PROCESS_QUEUE_MAX_JOBS}`);
+          }
+          jobsArg = Number(trimmed);
+        } else if (arg === "--rom") {
+          romArgs.push(trimmed);
+        } else if (arg === "--output") {
+          if (outputPath !== undefined) throw new Error("--output specified more than once");
+          outputPath = trimmed;
+        } else {
+          if (cachePath !== undefined) throw new Error("--cache specified more than once");
+          cachePath = trimmed;
+        }
+      } else if (arg.startsWith("--")) {
+        throw new Error(`unknown option ${arg}`);
+      } else {
+        throw new Error(`unexpected argument ${arg}`);
+      }
+    }
+
+    const workspaceRoot = getWorkspaceRoot();
+    const jobs = jobsArg ?? defaultQueueJobs();
+    const inputs = await discoverProcessQueueInputs({ workspaceRoot, scan, romPaths: romArgs });
+    if (inputs.length === 0) {
+      throw new Error("no ROM files found (put ROMs in workspace/roms or pass --rom <path>)");
+    }
+    const cacheAbs = await resolveQueueJsonPath(cachePath ?? "extracted/queue/cache.json", "cache path");
+    const reportAbs = await resolveQueueJsonPath(outputPath ?? "extracted/queue/report.json", "output path");
+    if (canonicalizeQueuePath(cacheAbs) === canonicalizeQueuePath(reportAbs)) {
+      throw new Error("--output and --cache must point to different files");
+    }
+
+    let cache: ProcessQueueCache = createEmptyProcessQueueCache();
+    let cacheRaw: string | undefined;
+    try {
+      cacheRaw = await fs.promises.readFile(cacheAbs, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (cacheRaw !== undefined) {
+      const loadedCache = parseProcessQueueCacheJson(cacheRaw);
+      if (loadedCache.pipelineVersion !== PROCESS_QUEUE_PIPELINE_VERSION) {
+        console.warn(
+          `Process queue: cache pipelineVersion ${loadedCache.pipelineVersion} differs from ${PROCESS_QUEUE_PIPELINE_VERSION}; ignoring old cache`,
+        );
+        cache = createEmptyProcessQueueCache();
+      } else {
+        cache = loadedCache;
+      }
+    }
+
+    const configEntries = await loadGameConfigEntries(workspaceRoot);
+    const persist = async (snapshot: { report: ProcessQueueReport; cache: ProcessQueueCache }): Promise<void> => {
+      await writeFileAtomic(cacheAbs, stringifyProcessQueueCache(snapshot.cache));
+      await writeFileAtomic(reportAbs, stringifyProcessQueueReport(snapshot.report));
+    };
+
+    const controller = new AbortController();
+    const onSignal = (): void => {
+      if (controller.signal.aborted) return;
+      console.error("Process queue: interrupt received; stopping and terminating running tasks (rerun to continue)");
+      controller.abort();
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    let result;
+    try {
+      result = await runProcessQueue(
+        {
+          mode,
+          jobs,
+          force,
+          dryRun,
+          entries: inputs,
+          cache,
+          signal: controller.signal,
+        },
+        {
+          resolveGame: async (entry: ProcessQueueInputEntry): Promise<string> => {
+            if (!entry.rom) throw new Error("ROM bytes are unavailable");
+            const absRom = path.join(workspaceRoot, ...entry.romPath.split("/"));
+            const identity = await resolveGameIdentityForRom({
+              romBytes: entry.rom,
+              absRomPath: absRom,
+              workspaceRoot,
+              configEntries,
+            });
+            return identity.game;
+          },
+          runTask: async (entry, ctx) => {
+            let absRom: string;
+            try {
+              absRom = await resolveExistingInsideWorkspace(
+                path.join(workspaceRoot, ...entry.romPath.split("/")),
+                "ROM path",
+              );
+            } catch (error) {
+              throw new Error(
+                sanitizeQueueMessage(error instanceof Error ? error.message : String(error), workspaceRoot),
+              );
+            }
+            const outputPrefix = `extracted/${ctx.game}`;
+            const coreOutputs = [
+              `${outputPrefix}/core/exact-core.json`,
+              `${outputPrefix}/core/linked-core.json`,
+              `${outputPrefix}/core/program.linked.json`,
+              `${outputPrefix}/core/program.linked.ts`,
+              `${outputPrefix}/core/program.linked.wasm`,
+              `${outputPrefix}/core/program.linked.rom`,
+            ];
+            if (ctx.mode === "exact") {
+              const child = await runQueueChild(
+                ["recompile", absRom, "--link", "--output", `${outputPrefix}/core`],
+                ctx.signal,
+              );
+              if (child.code !== 0) throw new Error(queueChildFailure("recompile --link", child, workspaceRoot));
+              await assertQueueOutputFiles(coreOutputs);
+              return { game: ctx.game, outputs: coreOutputs };
+            }
+            const child = await runQueueChild(["extract-all", absRom], ctx.signal);
+            if (child.code !== 0) throw new Error(queueChildFailure("extract-all", child, workspaceRoot));
+            const outputs = [
+              ...coreOutputs,
+              `${outputPrefix}/remake/pack.json`,
+              `${outputPrefix}/manifest.json`,
+              `${outputPrefix}/lifted/lifted-program.json`,
+              `${outputPrefix}/gameplay/generated-rules.json`,
+              `${outputPrefix}/analysis/mutability_markup.json`,
+            ];
+            await assertQueueOutputFiles(outputs);
+            return { game: ctx.game, outputs };
+          },
+          isCacheOutputValid: async (record: ProcessQueueCacheRecord): Promise<boolean> => {
+            try {
+              for (const output of record.outputs) {
+                const abs = await resolveExtractedOutputPath(output);
+                const stat = await fs.promises.lstat(abs);
+                if (stat.isSymbolicLink() || !stat.isFile()) return false;
+              }
+              const linkedOutput = record.outputs.find((output) => output.endsWith("/core/linked-core.json"));
+              const exactOutput = record.outputs.find((output) => output.endsWith("/core/exact-core.json"));
+              if (linkedOutput === undefined || exactOutput === undefined) return false;
+              const linked = parseLinkedCoreManifestJson(
+                await fs.promises.readFile(await resolveExtractedOutputPath(linkedOutput), "utf8"),
+              );
+              if (linked.rom.sha256 !== record.romSha256) return false;
+              const exact = parseExactCoreArtifactJson(
+                await fs.promises.readFile(await resolveExtractedOutputPath(exactOutput), "utf8"),
+              );
+              if (exact.linkedCore.contentHash !== linked.contentHash) return false;
+              if (exact.files.romImage?.sha256 !== record.romSha256) return false;
+              if (record.mode === "remake") {
+                const packOutput = record.outputs.find((output) => output.endsWith("/remake/pack.json"));
+                if (packOutput === undefined) return false;
+                const pack = parseRemakePackJson(
+                  await fs.promises.readFile(await resolveExtractedOutputPath(packOutput), "utf8"),
+                );
+                if (pack.game !== record.game) return false;
+                for (const asset of pack.assets) {
+                  const assetAbs = await resolveExtractedOutputPath(`extracted/${record.game}/remake/${asset.path}`);
+                  const stat = await fs.promises.lstat(assetAbs);
+                  if (stat.isSymbolicLink() || !stat.isFile()) return false;
+                }
+              }
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          onProgress: persist,
+        },
+      );
+    } finally {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    }
+    await persist(result);
+
+    const summary = result.report.summary;
+    console.log(
+      `Process queue (${mode}${dryRun ? ", dry-run" : ""}, jobs=${jobs}): total ${summary.total}, done ${summary.done}, cached ${summary.cached}, duplicate ${summary.duplicate}, failed ${summary.failed}, pending ${summary.pending}`,
+    );
+    for (const entry of result.report.entries) {
+      const target = entry.game ? ` -> ${entry.game}` : "";
+      if (entry.status === "failed") console.log(`  FAILED ${entry.id}${target}: ${entry.error}`);
+      else console.log(`  ${entry.status.toUpperCase()} ${entry.id}${target}`);
+    }
+    console.log(`Queue report: workspace/${formatWorkspacePath(reportAbs)}`);
+    console.log(`Queue cache: workspace/${formatWorkspacePath(cacheAbs)}`);
+    if (summary.failed > 0 || (!dryRun && summary.pending > 0)) {
+      console.error(
+        `Process queue completed with errors${summary.pending > 0 && !dryRun ? " (interrupted; rerun to continue)" : ""}`,
+      );
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    console.error(
+      `Process queue failed: ${sanitizeQueueMessage(
+        error instanceof Error ? error.message : String(error),
+        getWorkspaceRoot(),
+      )}`,
+    );
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   messageBus.log("Main", "info", `AI Genesis Reverser started. Command: ${command}`);
 
@@ -585,6 +973,11 @@ async function main(): Promise<void> {
     console.error(`Unknown command: ${command}`);
     printUsage();
     process.exit(1);
+  }
+
+  if (command === "process-all") {
+    await runProcessAllCommand();
+    return;
   }
 
   if (command === "search-knowledge") {
@@ -782,7 +1175,7 @@ async function main(): Promise<void> {
         const walk = (dir: string): string[] => {
           if (!fs.existsSync(dir)) return [];
           const found: string[] = [];
-          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           for (const child of children) {
             if (child.name.startsWith(".")) continue;
             const full = path.join(dir, child.name);
@@ -1094,7 +1487,7 @@ async function main(): Promise<void> {
         const walk = (dir: string): string[] => {
           if (!fs.existsSync(dir)) return [];
           const found: string[] = [];
-          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           for (const child of children) {
             if (child.name.startsWith(".")) continue;
             const full = path.join(dir, child.name);
@@ -3387,7 +3780,7 @@ async function main(): Promise<void> {
       } else {
         const targetRel = path.relative(workspaceRoot, resolvedProjectAbs).split(path.sep).join("/");
         await resolveExtractedOutputPath(resolvedProjectAbs);
-        fs.writeFileSync(resolvedProjectAbs, `${JSON.stringify(result.project, null, 2)}\n`, "utf-8");
+        await writeFileAtomic(resolvedProjectAbs, `${JSON.stringify(result.project, null, 2)}\n`);
         console.log(`Project: workspace/${targetRel}`);
         console.log("Rebase completed");
       }

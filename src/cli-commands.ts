@@ -45,6 +45,25 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     examples: [`extract-all ${ROM_EXAMPLE}`],
   },
   {
+    name: "process-all",
+    usage:
+      "process-all [--mode exact|remake] [--jobs n] [--no-scan] [--rom <path>]... [--force] [--dry-run] [--output <path>] [--cache <path>]",
+    summary: "Очередь «обработать всё»: все ROM из workspace/roms с кэшем по хэшу, параллельностью и продолжением после прерывания",
+    group: "start",
+    details: [
+      "Режимы: `--mode exact` — только точная копия (`recompile --link` → `extracted/<game>/core/{linked-core.json,exact-core.json,program.linked.*}`), `--mode remake` (по умолчанию) — полный `extract-all` (точное ядро + ассеты/разметка/lifted/rules + Remake Pack в `extracted/<game>/remake/pack.json`).",
+      "По умолчанию рекурсивно сканирует `workspace/roms/` (`*.gen|bin|md|smd`, без symlink-детей, детерминированный порядок); `--rom <path>` добавляет явный ROM внутри `workspace/`, `--no-scan` отключает сканирование. `--jobs <n>` (1..16, по умолчанию `min(4, max(1, CPU-1))`) запускает задачи параллельно в дочерних процессах CLI. `--dry-run` только показывает, что было бы взято из кэша/обработано.",
+      "Кэш по хэшу: ключ = SHA-256 ROM + режим + игра + версия конвейера; успешные результаты пишутся в `extracted/queue/cache.json` (в шапке `pipelineVersion`; кэш другой версии игнорируется с предупреждением), запись используется повторно, только если файлы-выходы существуют и `linked-core.json`/`exact-core.json`/`pack.json` согласованы с хэшем ROM и игрой. `--force` игнорирует кэш. Кэш и отчёт обновляются атомарно после каждой задачи (temp+rename каждый файл), поэтому прерывание (Ctrl+C) или падение продолжаются повторным запуском: завершённые помечаются `cached`, оставшиеся/`pending` дорабатываются. Неудачные (`failed`) не кэшируются и повторяются при следующем запуске.",
+      "Отчёт `process-queue` v1 (`extracted/queue/report.json`, `--output`) содержит записи (`done`/`cached`/`duplicate`/`failed`/`pending`), ROM `{size,sha256}`, `game`, `cacheKey`, `error`, `outputs` и сводку; одинаковые ROM в одном запуске обрабатываются один раз (`duplicate`), разные ROM с одним `game` — конфликт (`failed`), чтобы не перезаписывать один каталог. Пути входа — только внутри `workspace/` (realpath/symlink-проверки), выходы — только внутри `workspace/extracted/` и `.json`. Код возврата 1 при `failed > 0`, а также при `pending > 0` вне `--dry-run`, 0 иначе; ошибки опций/путей — 1.",
+    ],
+    examples: [
+      `process-all`,
+      `process-all --mode exact --jobs 2`,
+      `process-all --rom ${ROM_EXAMPLE} --no-scan`,
+      "process-all --dry-run --force",
+    ],
+  },
+  {
     name: "build-remake",
     usage: "build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]",
     summary: "Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/",

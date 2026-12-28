@@ -193,6 +193,13 @@ builder   → { contracts, runtime, sdk, studio }
 - CLI `semantic-coverage <rom> [lifted] [--migration] [--retellings] [--previous] [--output] [--id] [--version] [--reset-history]` пишет `workspace/extracted/<game>/analysis/semantic-coverage.json` (path-guard), автоматически подхватывает существующий отчёт как предыдущий; в коде нет игровых ветвлений — Dune достигает 100% теми же входами, что и любая игра.
 - Подробности/ограничения — `knowledge/semantic-coverage.md`; тесты — `tests/semantic-coverage.test.ts`.
 
+## Очередь «обработать всё» (Этап 15.1)
+
+- `packages/contracts/src/process-queue.ts` — браузерно-безопасный версионируемый контракт отчёта `process-queue` v1 и кэша `process-queue-cache` v1 (валидация инвариантов, ключ по хэшу ROM/режиму/игре, версия конвейера в шапке кэша); `validate*`/`parse*Json`/`stringify*`.
+- `services/extractor/src/core/process-queue.ts` — движок `runProcessQueue(options, deps)`: дедупликация, кэш успешных задач, пул параллельных задач, продолжаемость по `AbortSignal`, `discoverProcessQueueInputs`; исполнение задач, путь к выходам и персистентность состояния внедряются зависимостями (в CLI — дочерние процессы CLI и атомарная запись, в тестах — заглушки). `core/game-identity.ts` — единое определение `extracted/<game>/` для `RomInspectorAgent` и очереди.
+- CLI `process-all` (`src/index.ts`) — тонкая обвязка: разбор опций, path-guard/realpath, запуск режимов `exact`/`remake` через дочерние процессы (изоляция `sharedContext`), обработка `SIGINT`/`SIGTERM`, атомарная запись кэша/отчёта в `workspace/extracted/queue/`.
+- Подробности формата, опций и ограничений — `knowledge/process-queue.md`; тесты — `tests/process-queue.test.ts`.
+
 ## Dev-only оракул и трассы
 
 - **Оракул** — внешний dev-инструмент Genesis Plus GX (libretro core в WASM, некоммерческая лицензия), пакет `romdev-core-gpgx@0.15.3`. **Не входит** в `package.json`/`package-lock.json`/`Dockerfile`/CI-установку/продукт/Remake Pack/Base Pack/браузерную сборку; ставится локально в gitignored `workspace/oracle/` (`npm run oracle:install`) или подключается через `ORACLE_PACKAGE_PATH`. Пин версии/хешей/лицензии — `services/extractor/src/oracle/oracle-spec.ts`; импортируется динамически только из `services/extractor/src/oracle/`. Границы закреплены `tests/boundaries.test.ts`.

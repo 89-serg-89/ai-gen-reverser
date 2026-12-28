@@ -10,6 +10,7 @@
 
 - **Быстрый старт: распаковка и ремейк**
   - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
+  - [`process-all`](#process-all) — Очередь «обработать всё»: все ROM из workspace/roms с кэшем по хэшу, параллельностью и продолжением после прерывания
   - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
   - [`web`](#web) — Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
@@ -78,6 +79,31 @@ node dist/index.js extract-all <rom-path>
 
 ```bash
 node dist/index.js extract-all "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+```
+
+### process-all
+
+```bash
+node dist/index.js process-all [--mode exact|remake] [--jobs n] [--no-scan] [--rom <path>]... [--force] [--dry-run] [--output <path>] [--cache <path>]
+```
+
+Очередь «обработать всё»: все ROM из workspace/roms с кэшем по хэшу, параллельностью и продолжением после прерывания
+
+Режимы: `--mode exact` — только точная копия (`recompile --link` → `extracted/<game>/core/{linked-core.json,exact-core.json,program.linked.*}`), `--mode remake` (по умолчанию) — полный `extract-all` (точное ядро + ассеты/разметка/lifted/rules + Remake Pack в `extracted/<game>/remake/pack.json`).
+
+По умолчанию рекурсивно сканирует `workspace/roms/` (`*.gen|bin|md|smd`, без symlink-детей, детерминированный порядок); `--rom <path>` добавляет явный ROM внутри `workspace/`, `--no-scan` отключает сканирование. `--jobs <n>` (1..16, по умолчанию `min(4, max(1, CPU-1))`) запускает задачи параллельно в дочерних процессах CLI. `--dry-run` только показывает, что было бы взято из кэша/обработано.
+
+Кэш по хэшу: ключ = SHA-256 ROM + режим + игра + версия конвейера; успешные результаты пишутся в `extracted/queue/cache.json` (в шапке `pipelineVersion`; кэш другой версии игнорируется с предупреждением), запись используется повторно, только если файлы-выходы существуют и `linked-core.json`/`exact-core.json`/`pack.json` согласованы с хэшем ROM и игрой. `--force` игнорирует кэш. Кэш и отчёт обновляются атомарно после каждой задачи (temp+rename каждый файл), поэтому прерывание (Ctrl+C) или падение продолжаются повторным запуском: завершённые помечаются `cached`, оставшиеся/`pending` дорабатываются. Неудачные (`failed`) не кэшируются и повторяются при следующем запуске.
+
+Отчёт `process-queue` v1 (`extracted/queue/report.json`, `--output`) содержит записи (`done`/`cached`/`duplicate`/`failed`/`pending`), ROM `{size,sha256}`, `game`, `cacheKey`, `error`, `outputs` и сводку; одинаковые ROM в одном запуске обрабатываются один раз (`duplicate`), разные ROM с одним `game` — конфликт (`failed`), чтобы не перезаписывать один каталог. Пути входа — только внутри `workspace/` (realpath/symlink-проверки), выходы — только внутри `workspace/extracted/` и `.json`. Код возврата 1 при `failed > 0`, а также при `pending > 0` вне `--dry-run`, 0 иначе; ошибки опций/путей — 1.
+
+Примеры:
+
+```bash
+node dist/index.js process-all
+node dist/index.js process-all --mode exact --jobs 2
+node dist/index.js process-all --rom "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --no-scan
+node dist/index.js process-all --dry-run --force
 ```
 
 ### build-remake
