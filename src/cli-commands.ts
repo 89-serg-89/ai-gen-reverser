@@ -373,6 +373,22 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "semantic-coverage",
+    usage:
+      "semantic-coverage <rom-path> [lifted-path] [--migration <path>] [--retellings <path>] [--previous <path>] [--output <path>] [--id <id>] [--version <label>] [--reset-history]",
+    summary: "Доля пересказанного кода по игре и рост метрики от версии к версии: semantic-coverage v1",
+    group: "analysis",
+    details: [
+      "Строит детерминированную метрику «доля пересказанного кода» по отчёту `lifted-program` v1 (`lifted-path`, по умолчанию `workspace/extracted/<slug>/lifted/lifted-program.json`): знаменатель — все функции связанной программы и их статические инструкции, числитель — функции, подтверждённые как пересказанные. Свидетельства берутся из `subsystem-migration` v1 (`--migration`, учитываются только стадии `migrated` и сверяется `liftedProgramHash`/ROM) и манифеста `semantic-retelling` v1 (`--retellings`: записи `manual`/`generated`/`override` с селектором `functionId`/`entryAddress`/`name`, `sourceSha256` и опциональными `description`/`evidence`). Полный охват (`summary.complete`) — когда пересказаны все функции и все инструкции; Dune как эталон первой доходит до 100%.",
+      "Рост от версии к версии: отчёт хранит `history[]` снимков (`version`, хеши источников, функции/инструкции, `share`, `growth` относительно предыдущей версии). При повторном запуске существующий отчёт в `--output` (или `--previous <path>`) читается как предыдущий; `--version` по умолчанию — его версия (идемпотентный пересчёт) или `0.1.0`; новая метка добавляет снимок, та же последняя метка заменяет его, более старая метка в середине истории — ошибка. `--reset-history` начинает историю заново (несовместимо с `--previous`). `--migration`/`--retellings`/ROM — только из `workspace/`; выход (`--output`, по умолчанию `workspace/extracted/<slug>/analysis/semantic-coverage.json`) — только внутри `workspace/extracted/` (path-guard), расширение `.json`. Код возврата: 0 — отчёт записан, 1 — ошибка входа/валидации/записи. Подробности/ограничения — `knowledge/semantic-coverage.md`.",
+    ],
+    examples: [
+      `semantic-coverage ${ROM_EXAMPLE}`,
+      `semantic-coverage ${ROM_EXAMPLE} --migration extracted/dune/lifted/subsystem-migration.json --retellings workspace/games-configs/dune-retellings.json --version 0.2.0 --id dune`,
+      `semantic-coverage ${ROM_EXAMPLE} --reset-history --version 1.0.0`,
+    ],
+  },
+  {
     name: "sound-map",
     usage: "sound-map <rom-path> [output-path] [--frames n] [--region ntsc|pal] [--max-steps n] [--max-songs n] [--max-patch-tables n] [--music-ticks n] [--sfx-ticks n] [--sample-rate hz] [--max-trace-addresses n] [--no-trace]",
     summary: "Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры",

@@ -85,6 +85,11 @@ import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extrac
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
+import { computeSemanticCoverage } from "@ai-gen-reverser/extractor/core/semantic-coverage.js";
+import {
+  parseSemanticCoverageJson,
+  stringifySemanticCoverage,
+} from "@ai-gen-reverser/contracts/semantic-coverage.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import {
@@ -147,6 +152,7 @@ const KNOWN_COMMANDS = new Set([
   "lift-ir",
   "migrate-subsystems",
   "generate-rules",
+  "semantic-coverage",
   "sound-map",
   "autoconfig",
   "corpus-metrics",
@@ -2302,6 +2308,149 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Generate rules failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "semantic-coverage") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let liftedArg: string | undefined;
+      let migrationPath: string | undefined;
+      let retellingsPath: string | undefined;
+      let previousPath: string | undefined;
+      let outputPath: string | undefined;
+      let id: string | undefined;
+      let version: string | undefined;
+      let resetHistory = false;
+      const valueOptions = new Set([
+        "--migration",
+        "--retellings",
+        "--previous",
+        "--output",
+        "--id",
+        "--version",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index]!;
+        if (arg === "--reset-history") {
+          resetHistory = true;
+        } else if (arg.startsWith("--")) {
+          if (!valueOptions.has(arg)) throw new Error(`unknown option ${arg}`);
+          const value = args[index + 1];
+          if (value === undefined || value.startsWith("--")) throw new Error(`option ${arg} requires a value`);
+          index++;
+          if (arg === "--migration") migrationPath = value;
+          else if (arg === "--retellings") retellingsPath = value;
+          else if (arg === "--previous") previousPath = value;
+          else if (arg === "--output") outputPath = value;
+          else if (arg === "--id") id = value;
+          else if (arg === "--version") version = value;
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (liftedArg === undefined) {
+          liftedArg = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+        throw new Error("--id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
+      }
+      if (resetHistory && previousPath !== undefined) {
+        throw new Error("--reset-history cannot be combined with --previous");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = id ?? slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const resolveInputPath = async (value: string, label: string): Promise<string> => {
+        if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
+        try {
+          return await resolveExistingInsideWorkspace(value, label);
+        } catch (cwdError) {
+          try {
+            return await resolveExistingInsideWorkspace(path.resolve(getWorkspaceRoot(), value), label);
+          } catch {
+            throw cwdError;
+          }
+        }
+      };
+      const rawLiftedPath =
+        liftedArg ?? path.join("extracted", defaultGame, "lifted", "lifted-program.json");
+      const absLifted = await resolveInputPath(rawLiftedPath, "lifted program path");
+      let lifted: LiftedProgram;
+      try {
+        lifted = parseLiftedProgram(JSON.parse(fs.readFileSync(absLifted, "utf-8")) as unknown);
+      } catch (error) {
+        throw new Error(`lifted program is invalid: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const romSha = crypto.createHash("sha256").update(rom).digest("hex");
+      if (lifted.rom.size !== rom.length || lifted.rom.sha256 !== romSha) {
+        throw new Error("ROM does not match lifted-program rom metadata");
+      }
+      const game = id ?? lifted.game ?? defaultGame;
+      const readWorkspaceJson = async (rawPath: string | undefined, label: string): Promise<unknown> => {
+        if (rawPath === undefined) return undefined;
+        const abs = await resolveInputPath(rawPath, label);
+        try {
+          return JSON.parse(fs.readFileSync(abs, "utf-8")) as unknown;
+        } catch (error) {
+          throw new Error(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      const [migrationRaw, retellingsRaw] = await Promise.all([
+        readWorkspaceJson(migrationPath, "migration path"),
+        readWorkspaceJson(retellingsPath, "retellings path"),
+      ]);
+      const migration = migrationRaw;
+      const retellings = retellingsRaw;
+      const rawOutput =
+        outputPath ?? path.join("extracted", game, "analysis", "semantic-coverage.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("semantic-coverage output path must end with .json");
+      let previous: ReturnType<typeof parseSemanticCoverageJson> | undefined;
+      if (!resetHistory) {
+        if (previousPath !== undefined) {
+          const absPrevious = await resolveInputPath(previousPath, "previous coverage path");
+          try {
+            previous = parseSemanticCoverageJson(fs.readFileSync(absPrevious, "utf-8"));
+          } catch (error) {
+            throw new Error(`previous semantic-coverage report is invalid: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else if (fs.existsSync(absOutput)) {
+          try {
+            previous = parseSemanticCoverageJson(fs.readFileSync(absOutput, "utf-8"));
+          } catch (error) {
+            throw new Error(
+              `existing semantic-coverage report is invalid: ${error instanceof Error ? error.message : String(error)} (use --reset-history to ignore it)`,
+            );
+          }
+        }
+      }
+      const report = computeSemanticCoverage({
+        lifted,
+        game,
+        ...(migration !== undefined ? { migration } : {}),
+        ...(retellings !== undefined ? { retellings } : {}),
+        ...(previous !== undefined ? { previous } : {}),
+        ...(version !== undefined ? { version } : {}),
+      });
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, stringifySemanticCoverage(report), "utf8");
+      console.log(`Semantic coverage saved: workspace/${formatWorkspacePath(absOutput)}`);
+      const percent = (report.summary.share * 100).toFixed(2);
+      console.log(
+        `Semantic coverage v${report.version}: retold ${report.summary.retoldFunctions}/${report.summary.functions} functions, ${report.summary.retoldInstructions}/${report.summary.instructions} instructions, share ${percent}%${report.summary.complete ? " (complete)" : ""}`,
+      );
+      console.log(
+        `Growth: ${report.summary.previousVersion ?? "baseline"} -> ${report.summary.currentVersion}, delta share ${report.summary.growth.deltaShare >= 0 ? "+" : ""}${report.summary.growth.deltaShare}, delta retold instructions ${report.summary.growth.deltaRetoldInstructions >= 0 ? "+" : ""}${report.summary.growth.deltaRetoldInstructions}; history ${report.summary.historyEntries}`,
+      );
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Semantic coverage failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

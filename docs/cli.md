@@ -41,6 +41,7 @@
   - [`data-map`](#data-map) — Таблицы данных, ASCII-тексты и правила из статических ссылок и трасс чтений ROM
   - [`mutability-markup`](#mutability-markup) — Разметка изменяемости: сущности/функции, привязки адресов памяти (игрок/камера/HP/инвентарь), события и точки-хуки (в т.ч. по трассам для неразобранных игр)
   - [`generate-rules`](#generate-rules) — Автогенерация правил и данных (GameplayAsset) без адаптеров под игру: generated-rules v1
+  - [`semantic-coverage`](#semantic-coverage) — Доля пересказанного кода по игре и рост метрики от версии к версии: semantic-coverage v1
   - [`sound-map`](#sound-map) — Звук из трасс: Z80 RAM/ROM-обращения, PCM-трасса в WAV и GEMS-песни/таблицы патчей через существующие парсеры
   - [`autoconfig`](#autoconfig) — Автогенерация autoconfig с evidence/confidence из code-map/data-map/sound-map/vdp-assets и diff с ручным конфигом игры
   - [`corpus-metrics`](#corpus-metrics) — Метрики авторазбора по корпусу ROM: покрытие кода, доля разобранных данных, частые пробелы
@@ -617,6 +618,26 @@ node dist/index.js generate-rules <rom-path> [output-path] [--game-config <path>
 ```bash
 node dist/index.js generate-rules "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 node dist/index.js generate-rules "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/gameplay/generated-rules.json --markup extracted/dune/analysis/mutability_markup.json --lifted extracted/dune/lifted/lifted-program.json --id dune
+```
+
+### semantic-coverage
+
+```bash
+node dist/index.js semantic-coverage <rom-path> [lifted-path] [--migration <path>] [--retellings <path>] [--previous <path>] [--output <path>] [--id <id>] [--version <label>] [--reset-history]
+```
+
+Доля пересказанного кода по игре и рост метрики от версии к версии: semantic-coverage v1
+
+Строит детерминированную метрику «доля пересказанного кода» по отчёту `lifted-program` v1 (`lifted-path`, по умолчанию `workspace/extracted/<slug>/lifted/lifted-program.json`): знаменатель — все функции связанной программы и их статические инструкции, числитель — функции, подтверждённые как пересказанные. Свидетельства берутся из `subsystem-migration` v1 (`--migration`, учитываются только стадии `migrated` и сверяется `liftedProgramHash`/ROM) и манифеста `semantic-retelling` v1 (`--retellings`: записи `manual`/`generated`/`override` с селектором `functionId`/`entryAddress`/`name`, `sourceSha256` и опциональными `description`/`evidence`). Полный охват (`summary.complete`) — когда пересказаны все функции и все инструкции; Dune как эталон первой доходит до 100%.
+
+Рост от версии к версии: отчёт хранит `history[]` снимков (`version`, хеши источников, функции/инструкции, `share`, `growth` относительно предыдущей версии). При повторном запуске существующий отчёт в `--output` (или `--previous <path>`) читается как предыдущий; `--version` по умолчанию — его версия (идемпотентный пересчёт) или `0.1.0`; новая метка добавляет снимок, та же последняя метка заменяет его, более старая метка в середине истории — ошибка. `--reset-history` начинает историю заново (несовместимо с `--previous`). `--migration`/`--retellings`/ROM — только из `workspace/`; выход (`--output`, по умолчанию `workspace/extracted/<slug>/analysis/semantic-coverage.json`) — только внутри `workspace/extracted/` (path-guard), расширение `.json`. Код возврата: 0 — отчёт записан, 1 — ошибка входа/валидации/записи. Подробности/ограничения — `knowledge/semantic-coverage.md`.
+
+Примеры:
+
+```bash
+node dist/index.js semantic-coverage "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
+node dist/index.js semantic-coverage "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --migration extracted/dune/lifted/subsystem-migration.json --retellings workspace/games-configs/dune-retellings.json --version 0.2.0 --id dune
+node dist/index.js semantic-coverage "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --reset-history --version 1.0.0
 ```
 
 ### sound-map
