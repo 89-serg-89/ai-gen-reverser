@@ -38,6 +38,7 @@ export * from "./content-hash.js";
 export * from "./base-pack.js";
 export * from "./mutability-markup.js";
 export * from "./lifted-program.js";
+export * from "./subsystem-migration.js";
 export * from "./exact-core.js";
 export * from "./function-contracts.js";
 export * from "./project.js";

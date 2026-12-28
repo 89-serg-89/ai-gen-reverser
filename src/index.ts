@@ -80,8 +80,10 @@ import { analyzeRomCodeMap } from "@ai-gen-reverser/extractor/core/code-map.js";
 import { analyzeRomDataMap } from "@ai-gen-reverser/extractor/core/data-map.js";
 import { analyzeRomMutabilityMarkup } from "@ai-gen-reverser/extractor/core/mutability-markup.js";
 import { liftM68kProgram } from "@ai-gen-reverser/extractor/core/ir-lift.js";
+import { migrateSubsystems } from "@ai-gen-reverser/extractor/core/subsystem-migration.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
-import type { LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
+import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
+import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
 import { analyzeRomSoundMap } from "@ai-gen-reverser/extractor/core/sound-map.js";
 import { analyzeRomAutoConfig } from "@ai-gen-reverser/extractor/core/auto-config.js";
 import {
@@ -142,6 +144,7 @@ const KNOWN_COMMANDS = new Set([
   "data-map",
   "mutability-markup",
   "lift-ir",
+  "migrate-subsystems",
   "sound-map",
   "autoconfig",
   "corpus-metrics",
@@ -1555,6 +1558,157 @@ async function main(): Promise<void> {
       for (const warning of report.warnings) console.log(`Warning: ${warning}`);
     } catch (error) {
       console.error(`Lift IR failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "migrate-subsystems") {
+    try {
+      const args = process.argv.slice(3);
+      let romArg: string | undefined;
+      let liftedArg: string | undefined;
+      let linkedPath: string | undefined;
+      let outputPath: string | undefined;
+      let id: string | undefined;
+      let frames = 60;
+      let region: "ntsc" | "pal" = "ntsc";
+      let inputMasksPath: string | undefined;
+      let audio = false;
+      let maxSteps: number | undefined;
+      let noRamDiscovery = false;
+      let fallback = false;
+      let skipCoverage = false;
+      const valueOptions = new Set([
+        "--linked",
+        "--output",
+        "--id",
+        "--frames",
+        "--region",
+        "--input-masks",
+        "--max-steps",
+      ]);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index]!;
+        if (arg === "--audio") {
+          audio = true;
+        } else if (arg === "--no-ram-discovery") {
+          noRamDiscovery = true;
+        } else if (arg === "--fallback") {
+          fallback = true;
+        } else if (arg === "--skip-coverage") {
+          skipCoverage = true;
+        } else if (valueOptions.has(arg)) {
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) {
+            throw new Error(`${arg} requires a non-empty value`);
+          }
+          const trimmed = value.trim();
+          if (arg === "--linked") linkedPath = trimmed;
+          else if (arg === "--output") outputPath = trimmed;
+          else if (arg === "--id") id = trimmed;
+          else if (arg === "--region") {
+            if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
+            region = trimmed;
+          } else if (arg === "--input-masks") inputMasksPath = trimmed;
+          else if (arg === "--frames") {
+            if (!/^\d+$/.test(trimmed)) throw new Error("--frames must be a positive integer");
+            frames = Number(trimmed);
+            if (frames < 1 || frames > 600) throw new Error("--frames must be an integer in 1..600");
+          } else if (arg === "--max-steps") {
+            if (!/^\d+$/.test(trimmed)) throw new Error("--max-steps must be a positive integer");
+            maxSteps = Number(trimmed);
+            if (maxSteps < 1 || maxSteps > 100_000_000) {
+              throw new Error("--max-steps must be an integer in 1..100000000");
+            }
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else if (romArg === undefined) {
+          romArg = arg;
+        } else if (liftedArg === undefined) {
+          liftedArg = arg;
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (romArg === undefined) throw new Error("ROM path is required");
+      if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+        throw new Error("--id must be a simple identifier");
+      }
+      if (linkedPath !== undefined && noRamDiscovery) {
+        throw new Error("--no-ram-discovery is only used when linking the ROM (without --linked)");
+      }
+      const absRom = await resolveExistingInsideWorkspace(romArg, "ROM path");
+      const rom = fs.readFileSync(absRom);
+      const defaultGame = id ?? slugifyGameName(path.basename(absRom, path.extname(absRom)));
+      const rawLiftedPath =
+        liftedArg ?? path.join("extracted", defaultGame, "lifted", "lifted-program.json");
+      const absLifted = await resolveExistingInsideWorkspace(rawLiftedPath, "lifted program path");
+      let lifted: LiftedProgram;
+      try {
+        lifted = parseLiftedProgram(JSON.parse(fs.readFileSync(absLifted, "utf-8")) as unknown);
+      } catch (error) {
+        throw new Error(
+          `lifted program is invalid: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      let linked: unknown;
+      if (linkedPath !== undefined) {
+        const absLinked = await resolveExistingInsideWorkspace(linkedPath, "linked program path");
+        linked = parseM68kLinkedProgramJson(fs.readFileSync(absLinked, "utf-8"));
+      }
+      let inputMasks: number[] | undefined;
+      if (inputMasksPath !== undefined) {
+        const absMasks = await resolveExistingInsideWorkspace(inputMasksPath, "input masks path");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(fs.readFileSync(absMasks, "utf-8")) as unknown;
+        } catch (error) {
+          throw new Error(
+            `input masks JSON parse error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (!Array.isArray(parsed) || parsed.some((value) => typeof value !== "number")) {
+          throw new Error("input masks file must contain a JSON array of integers");
+        }
+        inputMasks = parsed as number[];
+      }
+      const game = id ?? lifted.game ?? defaultGame;
+      const report = migrateSubsystems({
+        rom,
+        lifted,
+        ...(linked !== undefined ? { linked } : { linkOptions: noRamDiscovery ? { discoverRamCode: false } : {} }),
+        game,
+        frames,
+        region,
+        ...(inputMasks !== undefined ? { inputMasks } : {}),
+        audio,
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
+        fallback,
+        requireCoverage: !skipCoverage,
+      });
+      const rawOutput =
+        outputPath ?? path.join("extracted", game, "lifted", "subsystem-migration.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("migration output path must end with .json");
+      fs.mkdirSync(path.dirname(absOutput), { recursive: true });
+      fs.writeFileSync(absOutput, stringifySubsystemMigration(report), "utf8");
+      console.log(`Subsystem migration saved: workspace/${formatWorkspacePath(absOutput)}`);
+      console.log(
+        `Stages: ${report.stages.map((stage) => `${stage.subsystem}:${stage.status}(${stage.functions.length})`).join(", ")}`,
+      );
+      console.log(
+        `Migration: migrated ${report.summary.migrated}/${report.summary.subsystems} stage(s), failed ${report.summary.failed}, pending ${report.summary.pending}, empty ${report.summary.empty}; functions migrated ${report.summary.functionsMigrated}/${report.summary.functionsTotal} (outside order ${report.summary.functionsOutsideOrder}), verified frames ${report.summary.verifiedFrames}`,
+      );
+      for (const stage of report.stages) {
+        if (stage.status === "failed") {
+          console.log(`Failed stage ${stage.subsystem}: ${stage.reason ?? stage.error ?? "verification failed"}`);
+        }
+      }
+      for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    } catch (error) {
+      console.error(`Migrate subsystems failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
     return;

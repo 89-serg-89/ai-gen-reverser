@@ -34,6 +34,7 @@
   - [`extract-data-table`](#extract-data-table) — DataTableTool: типизированные таблицы из logic.data.tables → logic/data_tables.json
   - [`full-reverse`](#full-reverse) — Инспекция + графика + звук + логика → manifest.json и report.md
   - [`lift-ir`](#lift-ir) — Автоаннотация и подъём M68k IR в читаемый TS по подсистемам: lifted-program v1 + *.ts
+  - [`migrate-subsystems`](#migrate-subsystems) — «Удушающая» миграция подсистем (input → movement → ai → combat → hud → menu → map) с проверкой по точному ядру
   - [`recompile`](#recompile) — AOT-компиляция M68k-ядра: ROM → IR → TS и WASM артефакты; --link связывает всю программу (код/данные/RAM/jump-таблицы)
 - **Авторазбор без конфига**
   - [`code-map`](#code-map) — Карта кода/данных без конфига: векторы, JSR/JMP, jump-таблицы, границы функций, кандидаты имён, fuzz-покрытие
@@ -480,6 +481,29 @@ node dist/index.js lift-ir <rom-path> [output-path] [--game-config <path>] [--ga
 ```bash
 node dist/index.js lift-ir "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
 node dist/index.js lift-ir "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/lifted/lifted-program.json --game-config workspace/games-configs/dune.json --markup extracted/dune/analysis/mutability_markup.json
+```
+
+### migrate-subsystems
+
+```bash
+node dist/index.js migrate-subsystems <rom-path> [lifted-path] [--linked <path>] [--output <path>] [--id <id>] [--frames n] [--region ntsc|pal] [--input-masks <path>] [--audio] [--max-steps n] [--no-ram-discovery] [--fallback] [--skip-coverage]
+```
+
+«Удушающая» миграция подсистем (input → movement → ai → combat → hud → menu → map) с проверкой по точному ядру
+
+Берёт отчёт `lifted-program` (по умолчанию `workspace/extracted/<slug>/lifted/lifted-program.json`, его пишет `lift-ir`/`extract-all`) и связанную программу (`--linked` или линковка ROM с теми же опциями, `contentHash` сверяется с `source.linkedHash`). Идёт по фиксированному порядку подсистем `input → movement → ai → combat → hud → menu → map`; пустые подсистемы помечаются `empty` и не мешают следующим.
+
+Для каждой подсистемы её функции из lifted-program заменяются в исполнении пошаговыми TS-функциями (детерминированно генерируются из IR тем же эмиттером семантики, что точный TS-бэкенд; адрес → функция подсистемы). Остальной код исполняет точное WASM-ядро (`exact-core`) на HLE-модели Genesis. Базовый прогон точного ядра и прогон с накопленным набором мигрированных подсистем сравниваются по каждому кадру (SHA-256 VDP-кадров и RAM), регистрам/тактам/остановке и (с `--audio`) PCM; при совпадении и покрытии функций подсистема закрепляется (`migrated`), при расхождении/неисполненных функциях — `failed`, последующие непустые подсистемы остаются `pending` (пустые — `empty`).
+
+По умолчанию `frames=60`, `region=ntsc`, ввод нулевой (`--input-masks <path>` — JSON-массив 12-битных масок по кадрам внутри `workspace/`), `fallback` выключен (`--fallback` включает динамическую интерпретацию), каждая функция подсистемы должна исполниться хотя бы раз (`--skip-coverage` снимает требование). `--max-steps` — лимит инструкций на прогон (по умолчанию `min(20_000_000, max(100_000, frames * 250_000))`).
+
+Результат: JSON-отчёт `subsystem-migration` v1 (zod-схема, `contentHash`, `order`, `stages[]` с функциями/верификацией/первым расхождением/покрытием, `summary`), по умолчанию `workspace/extracted/<slug>/lifted/subsystem-migration.json`; ROM/JSON-входы — только из `workspace/`, выход — только в `workspace/extracted/`. Код 0 — отчёт построен (статусы стадий могут быть `failed`/`pending`), 1 — ошибка входа/записи. Подробности/ограничения — `knowledge/semantic-migration.md`.
+
+Примеры:
+
+```bash
+node dist/index.js migrate-subsystems "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" --no-ram-discovery --frames 30
+node dist/index.js migrate-subsystems "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" extracted/dune/lifted/lifted-program.json --linked extracted/dune/core/program.linked.json --frames 120 --audio --output extracted/dune/lifted/subsystem-migration.json
 ```
 
 ### recompile
