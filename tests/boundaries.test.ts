@@ -631,4 +631,65 @@ describe("Этап 8.1: границы монорепозитория", () => {
     const vitestConfig = fs.readFileSync(path.join(repoRoot, "vitest.config.ts"), "utf8");
     expect(vitestConfig).toContain("tests/browser-e2e.test.ts");
   });
+
+  it("15.0b: MCP-сервер верификации — только dev (scripts/tests/opencode.json), без зависимостей в packages/services", () => {
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(rootPkg.dependencies?.["@modelcontextprotocol/sdk"]).toBeUndefined();
+    expect(rootPkg.devDependencies?.["@modelcontextprotocol/sdk"]).toBeDefined();
+    for (const rel of ["scripts/mcp-browser.mjs", "tests/mcp-verify.test.ts"]) {
+      expect(fs.existsSync(path.join(repoRoot, rel)), `${rel} отсутствует`).toBe(true);
+    }
+    const opencode = JSON.parse(fs.readFileSync(path.join(repoRoot, "opencode.json"), "utf8")) as {
+      mcp?: Record<string, { type?: string; command?: string[]; enabled?: boolean }>;
+    };
+    const browserVerify = opencode.mcp?.["browser-verify"];
+    expect(browserVerify?.type).toBe("local");
+    expect(browserVerify?.enabled).not.toBe(false);
+    expect(browserVerify?.command?.join(" ")).toContain("scripts/mcp-browser.mjs");
+
+    for (const pkg of Object.keys(PACKAGE_DIRS) as WorkspaceName[]) {
+      const pkgDir = path.join(repoRoot, PACKAGE_DIRS[pkg]);
+      const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        optionalDependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      for (const field of ["dependencies", "optionalDependencies", "devDependencies"] as const) {
+        expect(
+          manifest[field]?.["@modelcontextprotocol/sdk"],
+          `${pkg} не должен зависеть от @modelcontextprotocol/sdk`,
+        ).toBeUndefined();
+      }
+      for (const file of walkTypeScriptFiles(path.join(pkgDir, "src"))) {
+        const rel = path.relative(repoRoot, file).split(path.sep).join("/");
+        const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
+        expect(
+          specs.some((spec) => spec === "@modelcontextprotocol/sdk" || spec.startsWith("@modelcontextprotocol/sdk/")),
+          `${rel} импортирует MCP SDK (запрещено в packages/services)`,
+        ).toBe(false);
+      }
+    }
+    // MCP-сервер переиспользует обвязку 15.0a и не дублирует Playwright-запуск.
+    const mcpSource = fs.readFileSync(path.join(repoRoot, "scripts", "mcp-browser.mjs"), "utf8");
+    expect(mcpSource).toContain("./browser-harness.mjs");
+    expect(mcpSource).not.toMatch(/from\s+["']playwright/);
+    expect(mcpSource).toContain("WORKSPACE_PATH");
+    // Браузерные MCP-сценарии исключены из быстрого npm test и входят в гейт test:e2e.
+    const fastConfig = fs.readFileSync(path.join(repoRoot, "vitest.config.ts"), "utf8");
+    const e2eConfig = fs.readFileSync(path.join(repoRoot, "vitest.e2e.config.ts"), "utf8");
+    expect(fastConfig).toContain("tests/mcp-verify.test.ts");
+    expect(e2eConfig).toContain("tests/browser-e2e.test.ts");
+    expect(e2eConfig).toContain("tests/mcp-verify.test.ts");
+    // Zod-схема StudioEdit в MCP-обёртке не должна отставать от Studio.
+    const editLiteralTypes = (source: string): string[] =>
+      [...source.matchAll(/z\.literal\("([^"]+)"\)/g)].map((match) => match[1]!).sort();
+    const studioEditSource = fs.readFileSync(
+      path.join(repoRoot, "services", "studio", "src", "studio-edit.ts"),
+      "utf8",
+    );
+    expect(editLiteralTypes(mcpSource)).toEqual(editLiteralTypes(studioEditSource));
+  });
 });

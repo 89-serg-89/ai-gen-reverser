@@ -71,6 +71,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "^22.10.0",
     "@types/pngjs": "^6.0.5",
     "playwright-core": "^1.65.2",

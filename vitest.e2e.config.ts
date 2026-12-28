@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     globalSetup: ["./tests/global-setup.ts"],
-    include: ["tests/browser-e2e.test.ts"],
+    include: ["tests/browser-e2e.test.ts", "tests/mcp-verify.test.ts"],
     hookTimeout: 240000,
     testTimeout: 120000,
   },

@@ -27,5 +27,12 @@
     { "action": "read", "resource": "*.pem", "effect": "deny" },
     { "action": "read", "resource": "*.key", "effect": "deny" }
   ],
-  "model": "polza/deepseek-v4.1-flash-1214"
+  "model": "polza/deepseek-v4.1-flash-1214",
+  "mcp": {
+    "browser-verify": {
+      "type": "local",
+      "command": ["node", "scripts/mcp-browser.mjs"],
+      "enabled": true
+    }
+  }
 }

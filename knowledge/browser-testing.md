@@ -11,10 +11,11 @@ npm run e2e:install   # dev-only: Chromium Playwright в gitignored workspace/br
 npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.test.ts
 ```
 
-- `npm test` намеренно **не** запускает `tests/browser-e2e.test.ts` (`vitest.config.ts` исключает файл) —
-  быстрый прогон в Docker остаётся зелёным без браузера.
-- `npm run test:e2e` использует `vitest.e2e.config.ts`. Если браузер не установлен, сценарии
-  пропускаются через `describe.skipIf(!browserInfo.available)` (гейт зелёный, в выводе skip).
+- `npm test` намеренно **не** запускает `tests/browser-e2e.test.ts` и `tests/mcp-verify.test.ts`
+  (`vitest.config.ts` исключает оба файла) — быстрый прогон в Docker остаётся зелёным без браузера.
+- `npm run test:e2e` использует `vitest.e2e.config.ts` и запускает `tests/browser-e2e.test.ts` +
+  `tests/mcp-verify.test.ts`. Если браузер не установлен, сценарии пропускаются через
+  `describe.skipIf(!browserInfo.available)` (гейт зелёный, в выводе skip).
 - Закрытие подэтапов, меняющих продуктовую оболочку/Studio UI, требует зелёных
   `npm test`, `npm run typecheck`, `npm run build` **и** `npm run test:e2e`.
 
@@ -85,6 +86,50 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
 `packages/runtime/src/remake/main.ts` дополнительно экспортирует в `window.__remakeDebug`
 `saveState()`/`loadState(input)` (сохранение/восстановление `GameRuntime` в браузере;
 в headless-режиме — заглушки `null`/`false`).
+
+## MCP-сервер верификации (этап 15.0b)
+
+Dev-only `scripts/mcp-browser.mjs` на `@modelcontextprotocol/sdk` (только `devDependencies` корня;
+пакет не входит в `packages/*`/`services/*`, продукт, Remake Pack, Base Pack, `remake/web`, `dist/web`).
+Подключается в `opencode.json` как локальный MCP-сервер `browser-verify`
+(`node scripts/mcp-browser.mjs`, транспорт stdio) и даёт агенту семантические инструменты поверх
+обвязки 15.0a и `__remakeDebug.*`. Generic Playwright MCP можно использовать рядом.
+
+### Инструменты
+
+| Инструмент | Параметры | Назначение |
+| --- | --- | --- |
+| `serve_build` | `target?` (`remake-web` / `studio` / `dist-web`), `game?`, `path?` | Эфемерный `127.0.0.1`-сервер: `workspace/extracted/<game>/remake/web`, Studio с publish-сервисом для игры, фиксированный `dist/web` или каталог внутри `workspace/extracted` (`path`). Предыдущий сервер/страница закрываются |
+| `close` | `target?` (`all` / `page` / `browser` / `server`) | Закрыть страницу/браузер/сервер, поднятые MCP |
+| `open` | `game?`, `mode?` (`remake`/`fidelity`), `demo?`, `headless?`, `frames?`, `audio?`, `url?` | Открыть страницу сборки с `?mode=fidelity`, `?demo=1`, `?headless=1&frames=N`; `url` допустим только для собственного localhost-сервера и ожидаемого пути |
+| `report` | — | `__remakeDebug` снимок (`getHeadlessReport`/`getMode`/`getNativeState`/`getAudioState`/`getSnapshot`/status/error), ошибки консоли/страницы/CSP/`unhandledrejection`, дайджест Canvas, флаг `clean` |
+| `frame_digest` | `game?`, `frames?`, `audio?` | Открывает `?headless=1&frames=N` в реальном браузере и независимо запускает `runNativeHeadless` в Node по `workspace/extracted/<game>/core/exact-core.json` + `remake/pack.json`; сверяет counters/final/audio и возвращает `mismatches` |
+| `screenshot` | `path?`, `selector?` | PNG элемента (`#screen` по умолчанию) в `workspace/` (по умолчанию `workspace/extracted/mcp-screenshots/…png`); только относительный путь внутри workspace, без symlink-побега |
+| `input` | `buttons[]`, `frames?`, `source?` (`keyboard`/`gamepad`) | Удерживает логические кнопки (`up/down/left/right/a/b/c/start/x/y/z/mode`) N фиксированных кадров клавиатурой или виртуальным стандартным геймпадом; возвращает снимок/статус на момент удержания |
+| `publish` | `game`, `edit` (схема `StudioEdit`), `probePixels?` | В Studio-сервере: снимок Canvas → `POST /studio/<game>/api/edit` → `POST /studio/<game>/api/publish` → перезагрузка `/remake/<game>/` → проверка изменения (пробы пикселей или дайджест) и revision |
+
+### Безопасность
+
+- Только `127.0.0.1`-серверы, поднятые самим MCP (порт 0); никаких произвольных URL —
+  `open.url` отклоняется, если это не origin активного сервера и не ожидаемый путь.
+- Только `workspace/` (через `WORKSPACE_PATH` или `./workspace`) и `realpath`/symlink-проверки:
+  `game` — безопасный идентификатор, `serve_build.path` и `screenshot.path` — относительные пути
+  внутри `workspace/extracted`/`workspace`, `screenshot` проверяет предков на symlink-побег.
+- `dist/web` — единственный фиксированный артефакт вне workspace (без пользовательского пути).
+- Рамка файла `core/` в `frame_digest` проверяется по `exact-core.json` и остаётся внутри
+  `workspace/extracted/<game>/core`.
+- `scripts/mcp-browser.mjs` — автономный dev-скрипт и не компилируется в пакеты, поэтому
+  path-guard в нём реализован локально с теми же правилами, что `contracts/src/node/path-guard.ts`
+  (`isInside` + `realpath`/symlink-проверки, `WORKSPACE_PATH` или `./workspace`), без импорта
+  скомпилированных пакетов до `npm run build`.
+
+### Результаты MCP — не гейт
+
+Инструменты MCP предназначены для агентской проверки в ходе работы; результаты MCP не заменяют
+гейты. Закрытие подэтапа всё равно требует зелёных `npm test` + `npm run typecheck` +
+`npm run build` + `npm run test:e2e`. Тесты `tests/mcp-verify.test.ts` входят в `npm run test:e2e`
+(не в быстрый `npm test`): список тулов/схемы/отказы на чужие URL и пути (без браузера) и
+браузерные сценарии (`describe.skipIf(!browserInfo.available)`).
 
 ## Ограничения
 

@@ -18,7 +18,7 @@
 ## Команды
 
 - `npm test` — vitest (синтетическая фикстура ROM; r2/dune/oracle-сьюты скипаются без r2/ROM/оракула); браузерный E2E исключён из быстрого прогона
-- `npm run test:e2e` — отдельный гейт E2E в настоящем браузере (`tests/browser-e2e.test.ts`, Playwright Chromium; `npm run e2e:install` ставит dev-only браузер в gitignored `workspace/browsers/`, без браузера тесты `skipIf`) — [knowledge/browser-testing.md](knowledge/browser-testing.md)
+- `npm run test:e2e` — отдельный гейт E2E в настоящем браузере (`tests/browser-e2e.test.ts`, Playwright Chromium; `npm run e2e:install` ставит dev-only браузер в gitignored `workspace/browsers/`, без браузера тесты `skipIf`) — [knowledge/browser-testing.md](knowledge/browser-testing.md); dev-only MCP-сервер `scripts/mcp-browser.mjs` (`@modelcontextprotocol/sdk`, подключён в `opencode.json` как `browser-verify`; тесты — `tests/mcp-verify.test.ts` в том же гейте `test:e2e`) даёт семантические инструменты верификации поверх той же обвязки
 - `npm run typecheck` — tsc по исходникам `packages`/`services` + `src` + `tests` (через `paths`)
 - `npm run build` — `tsc -b tsconfig.json` (packages → services → корневой CLI `dist/index.js`)
 - `npm run check:boundaries` — только тест границ монорепозитория (`tests/boundaries.test.ts`)
