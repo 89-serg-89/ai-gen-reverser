@@ -29,6 +29,7 @@
 - Относительные импорты только с `.js`: `"../types/index.js"` (NodeNext); между пакетами — только `@ai-gen-reverser/<pkg>/<file>.js`
 - Внешние процессы — только `execFile` с argv, никогда `exec` со строкой
 - Инструменты проекта (`services/extractor/src/tools`) и CLI работают только внутри `workspace/`: входные ROM/файлы — из `workspace/`, выходные — в `workspace/extracted/` (кэш трасс — в `workspace/traces/`) через path-guard + realpath/symlink-проверки (инвариант рантайма; в правке `src/tests` он не ограничивает)
+- Канонизация путей (symlink/junction и Windows 8.3 short names): использовать `resolveRealPath` (async `fs.promises.realpath`) или `fs.realpathSync.native`, но не голый `fs.realpathSync` — на Windows он не раскрывает короткие имена (`RUNNER~1` ≠ `runneradmin`), и сравнения/`isInside` с путями от async-`realpath` молча разваливаются (в т.ч. symlink/junction-защита от перезаписи); в одной проверке не смешивать разные способы канонизации
 - `r2` — только для файлов `workspace/` (command-policy)
 - ROM-файлы не коммитим (`workspace/roms/` в `.gitignore`); тесты — на фикстуре `tests/helpers/fixture-rom.ts`
 - Извлечённые данные не коммитим (`workspace/extracted/` в `.gitignore`) — производные лицензированного ROM

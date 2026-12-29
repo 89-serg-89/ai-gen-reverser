@@ -391,7 +391,7 @@ async function writeLiftedProgramArtifact(
   if (!/\.json$/i.test(reportAbs)) throw new Error("lifted-program output path must end with .json");
   const outDir = path.dirname(reportAbs);
   fs.mkdirSync(outDir, { recursive: true });
-  const resolvedRoot = fs.realpathSync(outDir);
+  const resolvedRoot = fs.realpathSync.native(outDir);
   const filePaths: string[] = [];
   for (const file of report.files) {
     const target = path.resolve(resolvedRoot, file.path);
@@ -4006,11 +4006,11 @@ async function main(): Promise<void> {
       if (gameDir === extractedRoot || !isInside(extractedRoot, gameDir)) {
         throw new Error(`game directory escapes workspace/extracted: ${gameArg}`);
       }
-      const realExtracted = fs.existsSync(extractedRoot) ? fs.realpathSync(extractedRoot) : extractedRoot;
+      const realExtracted = fs.existsSync(extractedRoot) ? fs.realpathSync.native(extractedRoot) : extractedRoot;
       if (!fs.existsSync(gameDir) || !fs.statSync(gameDir).isDirectory()) {
         throw new Error(`extracted game directory not found: extracted/${gameArg}`);
       }
-      const realGameDir = fs.realpathSync(gameDir);
+      const realGameDir = fs.realpathSync.native(gameDir);
       if (!isInside(realExtracted, realGameDir)) {
         throw new Error(`game directory escapes workspace/extracted via symlink: ${gameArg}`);
       }
@@ -4019,7 +4019,7 @@ async function main(): Promise<void> {
         path.join(workspaceRoot, "extracted", gameArg, "remake", "base", "base.json"),
         "base pack",
       );
-      if (!isInside(realGameDir, fs.realpathSync(basePathAbs))) {
+      if (!isInside(realGameDir, fs.realpathSync.native(basePathAbs))) {
         throw new Error(`base pack escapes game directory via symlink: ${basePathAbs}`);
       }
       const basePack = parseBasePack(JSON.parse(fs.readFileSync(basePathAbs, "utf-8")));
@@ -4039,7 +4039,7 @@ async function main(): Promise<void> {
         resolveProjectInput(),
         projectPath !== undefined ? "--project" : "project",
       );
-      if (!isInside(realGameDir, fs.realpathSync(resolvedProjectAbs))) {
+      if (!isInside(realGameDir, fs.realpathSync.native(resolvedProjectAbs))) {
         throw new Error(`project file escapes game directory via symlink: ${resolvedProjectAbs}`);
       }
       const project = parseProjectJson(fs.readFileSync(resolvedProjectAbs, "utf-8"));

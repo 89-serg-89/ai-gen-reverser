@@ -370,7 +370,7 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
 
   // Загружаем неизменяемые ассеты базы (лексическая + realpath-проверка symlink).
   const baseDirAbs = path.resolve(options.baseDirAbs);
-  const realBaseDir = fs.existsSync(baseDirAbs) ? fs.realpathSync(baseDirAbs) : null;
+  const realBaseDir = fs.existsSync(baseDirAbs) ? fs.realpathSync.native(baseDirAbs) : null;
   const readBaseAsset = (assetPath: string): Buffer => {
     if (!isSafeRemakeAssetPath(assetPath)) {
       throw new RemakeAssemblyError(`Base asset has unsafe path: ${assetPath}`);
@@ -385,7 +385,7 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     if (!realBaseDir) {
       throw new RemakeAssemblyError(`Base directory does not exist: ${baseDirAbs}`);
     }
-    const realAbs = fs.realpathSync(abs);
+    const realAbs = fs.realpathSync.native(abs);
     if (!isInside(realBaseDir, realAbs)) {
       throw new RemakeAssemblyError(`Base asset escapes base directory via symlink: ${assetPath}`);
     }

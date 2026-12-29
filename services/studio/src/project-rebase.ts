@@ -147,7 +147,7 @@ class BaseAssetTextReader {
   constructor(rootAbs: string | undefined) {
     this.rootAbs = rootAbs !== undefined ? path.resolve(rootAbs) : undefined;
     this.realRoot =
-      this.rootAbs !== undefined && fs.existsSync(this.rootAbs) ? fs.realpathSync(this.rootAbs) : null;
+      this.rootAbs !== undefined && fs.existsSync(this.rootAbs) ? fs.realpathSync.native(this.rootAbs) : null;
   }
 
   get directoryUsable(): boolean {
@@ -161,7 +161,7 @@ class BaseAssetTextReader {
     if (!isInsideDir(this.rootAbs, abs)) return undefined;
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return undefined;
     if (fs.statSync(abs).size > MAX_TEXT_ASSET_BYTES) return undefined;
-    const real = fs.realpathSync(abs);
+    const real = fs.realpathSync.native(abs);
     if (!isInsideDir(this.realRoot, real)) return undefined;
     return fs.readFileSync(real, "utf-8");
   }

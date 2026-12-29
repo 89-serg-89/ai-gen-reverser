@@ -223,7 +223,8 @@ export async function exportProject(options: ProjectExportOptions = {}): Promise
   const canonicalExisting = (candidate: string): string => {
     const resolved = path.resolve(candidate);
     try {
-      return fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+      // .native раскрывает 8.3-короткие имена (RUNNER~1 → runneradmin), как и async resolveRealPath.
+      return fs.existsSync(resolved) ? fs.realpathSync.native(resolved) : resolved;
     } catch {
       return resolved;
     }
