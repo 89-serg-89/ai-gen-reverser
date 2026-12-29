@@ -328,6 +328,7 @@ describe("game-budgets engine", () => {
   it("does not follow a file symlink when measuring output size", async () => {
     const ws = makeWorkspace();
     try {
+      writeExtractedFile(ws.root, "dune/manifest.json", "");
       writeExtractedFile(ws.root, "dune/real.bin", Buffer.alloc(4));
       const outside = path.join(ws.root, "outside.bin");
       fs.writeFileSync(outside, Buffer.alloc(100));
