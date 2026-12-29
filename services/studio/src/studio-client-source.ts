@@ -185,6 +185,23 @@ export const STUDIO_CLIENT_JS = `(function () {
         text: textValue === undefined ? "" : textValue,
       };
     }
+    if (type === "binding-set") {
+      var bindingIdField = stringValue(form, "bindingId");
+      var bindingId = bindingIdField && bindingIdField.length > 0 ? bindingIdField : dataset.bindingId;
+      var descriptionValue = stringValue(form, "description");
+      var bindingEdit = {
+        type: type,
+        bindingId: bindingId,
+        kind: stringValue(form, "kind"),
+        targetId: stringValue(form, "targetId"),
+        sourceId: stringValue(form, "sourceId"),
+      };
+      if (descriptionValue) bindingEdit.description = descriptionValue;
+      return bindingEdit;
+    }
+    if (type === "binding-remove") {
+      return { type: type, bindingId: dataset.bindingId };
+    }
     return null;
   }
 

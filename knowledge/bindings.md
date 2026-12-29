@@ -92,10 +92,16 @@
     `paletteOverride: string[][]`; `renderVdpFrame` применяет 9-битные цвета к копии
     CRAM при растеризации (VDP-состояние/память/такты не меняются). В `?headless=1`
     палитра также участвует в хеше кадров.
+- `Studio` (этап 16.4): правки `binding-set`/`binding-remove` создают слой Project
+  `layer:studio-bindings` (`kind: "bindings"`, `targetId` — id привязки); живой
+  предпросмотр `applyStudioProjectPreview` применяет слой `bindings` к `pack.bindings`
+  и валидирует ссылки через `parseRemakePack`; UI `#editor-sound` показывает
+  `tree.data.sound.bindings[]` и формы правок.
 - Отладочный API: `__remakeDebug.getBindingsState()` → `{ summary, warnings }`.
 - `PresentationBindings` не зависит от DOM/Node; тесты — `tests/bindings-layer.test.ts`
   (контракт, резолвер, сборка, headless-сравнение снимков/событий/скриншотов/музыки,
-  точная копия с `paletteOverride`).
+  точная копия с `paletteOverride`), `tests/remake-audio.test.ts` (звук из sound-map и
+  правка `binding-set`/`binding-remove`).
 
 ## Ограничения
 

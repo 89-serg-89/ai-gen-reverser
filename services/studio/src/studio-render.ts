@@ -341,9 +341,50 @@ function renderLevelEditor(snapshot: StudioWorkspaceSnapshot): string {
 
 function renderSoundEditor(snapshot: StudioWorkspaceSnapshot): string {
   const sound = snapshot.tree.data.sound;
-  if (sound.tracks.length === 0 && sound.sfx.length === 0) {
+  if (sound.tracks.length === 0 && sound.sfx.length === 0 && sound.bindings.length === 0) {
     return `<section class="panel" id="editor-sound" data-editor="sound"><h2>Редактор звука</h2><p class="muted">Звуковых данных нет.</p></section>`;
   }
+  const soundResourceIds = [
+    ...sound.tracks.map((track) => `track:${track.id}`),
+    ...sound.sfx.map((event) => `sfx:${event.id}`),
+  ];
+  const bindingDatalist = `<datalist id="studio-sound-resource-ids">${soundResourceIds
+    .map((id) => `<option value="${attr(id)}"></option>`)
+    .join("")}</datalist>`;
+  const bindingKindOptions = (selected: string) =>
+    ["sound"]
+      .map((kind) => `<option value="${attr(kind)}"${kind === selected ? " selected" : ""}>${escapeHtml(kind)}</option>`)
+      .join("");
+  const bindingsList = sound.bindings
+    .map(
+      (binding) => `<article class="card" id="binding-${attr(binding.id)}">
+<h3>${escapeHtml(binding.id)}</h3>
+<p class="muted">${escapeHtml(binding.kind)} · ${escapeHtml(binding.targetId)} → ${escapeHtml(binding.sourceId)}</p>
+<form class="inline-form" data-edit-type="binding-set" data-binding-id="${attr(binding.id)}">
+<input type="hidden" name="bindingId" value="${attr(binding.id)}">
+<label class="field">kind <select name="kind">${bindingKindOptions(binding.kind)}</select></label>
+<label class="field">targetId <input class="wide" type="text" name="targetId" list="studio-sound-resource-ids" value="${attr(binding.targetId)}"></label>
+<label class="field">sourceId <input class="wide" type="text" name="sourceId" list="studio-sound-resource-ids" value="${attr(binding.sourceId)}"></label>
+<label class="field">description <input class="wide" type="text" name="description" value="${attr(binding.description ?? "")}"></label>
+<button class="button small" type="submit">OK</button>
+</form>
+<form class="inline-form" data-edit-type="binding-remove" data-binding-id="${attr(binding.id)}">
+<button class="button small" type="submit">Удалить binding</button>
+</form>
+</article>`,
+    )
+    .join("");
+  const newBindingForm = `<article class="card" id="binding-new">
+<h3>Новая/обновляемая привязка (слой bindings)</h3>
+<form class="inline-form" data-edit-type="binding-set">
+<label class="field">bindingId <input class="wide" type="text" name="bindingId" value="binding:sound-map" required></label>
+<label class="field">kind <select name="kind">${bindingKindOptions("sound")}</select></label>
+<label class="field">targetId <input class="wide" type="text" name="targetId" list="studio-sound-resource-ids" placeholder="track:..." required></label>
+<label class="field">sourceId <input class="wide" type="text" name="sourceId" list="studio-sound-resource-ids" placeholder="track:..." required></label>
+<label class="field">description <input class="wide" type="text" name="description"></label>
+<button class="button small" type="submit">Сохранить</button>
+</form>
+</article>`;
   const tracks = sound.tracks
     .map(
       (track) => `<article class="card" id="track-${attr(track.id)}">
@@ -376,8 +417,12 @@ function renderSoundEditor(snapshot: StudioWorkspaceSnapshot): string {
           .join("")}</ul>`;
   return `<section class="panel" id="editor-sound" data-editor="sound"><h2>Редактор звука</h2>
 ${sound.soundBank ? `<p class="muted">SoundBank: <a href="${attr(sound.soundBank.url)}">${escapeHtml(sound.soundBank.asset)}</a></p>` : ""}
+${bindingDatalist}
 <div class="grid">${tracks}</div>
 ${eventsList(sound.sfx, "SFX")}${eventsList(sound.patches, "Патчи")}
+<h3>Привязки звука (слой bindings)</h3>
+<p class="muted">Подмена track/sfx на воспроизведении без изменения событий логики; правка хранится в Project-слое bindings.</p>
+<div class="grid">${bindingsList}${newBindingForm}</div>
 </section>`;
 }
 

@@ -233,6 +233,41 @@
   "remake": {
     "title": "Dune: The Battle for Arrakis — Remake",
     "titleMusic": "mainTheme",
+    "audio": {
+      "soundMap": { "trace": false, "maxSongs": 256, "maxPatchTables": 32 },
+      "tracks": {
+        "missionTheme": { "song": "song_0x0F6363_1", "title": "Dune Mission Theme", "patches": "mission", "durationTicks": 3072, "loop": true },
+        "combatTheme": { "song": "song_0x0F6363_12", "title": "Dune Combat Theme", "patches": "mission", "durationTicks": 3072, "loop": true },
+        "victoryTheme": { "song": "song_0x0F6363_6", "title": "Dune Victory Theme", "patches": "mission", "durationTicks": 3072, "loop": true },
+        "defeatTheme": { "song": "song_0x0F6363_4", "title": "Dune Defeat Theme", "patches": "mission", "durationTicks": 3072, "loop": true }
+      },
+      "sfx": {
+        "sfxSelect": { "song": "song_0x0F6363_20", "title": "Dune Select", "patches": "mission", "durationTicks": 120 },
+        "sfxMove": { "song": "song_0x0F6363_21", "title": "Dune Move", "patches": "mission", "durationTicks": 120 },
+        "sfxConfirm": { "song": "song_0x0F6363_22", "title": "Dune Confirm", "patches": "mission", "durationTicks": 120 },
+        "sfxCancel": { "song": "song_0x0F6363_23", "title": "Dune Cancel", "patches": "mission", "durationTicks": 120 },
+        "sfxAttack": { "song": "song_0x0F6363_24", "title": "Dune Attack", "patches": "mission", "durationTicks": 120 },
+        "sfxHit": { "song": "song_0x0F6363_25", "title": "Dune Hit", "patches": "mission", "durationTicks": 120 },
+        "sfxExplosion": { "song": "song_0x0F6363_26", "title": "Dune Explosion", "patches": "mission", "durationTicks": 120 },
+        "sfxUnitReady": { "song": "song_0x0F6363_27", "title": "Dune Unit Ready", "patches": "mission", "durationTicks": 120 }
+      },
+      "scenes": {
+        "menu": { "music": "missionTheme" },
+        "house-select": { "music": "missionTheme" },
+        "briefing": { "music": "missionTheme" },
+        "hud": { "music": "combatTheme" },
+        "victory": { "music": "victoryTheme" },
+        "defeat": { "music": "defeatTheme" }
+      },
+      "cues": {
+        "start": "sfxConfirm",
+        "shot": "sfxAttack",
+        "hit": "sfxHit",
+        "enemyDown": "sfxExplosion",
+        "victory": "sfxUnitReady",
+        "defeat": "sfxCancel"
+      }
+    },
     "graphics": {
       "levels": {
         "mission1": {

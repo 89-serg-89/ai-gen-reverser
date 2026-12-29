@@ -168,6 +168,10 @@ node scripts/build-web.mjs sonic
   (2 дБ/шаг), 15-битным LFSR и pitch-последовательностями `psgInstruments`, DAC-сэмплы с
   `rate`/`loop`. В `main.ts` музыка сцены запускается автоматически, SFX — клавишами `1..N`,
   пауза — `P`.
+- С этапа 16.4 звук ремейка собирается из `sound-map` по конфигу `remake.audio`
+  (треки/SFX, `scenes[].music`, `audio.cues`, звуковые `bindings`); generic-адаптер
+  отдаёт музыку всех фаз потока экранов и SFX-события из `cues`, а Studio правит
+  привязки слоем `bindings` — см. `knowledge/remake-audio.md`, `knowledge/bindings.md`.
 - Ограничения: синтезатор — компактная детерминированная модель, а не побитовая эмуляция
   YM2612/Z80: таблица EG-скоростей/LFO/PSG-огибающие аппроксимированы, special mode канала 3/6
   и SSG-EG не моделируются (патчи помечаются warning в SoundBank), точная калибровка против

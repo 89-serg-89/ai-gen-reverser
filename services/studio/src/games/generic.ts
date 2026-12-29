@@ -187,6 +187,14 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
   const victorySceneId = sceneIdForPhase("victory");
   const defeatSceneId = sceneIdForPhase("defeat");
   const selectScene = selectSceneId ? pack.scenes.find((scene) => scene.id === selectSceneId) : undefined;
+  const menuScene = menuSceneId ? pack.scenes.find((scene) => scene.id === menuSceneId) : undefined;
+  const briefingScene = briefingSceneId
+    ? pack.scenes.find((scene) => scene.id === briefingSceneId)
+    : undefined;
+  const victoryScene = victorySceneId
+    ? pack.scenes.find((scene) => scene.id === victorySceneId)
+    : undefined;
+  const defeatScene = defeatSceneId ? pack.scenes.find((scene) => scene.id === defeatSceneId) : undefined;
   const screenOptions = selectScene?.options?.map((option) => ({ id: option.id, label: option.label })) ?? [];
   const hudScene = hudSceneId ? pack.scenes.find((scene) => scene.id === hudSceneId) : undefined;
   const entities: Record<string, GameEntityDefinition> = {};
@@ -228,11 +236,60 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
     initialEntities,
     initialVariables: { ...(gameplay?.initialState.variables ?? {}) },
     rules,
-    audio: {
-      ...(titleScene?.music ? { titleMusic: titleScene.music } : {}),
-      ...((hudScene?.music ?? levelEntry?.scene.music)
-        ? { levelMusic: hudScene?.music ?? levelEntry?.scene.music }
-        : {}),
-    },
+    audio: buildGenericAudio(
+      pack,
+      {
+        title: titleScene,
+        menu: menuScene,
+        select: selectScene,
+        briefing: briefingScene,
+        hud: hudScene,
+        level: levelEntry?.scene,
+        victory: victoryScene,
+        defeat: defeatScene,
+      },
+    ),
   };
+}
+
+function buildGenericAudio(
+  pack: RemakePack,
+  scenes: {
+    title?: RemakeScene;
+    menu?: RemakeScene;
+    select?: RemakeScene;
+    briefing?: RemakeScene;
+    hud?: RemakeScene;
+    level?: RemakeScene;
+    victory?: RemakeScene;
+    defeat?: RemakeScene;
+  },
+): GameSliceDefinition["audio"] {
+  const audio: NonNullable<GameSliceDefinition["audio"]> = {};
+  const set = <K extends keyof NonNullable<GameSliceDefinition["audio"]>>(
+    key: K,
+    value: string | undefined,
+  ): void => {
+    if (value !== undefined && value.length > 0) audio[key] = value;
+  };
+  const levelMusic =
+    (scenes.hud?.kind === "hud" ? scenes.hud.music : undefined) ??
+    (scenes.level?.kind === "level" ? scenes.level.music : undefined);
+  set("titleMusic", scenes.title?.music);
+  set("menuMusic", scenes.menu?.kind === "menu" ? scenes.menu.music : undefined);
+  set("selectMusic", scenes.select?.kind === "select" ? scenes.select.music : undefined);
+  set("briefingMusic", scenes.briefing?.kind === "briefing" ? scenes.briefing.music : undefined);
+  set("levelMusic", levelMusic);
+  set("victoryMusic", scenes.victory?.kind === "victory" ? scenes.victory.music : undefined);
+  set("defeatMusic", scenes.defeat?.kind === "defeat" ? scenes.defeat.music : undefined);
+  const cues = pack.audio.cues;
+  if (cues) {
+    set("startSfx", cues.start);
+    set("shotSfx", cues.shot);
+    set("hitSfx", cues.hit);
+    set("enemyDownSfx", cues.enemyDown);
+    set("victorySfx", cues.victory);
+    set("defeatSfx", cues.defeat);
+  }
+  return Object.keys(audio).length > 0 ? audio : undefined;
 }

@@ -14,6 +14,7 @@ import {
   sortProjectLayers,
   type Project,
   type ProjectAssetChange,
+  type ProjectBindingChange,
   type ProjectDataChange,
   type ProjectLayer,
   type ProjectPatchChange,
@@ -27,6 +28,7 @@ import {
 import {
   parseLevel,
   parseRemakePack,
+  type RemakeBinding,
   type RemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import type { LevelAsset } from "@ai-gen-reverser/contracts/remake-pack.js";
@@ -401,6 +403,33 @@ function applyDataChange(
   }
 }
 
+function applyBindingChange(change: ProjectBindingChange, pack: RemakePack): void {
+  const bindings = pack.bindings ?? [];
+  if (change.op === "set") {
+    const binding = change.binding;
+    if (binding.sourceId === undefined) {
+      throw new StudioPreviewError(
+        `Binding '${change.targetId}': sourceId is required for runtime binding`,
+      );
+    }
+    const next = {
+      id: change.targetId,
+      kind: binding.kind,
+      targetId: binding.targetId,
+      sourceId: binding.sourceId,
+      ...(binding.address !== undefined ? { address: binding.address } : {}),
+      ...(binding.description !== undefined ? { description: binding.description } : {}),
+    };
+    const index = bindings.findIndex((entry) => entry.id === change.targetId);
+    if (index >= 0) bindings[index] = next as RemakeBinding;
+    else bindings.push(next as RemakeBinding);
+    pack.bindings = bindings;
+    return;
+  }
+  pack.bindings = bindings.filter((entry) => entry.id !== change.targetId);
+  if (pack.bindings.length === 0) delete pack.bindings;
+}
+
 function applyPatchChange(
   change: ProjectPatchChange,
   base: BasePack,
@@ -484,7 +513,13 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
     input.project.layers.filter((layer) => layer.enabled),
   );
   for (const layer of layers) {
-    if (layer.kind !== "assets" && layer.kind !== "data" && layer.kind !== "patches" && layer.changes.length > 0) {
+    if (
+      layer.kind !== "assets" &&
+      layer.kind !== "data" &&
+      layer.kind !== "bindings" &&
+      layer.kind !== "patches" &&
+      layer.changes.length > 0
+    ) {
       warnings.push(
         `preview: layer '${layer.id}' (${layer.kind}) is not applied by Studio preview; final assembly applies it`,
       );
@@ -502,6 +537,11 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
       for (const change of layer.changes) {
         applyDataChange(change, pack, assets, warnings);
       }
+    }
+  }
+  for (const layer of layers) {
+    if (layer.kind === "bindings") {
+      for (const change of layer.changes) applyBindingChange(change as ProjectBindingChange, pack);
     }
   }
   for (const layer of layers) {

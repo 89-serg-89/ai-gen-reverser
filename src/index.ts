@@ -88,6 +88,7 @@ import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extrac
 import { extractScreenFlow } from "@ai-gen-reverser/extractor/core/screen-flow.js";
 import { extractTexts } from "@ai-gen-reverser/extractor/core/texts.js";
 import { extractRemakeGraphics } from "@ai-gen-reverser/extractor/core/remake-graphics.js";
+import { extractRemakeAudio } from "@ai-gen-reverser/extractor/core/remake-audio.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -6242,6 +6243,36 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Remake graphics: remake.graphics is not defined; skipped");
+        }
+
+        // Этап 16.4: боевые треки и SFX из sound-map (sounds/remake_audio.json + SoundBank/MIDI),
+        // Builder переносит их в pack.audio.tracks/sfx/cues и привязки сцен/bindings.
+        const remakeAudioConfig = context.gameConfig?.remake?.audio;
+        if (remakeAudioConfig) {
+          try {
+            const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            const soundsDir = await resolveExtractedOutputPath(
+              path.join("extracted", game, "sounds"),
+            );
+            const audioResult = extractRemakeAudio(rom, {
+              game,
+              config: remakeAudioConfig,
+              outputDir: soundsDir,
+              ...(context.gameConfig?.sounds !== undefined
+                ? { soundsConfig: context.gameConfig.sounds }
+                : {}),
+            });
+            console.log(
+              `Remake audio saved: workspace/${formatWorkspacePath(audioResult.manifestPath)} (${audioResult.manifest.tracks.length} track(s), ${audioResult.manifest.sfx.length} SFX, ${audioResult.midiPaths.length} MIDI)`,
+            );
+            for (const warning of audioResult.manifest.warnings) console.log(`Warning: ${warning}`);
+          } catch (error) {
+            failed = true;
+            console.error(`Remake audio failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Remake audio: remake.audio is not defined; skipped");
         }
 
         try {

@@ -792,28 +792,29 @@ describe("этап 13.4: Studio UI", () => {
     const { openStudioProject } = await import("@ai-gen-reverser/studio/project-session.js");
     const session = openStudioProject(fresh.base, fresh.project!);
     session.addLayer({
-      id: "layer:studio-bindings-test",
-      kind: "bindings",
-      name: "Bindings preview warning",
+      id: "layer:studio-hooks-test",
+      kind: "hooks",
+      name: "Hooks preview warning",
       changes: [
         {
-          id: "change:bind-test",
-          targetId: "layer:bind-test",
+          id: "change:hook-test",
           op: "set",
-          binding: {
-            kind: "sprite",
-            targetId: "sprite:missile",
-            sourceId: "sprite:explosion",
+          targetId: "layer:hook-test",
+          hook: {
+            name: "previewTest",
+            point: "phase:enter",
+            kind: "before",
+            handler: "() => {}",
           },
         },
       ],
     });
     await saveStudioProject(extractedRoot, "fresh", session.project);
-    const withBindings = await getJson("/studio/fresh/api/state");
+    const withHooks = await getJson("/studio/fresh/api/state");
     expect(
-      (withBindings.warnings as string[]).some(
+      (withHooks.warnings as string[]).some(
         (warning) =>
-          warning.includes("layer:studio-bindings-test") &&
+          warning.includes("layer:studio-hooks-test") &&
           warning.includes("not applied by Studio preview"),
       ),
     ).toBe(true);

@@ -455,6 +455,8 @@ export interface GameRemakeConfig {
   texts?: GameRemakeTextsConfig;
   /** Этап 16.3: графика и уровни (тайлсеты/метатайлы/палитры/карты миссий и спрайты из VDP). */
   graphics?: import("./remake-graphics.js").RemakeGraphicsConfig;
+  /** Этап 16.4: треки/SFX из sound-map, привязка к сценам/событиям и bindings. */
+  audio?: import("./remake-audio.js").RemakeAudioConfig;
 }
 
 /** Этап 16.2: источник шрифта игры (ROM-тайлы или VRAM-тайлы из кадра эмулятора). */

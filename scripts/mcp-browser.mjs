@@ -461,6 +461,18 @@ const studioEditSchema = z.discriminatedUnion("type", [
     textId: z.string().min(1).max(128),
     text: z.string().max(2048),
   }),
+  z.object({
+    type: z.literal("binding-set"),
+    bindingId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+    kind: z.literal("sound"),
+    targetId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+    sourceId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+    description: z.string().min(1).max(512).optional(),
+  }),
+  z.object({
+    type: z.literal("binding-remove"),
+    bindingId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+  }),
 ]);
 
 const server = new McpServer(

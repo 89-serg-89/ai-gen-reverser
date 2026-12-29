@@ -580,12 +580,28 @@ export const remakeAudioEventSchema = z.object({
   format: z.string().min(1).optional(),
 });
 
+export const remakeAudioCueIdSchema = identifierSchema;
+
+export const remakeAudioCuesSchema = z
+  .object({
+    start: identifierSchema.optional(),
+    shot: identifierSchema.optional(),
+    hit: identifierSchema.optional(),
+    enemyDown: identifierSchema.optional(),
+    victory: identifierSchema.optional(),
+    defeat: identifierSchema.optional(),
+  })
+  .strict();
+export type RemakeAudioCues = z.output<typeof remakeAudioCuesSchema>;
+
 export const remakeAudioSchema = z.object({
   tracks: z.array(remakeAudioTrackSchema).default([]),
   sfx: z.array(remakeAudioEventSchema).default([]),
   patches: z.array(remakeAudioEventSchema).default([]),
   /** Этап 7.4: JSON SoundBank (патчи, ноты, SFX, PCM) для браузерного синтезатора. */
   soundBank: assetPathSchema.optional(),
+  /** Этап 16.4: привязка SFX-событий игрового рантайма к sfx[] из sound-map. */
+  cues: remakeAudioCuesSchema.optional(),
 });
 
 export const remakeLogicFunctionSchema = z.object({
@@ -913,6 +929,13 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.audio.sfx.forEach((event, index) => requireAsset(event.asset, `audio.sfx[${index}].asset`));
   pack.audio.patches.forEach((event, index) => requireAsset(event.asset, `audio.patches[${index}].asset`));
   requireAsset(pack.audio.soundBank, "audio.soundBank");
+  if (pack.audio.cues) {
+    for (const [cue, sfxId] of Object.entries(pack.audio.cues)) {
+      if (sfxId !== undefined && !sfxIds.has(sfxId)) {
+        issues.push(`audio.cues.${cue}: sfx '${sfxId}' is not declared in audio.sfx[]`);
+      }
+    }
+  }
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
   requireAsset(pack.logic.program, "logic.program");
   requireAsset(pack.logic.gameplay, "logic.gameplay");

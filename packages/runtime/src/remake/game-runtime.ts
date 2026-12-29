@@ -84,7 +84,11 @@ export interface GameEntityPlacement {
 export interface GameSliceAudio {
   titleMusic?: string;
   menuMusic?: string;
+  selectMusic?: string;
+  briefingMusic?: string;
   levelMusic?: string;
+  victoryMusic?: string;
+  defeatMusic?: string;
   startSfx?: string;
   shotSfx?: string;
   hitSfx?: string;
@@ -593,8 +597,13 @@ export class GameRuntime {
     }
     if (next === "select") this.selectedOptionIndex = 0;
     this.transition(next, events);
-    if (next === "menu" || next === "select" || next === "briefing") {
-      this.pushMusic(events, this.definition.audio?.menuMusic ?? this.definition.audio?.titleMusic);
+    const audio = this.definition.audio;
+    if (next === "menu") {
+      this.pushMusic(events, audio?.menuMusic ?? audio?.titleMusic);
+    } else if (next === "select") {
+      this.pushMusic(events, audio?.selectMusic ?? audio?.menuMusic ?? audio?.titleMusic);
+    } else if (next === "briefing") {
+      this.pushMusic(events, audio?.briefingMusic ?? audio?.menuMusic ?? audio?.titleMusic);
     }
   }
 
@@ -1047,6 +1056,7 @@ export class GameRuntime {
       this.transition("gameOver", events);
       events.push({ type: "defeat", reason: this.defeatReason });
       this.pushSfx(events, this.definition.audio?.defeatSfx);
+      this.pushMusic(events, this.definition.audio?.defeatMusic);
       return;
     }
 
@@ -1071,6 +1081,7 @@ export class GameRuntime {
       this.transition("victory", events);
       events.push({ type: "victory", condition: rules.victory });
       this.pushSfx(events, this.definition.audio?.victorySfx);
+      this.pushMusic(events, this.definition.audio?.victoryMusic);
     }
   }
 

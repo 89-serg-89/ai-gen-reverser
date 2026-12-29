@@ -234,6 +234,13 @@
 | TD-132 | hardening | `services/extractor/src/core/remake-graphics.ts` | `extractRemakeGraphics` (API) пишет в переданный `outputRoot` без проверки границ `workspace/extracted`/symlink-целей (CLI проверяет `resolveExtractedOutputPath`), а `frame` до 60 000 и `runM68kEmulator` (`maxSteps: 1e9`) не имеют отдельного бюджета/таймаута — паттерн TD-124/TD-126/TD-129. | security 16.3 / ревью 16.3 P2 |
 | TD-133 | тесты | `tests/remake-graphics.test.ts`, `tests/browser-e2e.test.ts`, `tests/studio-ui.test.ts` | Нет автоматической проверки, что правка SAT-спрайта/тайла/палитры видна в кадре фазы HUD/level после publish (есть только проверка ассетов/превью и локальная сверка с `hud.png`), нет синхронизационного теста MCP/ассистент-схемы для `level-tile-pixel`, негативов odd `tileWidth`/короткого `tilesBase64` сверх `parseLevel` и отдельного негатива на верхнюю границу `tilesetMetatilesSchema.words` (`.max(4096*8*8)`). | ревью 16.3 P2/пробелы тестов, security-170104 |
 
+## Звук ремейка (16.4)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-134 | hardening | `services/extractor/src/core/remake-audio.ts` | Публичный API `extractRemakeAudio` пишет `sound_bank.json`/`remake_audio.json`/`<id>.mid` в переданный `outputDir` без проверки границ `workspace/extracted`/symlink (CLI проверяет `resolveExtractedOutputPath`); паттерн TD-124/TD-126/TD-132. Условие активации: вызов API с произвольным `outputDir`/подменённый symlink. | [security-174536](process/security-opencode-20261229-174536.md) P2-1 |
+| TD-135 | тесты | `tests/remake-audio.test.ts`, `tests/remake-extract-all.test.ts` | Не покрыты: `extractRemakeAudio` с ошибкой MIDI → warning без потери трека, Builder fallback `format: "soundbank"` без MIDI/сцена `kind: "native"`/SFX без SoundBank, fallback `selectMusic`/`briefingMusic` в `GameRuntime`, `extract-all` CLI при ошибке `remake.audio`, верхние границы `tracks/sfx/scenes` сверх лимитов конфига; также `binding-set` с `track:`→`sfx:` и дубликаты SFX из другого источника. | [audit-174029](process/audit-opencode-20261229-174029.md) (пробелы тестов), [security-174536](process/security-opencode-20261229-174536.md) (пробелы тестов) |
+
 ## Закрытые записи (архив)
 
 | ID | Источник | Итог |

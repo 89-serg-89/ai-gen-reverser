@@ -80,6 +80,7 @@ export interface StudioAssistantContext {
     audio: {
       tracks: Array<Record<string, unknown>>;
       sfx: Array<Record<string, unknown>>;
+      bindings: Array<Record<string, unknown>>;
       patches: Array<Record<string, unknown>>;
     };
     assets: Array<Record<string, unknown>>;
@@ -231,6 +232,13 @@ export function buildStudioAssistantContext(input: {
         })),
         sfx: take(remake.audio.sfx).map((entry) => ({ id: entry.id, format: entry.format })),
         patches: take(remake.audio.patches).map((entry) => ({ id: entry.id, format: entry.format })),
+        bindings: take(remake.bindings ?? []).map((binding) => ({
+          id: binding.id,
+          kind: binding.kind,
+          targetId: binding.targetId,
+          sourceId: binding.sourceId,
+          description: binding.description,
+        })),
       },
       assets: take(base.assets.filter((asset) => asset.kind !== "core")).map((asset) => ({
         id: asset.id,
@@ -360,6 +368,8 @@ export const STUDIO_ASSISTANT_SYSTEM_PROMPT = `Ты — ИИ-ассистент 
    - {"type":"track-title","trackId":"...","title":"..."}
    - {"type":"track-loop","trackId":"...","loop":true}
    - {"type":"track-duration","trackId":"...","durationSeconds":12.5}
+   - {"type":"binding-set","bindingId":"binding:...","kind":"sound","targetId":"track:...","sourceId":"track:...","description":"..."}
+   - {"type":"binding-remove","bindingId":"binding:..."}
 2) {"kind":"hook-set","name":"boostMove","point":"<из sdk.hookPoints>","hookKind":"before|after","handler":"(ctx) => { ... }","id":"hook:boost-move","description":"...","targetId":"...","rationale":"..."}
    point и hookKind должны быть разрешены в sdk.hookPoints (replace запрещён).
    handler — одно JavaScript-выражение-функция без import/export/require/eval/глобалов и без TS-аннотаций; используй только ctx API.
@@ -404,6 +414,8 @@ export const STUDIO_ASSISTANT_RESPONSE_SCHEMA: StudioAssistantResponseSchema = {
                     "track-title",
                     "track-loop",
                     "track-duration",
+                    "binding-set",
+                    "binding-remove",
                   ],
                 },
               },

@@ -17,6 +17,7 @@ import {
 import type {
   Project,
   ProjectAssetChange,
+  ProjectBindingChange,
   ProjectDataChange,
   ProjectLayer,
   ProjectProvenance,
@@ -34,6 +35,11 @@ const identifierSchema = z
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "invalid identifier");
+const stableIdSchema = z
+  .string()
+  .min(3)
+  .max(192)
+  .regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/, "expected stable id '<kind>:<value>'");
 const intSchema = z.number().int();
 
 const spritePropertiesSchema = z.object({
@@ -123,6 +129,18 @@ export const studioEditSchema = z.discriminatedUnion("type", [
     textId: identifierSchema,
     text: z.string().max(2048),
   }),
+  z.object({
+    type: z.literal("binding-set"),
+    bindingId: stableIdSchema,
+    kind: z.literal("sound"),
+    targetId: stableIdSchema,
+    sourceId: stableIdSchema,
+    description: z.string().min(1).max(512).optional(),
+  }),
+  z.object({
+    type: z.literal("binding-remove"),
+    bindingId: stableIdSchema,
+  }),
 ]);
 
 export type StudioEdit = z.infer<typeof studioEditSchema>;
@@ -141,7 +159,7 @@ export interface ApplyStudioEditInput {
 export interface ApplyStudioEditResult {
   project: Project;
   layerId: string;
-  layerKind: "data" | "assets";
+  layerKind: "data" | "assets" | "bindings";
   changeId: string;
   createdProject: boolean;
   createdLayer: boolean;
@@ -173,7 +191,7 @@ function changeId(kind: string, targetId: string, path?: string): string {
   return `change:studio-${kind}-${shortHash(path ? `${targetId}:${path}` : targetId)}`;
 }
 
-function layerIdFor(kind: "data" | "assets", area: string): string {
+function layerIdFor(kind: "data" | "assets" | "bindings", area: string): string {
   return `layer:studio-${kind === "assets" ? "assets" : area}`;
 }
 
@@ -183,6 +201,7 @@ const LAYER_NAMES: Record<string, string> = {
   level: "Studio levels",
   sound: "Studio sound",
   text: "Studio texts",
+  bindings: "Studio bindings",
   assets: "Studio assets",
 };
 
@@ -230,9 +249,9 @@ function makeAssetReplacementChange(
 }
 
 interface EditPlan {
-  area: "palette" | "sprite" | "level" | "sound" | "text" | "assets";
-  layerKind: "data" | "assets";
-  changes: Array<ProjectDataChange | ProjectAssetChange>;
+  area: "palette" | "sprite" | "level" | "sound" | "text" | "bindings" | "assets";
+  layerKind: "data" | "assets" | "bindings";
+  changes: Array<ProjectDataChange | ProjectAssetChange | ProjectBindingChange>;
 }
 
 function loadLevel(
@@ -605,6 +624,43 @@ function planEdit(input: ApplyStudioEditInput): EditPlan {
         ],
       };
     }
+    case "binding-set": {
+      const existing = (pack.bindings ?? []).find((binding) => binding.id === edit.bindingId);
+      return {
+        area: "bindings",
+        layerKind: "bindings",
+        changes: [
+          {
+            id: changeId("bindings", edit.bindingId),
+            targetId: edit.bindingId,
+            op: "set",
+            binding: {
+              kind: edit.kind,
+              targetId: edit.targetId,
+              sourceId: edit.sourceId,
+              ...(edit.description !== undefined ? { description: edit.description } : {}),
+              ...(existing?.address !== undefined ? { address: existing.address } : {}),
+            },
+          },
+        ],
+      };
+    }
+    case "binding-remove": {
+      if (!(pack.bindings ?? []).some((binding) => binding.id === edit.bindingId)) {
+        throw new StudioEditError(`Unknown binding '${edit.bindingId}'`);
+      }
+      return {
+        area: "bindings",
+        layerKind: "bindings",
+        changes: [
+          {
+            id: changeId("bindings", edit.bindingId),
+            targetId: edit.bindingId,
+            op: "remove",
+          },
+        ],
+      };
+    }
     default: {
       const exhaustive: never = edit;
       throw new StudioEditError(`Unsupported edit: ${JSON.stringify(exhaustive)}`);
@@ -645,7 +701,9 @@ export function applyStudioEdit(input: ApplyStudioEditInput): ApplyStudioEditRes
         `Layer '${layerId}' has kind '${existing.kind}', expected '${plan.layerKind}'`,
       );
     }
-    const changes: Array<ProjectDataChange | ProjectAssetChange> = [...existing.changes];
+    const changes: Array<ProjectDataChange | ProjectAssetChange | ProjectBindingChange> = [
+      ...existing.changes,
+    ];
     for (const planned of plan.changes) {
       const index = changes.findIndex((change) => change.id === planned.id);
       if (index >= 0) changes[index] = planned;
@@ -720,5 +778,8 @@ export function studioEditLayerId(edit: StudioEdit): string {
       return layerIdFor("data", "sound");
     case "text-value":
       return layerIdFor("data", "text");
+    case "binding-set":
+    case "binding-remove":
+      return layerIdFor("bindings", "bindings");
   }
 }

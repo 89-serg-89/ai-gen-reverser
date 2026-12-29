@@ -199,10 +199,19 @@ export interface StudioAudioEventItem {
   url: string;
 }
 
+export interface StudioBindingItem {
+  id: string;
+  kind: import("@ai-gen-reverser/contracts/remake-pack.js").RemakeBinding["kind"];
+  targetId: string;
+  sourceId: string;
+  description?: string;
+}
+
 export interface StudioSoundItem {
   tracks: StudioAudioTrackItem[];
   sfx: StudioAudioEventItem[];
   patches: StudioAudioEventItem[];
+  bindings: StudioBindingItem[];
   soundBank?: { asset: string; url: string };
 }
 
@@ -1499,6 +1508,15 @@ export async function loadStudioWorkspace(
       ...(event.format !== undefined ? { format: event.format } : {}),
       url: rawAssetUrl(game, baseDirRel, event.asset),
     })),
+    bindings: (previewPack.bindings ?? [])
+      .filter((binding) => binding.kind === "sound")
+      .map((binding) => ({
+        id: binding.id,
+        kind: binding.kind,
+        targetId: binding.targetId,
+        sourceId: binding.sourceId,
+        ...(binding.description !== undefined ? { description: binding.description } : {}),
+      })),
     ...(previewPack.audio.soundBank !== undefined
       ? {
           soundBank: {

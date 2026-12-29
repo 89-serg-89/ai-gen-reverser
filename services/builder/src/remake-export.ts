@@ -30,6 +30,10 @@ import {
   parseTilesetManifestJson,
 } from "@ai-gen-reverser/contracts/remake-graphics.js";
 import {
+  parseRemakeAudioManifestJson,
+  splitRemakeAudioId,
+} from "@ai-gen-reverser/contracts/remake-audio.js";
+import {
   checkProjectBase,
   createProjectForBase,
   parseProject,
@@ -52,6 +56,8 @@ import {
   type LevelAsset,
   type RemakeAsset,
   type RemakeAudio,
+  type RemakeAudioCues,
+  type RemakeBinding,
   type RemakeFont,
   type RemakeLevel,
   type RemakeLogic,
@@ -837,6 +843,112 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   }
 
+  // Этап 16.4: звук из sound-map (sounds/remake_audio.json) — треки/SFX, привязка к сценам/событиям, bindings.
+  let pendingAudioScenes: Record<string, { music: string }> = {};
+  let pendingAudioCues: RemakeAudioCues | undefined;
+  const pendingAudioBindings: RemakeBinding[] = [];
+  {
+    const audioManifestRel = `extracted/${game}/sounds/remake_audio.json`;
+    if (fs.existsSync(path.join(gameDirAbs, "sounds", "remake_audio.json"))) {
+      const audioManifestBuffer = await readExtractedSource(audioManifestRel, "sounds.remake_audio");
+      if (audioManifestBuffer) {
+        try {
+          const manifestAudio = parseRemakeAudioManifestJson(audioManifestBuffer.toString("utf-8"));
+          if (manifestAudio.game !== game) {
+            warnings.push(
+              `sounds.remake_audio: manifest game '${manifestAudio.game}' does not match game '${game}'; skipped`,
+            );
+          } else {
+            for (const track of manifestAudio.tracks) {
+              if (audio.tracks.some((candidate) => candidate.id === track.id)) {
+                warnings.push(`sounds.remake_audio: track '${track.id}' already exported; skipped`);
+                continue;
+              }
+              let exported = false;
+              if (track.midiPath !== undefined && isSafeRemakeAssetPath(track.midiPath)) {
+                const copied = await copyAsset(
+                  `extracted/${game}/${track.midiPath}`,
+                  "sounds",
+                  "midi",
+                  "audio/midi",
+                  `sound.remake_audio.track.${track.id}`,
+                  track.midiPath.split("/").pop(),
+                );
+                if (copied) {
+                  audio.tracks.push({
+                    id: track.id,
+                    ...(track.title !== undefined ? { title: track.title } : {}),
+                    asset: copied.path,
+                    format: "midi",
+                    durationSeconds: track.durationSeconds,
+                    loop: track.loop,
+                  });
+                  exported = true;
+                }
+              }
+              if (!exported && audio.soundBank) {
+                audio.tracks.push({
+                  id: track.id,
+                  ...(track.title !== undefined ? { title: track.title } : {}),
+                  asset: audio.soundBank,
+                  format: "soundbank",
+                  durationSeconds: track.durationSeconds,
+                  loop: track.loop,
+                });
+                exported = true;
+              }
+              if (!exported) {
+                warnings.push(`sounds.remake_audio: track '${track.id}' has no MIDI and no SoundBank; skipped`);
+              }
+              for (const warning of track.warnings) {
+                warnings.push(`sounds.remake_audio.${track.id}: ${warning}`);
+              }
+            }
+            for (const sfx of manifestAudio.sfx) {
+              const existingSfx = audio.sfx.find((candidate) => candidate.id === sfx.id);
+              if (existingSfx) {
+                // Обычный путь: SFX уже экспортирован из того же SoundBank — не шумим warning'ом.
+                if (existingSfx.asset !== audio.soundBank || existingSfx.format !== "soundbank") {
+                  warnings.push(`sounds.remake_audio: sfx '${sfx.id}' already exported; skipped`);
+                }
+                continue;
+              }
+              if (!audio.soundBank) {
+                warnings.push(`sounds.remake_audio: sfx '${sfx.id}' requires a SoundBank; skipped`);
+                continue;
+              }
+              audio.sfx.push({ id: sfx.id, asset: audio.soundBank, format: "soundbank" });
+            }
+            pendingAudioScenes = manifestAudio.scenes;
+            pendingAudioCues = manifestAudio.cues;
+            for (const binding of manifestAudio.bindings ?? []) {
+              const [targetPrefix, targetId] = splitRemakeAudioId(binding.targetId);
+              const [sourcePrefix, sourceId] = splitRemakeAudioId(binding.sourceId);
+              const tracks = audio.tracks.some((track) => track.id === targetId);
+              const sfxTarget = audio.sfx.some((event) => event.id === targetId);
+              const tracksSource = audio.tracks.some((track) => track.id === sourceId);
+              const sfxSource = audio.sfx.some((event) => event.id === sourceId);
+              const valid =
+                (targetPrefix === "track" && sourcePrefix === "track" && tracks && tracksSource) ||
+                (targetPrefix === "sfx" && sourcePrefix === "sfx" && sfxTarget && sfxSource);
+              if (valid) pendingAudioBindings.push({ ...binding });
+              else {
+                warnings.push(
+                  `sounds.remake_audio: binding '${binding.id}' references unknown audio; skipped`,
+                );
+              }
+            }
+            for (const warning of manifestAudio.warnings) warnings.push(`sounds.remake_audio: ${warning}`);
+          }
+        } catch (error) {
+          warnings.push(
+            `sounds.remake_audio: invalid manifest (${error instanceof Error ? error.message : String(error)}); skipped`,
+          );
+        }
+      }
+    }
+  }
+
   // Привязка музыки к заглавному экрану.
   if (scenes.length > 0 && audio.tracks.length > 0) {
     const requestedMusic = config?.remake?.titleMusic;
@@ -1507,6 +1619,38 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   }
 
+  // Этап 16.4: привязка треков/SFX из sound-map к сценам и событиям (после создания всех сцен).
+  for (const [sceneId, entry] of Object.entries(pendingAudioScenes)) {
+    const scene = scenes.find((candidate) => candidate.id === sceneId);
+    if (!scene) {
+      warnings.push(`sounds.remake_audio: scene '${sceneId}' not found; music binding skipped`);
+      continue;
+    }
+    if (scene.kind === "native") {
+      warnings.push(`sounds.remake_audio: scene '${sceneId}' is native; music binding skipped`);
+      continue;
+    }
+    if (!audio.tracks.some((track) => track.id === entry.music)) {
+      warnings.push(
+        `sounds.remake_audio: scene '${sceneId}' references unknown track '${entry.music}'; skipped`,
+      );
+      continue;
+    }
+    scene.music = entry.music;
+  }
+  if (pendingAudioCues !== undefined) {
+    const cues: RemakeAudioCues = {};
+    for (const [cue, sfxId] of Object.entries(pendingAudioCues)) {
+      if (sfxId === undefined) continue;
+      if (!audio.sfx.some((event) => event.id === sfxId)) {
+        warnings.push(`sounds.remake_audio: cue '${cue}' references unknown sfx '${sfxId}'; skipped`);
+        continue;
+      }
+      cues[cue as keyof RemakeAudioCues] = sfxId;
+    }
+    if (Object.keys(cues).length > 0) audio.cues = cues;
+  }
+
   // Этап 16.2: оверлеи текста применяются после создания всех сцен (включая уровни/native).
   for (const overlay of pendingTextOverlays) {
     const scene = scenes.find((candidate) => candidate.id === overlay.sceneId);
@@ -1552,6 +1696,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     levels,
     audio,
     logic,
+    ...(pendingAudioBindings.length > 0 ? { bindings: pendingAudioBindings } : {}),
     assets,
     warnings: [...warnings],
   };
