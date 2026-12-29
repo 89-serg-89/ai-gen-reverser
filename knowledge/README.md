@@ -13,6 +13,7 @@
 | [vdp-registers.md](vdp-registers.md) | Регистры VDP, SAT/спрайты, палитровые линии, спрайт-атлас, тайлмапы, скролл, палитровые циклы, HUD, уровни и коллизии |
 | [browser-remake.md](browser-remake.md) | Remake Pack и браузерный рантайм: контракт пака, экспорт, спрайты/уровни/звук/логика/тексты, `GameRuntime`, SDK/хуки, валидация, сборка для публикации |
 | [texts.md](texts.md) | Тексты и шрифт игры (16.2): конфиг `remake.texts`, манифест `texts` v1, JSON-шрифт (4bpp-глифы + палитра), извлечение из ROM/VDP, оверлеи сцен, рендер шрифтом игры и редактор текстов Studio |
+| [remake-graphics.md](remake-graphics.md) | Графика и уровни (16.3): конфиг `remake.graphics`, JSON тайлсета/метатайлов, извлечение карты/палитры/спрайтов из VDP-кадра, редакторы тайла/палитры/спрайта Studio и применение правок в ремейке |
 | [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, `soundTrace`, параметры и ограничения |
 | [oracle.md](oracle.md) | Dev-only headless-эталон Genesis Plus GX: пин версии/хешей, лицензия и границы, `runOracle`, CLI `oracle` |
 | [hardware-trace.md](hardware-trace.md) | Версионируемый формат `HardwareTrace` (дельты VDP/звука, ввод, снимки RAM, покрытие кода) |

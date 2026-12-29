@@ -83,6 +83,14 @@ export const studioEditSchema = z.discriminatedUnion("type", [
     word: intSchema.min(0).max(0xffff),
   }),
   z.object({
+    type: z.literal("level-tile-pixel"),
+    levelId: identifierSchema,
+    tileIndex: intSchema.min(0).max(4095),
+    x: intSchema.min(0).max(63),
+    y: intSchema.min(0).max(63),
+    colorIndex: intSchema.min(0).max(15),
+  }),
+  z.object({
     type: z.literal("level-palette-color"),
     levelId: identifierSchema,
     line: intSchema.min(0).max(3),
@@ -418,6 +426,55 @@ function planEdit(input: ApplyStudioEditInput): EditPlan {
         ],
       };
     }
+    case "level-tile-pixel": {
+      const { level } = loadLevel(pack, assets, edit.levelId);
+      if (edit.tileIndex >= level.tileCount) {
+        throw new StudioEditError(
+          `Level '${edit.levelId}' has no tile index ${edit.tileIndex} (tileCount ${level.tileCount})`,
+        );
+      }
+      if (edit.x >= level.tileWidth || edit.y >= level.tileHeight) {
+        throw new StudioEditError(
+          `Pixel (${edit.x},${edit.y}) is outside tile ${level.tileWidth}x${level.tileHeight}`,
+        );
+      }
+      if (level.tileWidth % 2 !== 0) {
+        throw new StudioEditError(`Level '${edit.levelId}' tileWidth ${level.tileWidth} must be even (4bpp)`);
+      }
+      const minPaletteLength = Math.min(...level.paletteLines.map((line) => line.length));
+      if (edit.colorIndex >= minPaletteLength) {
+        throw new StudioEditError(
+          `Level '${edit.levelId}' palette line has length ${minPaletteLength}, colorIndex ${edit.colorIndex} is out of range`,
+        );
+      }
+      const bytes = Buffer.from(level.tilesBase64, "base64");
+      const bytesPerRow = level.tileWidth / 2;
+      const bytesPerTile = bytesPerRow * level.tileHeight;
+      const byteIndex = edit.tileIndex * bytesPerTile + edit.y * bytesPerRow + (edit.x >> 1);
+      if (byteIndex >= bytes.length) {
+        throw new StudioEditError(
+          `Level '${edit.levelId}' tile data is shorter than tileCount (${bytes.length} bytes)`,
+        );
+      }
+      const current = bytes[byteIndex]!;
+      bytes[byteIndex] =
+        (edit.x & 1) === 0
+          ? (current & 0x0f) | ((edit.colorIndex & 0x0f) << 4)
+          : (current & 0xf0) | (edit.colorIndex & 0x0f);
+      return {
+        area: "level",
+        layerKind: "data",
+        changes: [
+          {
+            id: changeId("level", `level:${edit.levelId}`, "tilesBase64"),
+            targetId: `level:${edit.levelId}`,
+            op: "set",
+            path: "tilesBase64",
+            value: bytes.toString("base64"),
+          },
+        ],
+      };
+    }
     case "level-palette-color": {
       const { level } = loadLevel(pack, assets, edit.levelId);
       if (edit.line >= level.paletteLines.length) {
@@ -653,6 +710,7 @@ export function studioEditLayerId(edit: StudioEdit): string {
     case "sprite-animation-duration":
       return layerIdFor("assets", "assets");
     case "level-cell":
+    case "level-tile-pixel":
     case "level-palette-color":
     case "level-spawn":
       return layerIdFor("data", "level");

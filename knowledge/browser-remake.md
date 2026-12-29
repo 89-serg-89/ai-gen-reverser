@@ -473,6 +473,26 @@ node scripts/build-web.mjs sonic
   с native-ядром и экранами Dune (значения и обоснование — канон в
   `knowledge/runtime-performance.md`); публикуемая `remake-project`-сборка остаётся ~1–2 МБ.
 
+## Графика и уровни (Этап 16.3)
+
+- **Контракт и Extractor:** `packages/contracts/src/remake-graphics.ts` (`remake.graphics`,
+  JSON-ассет тайлсета с метатайлами и манифест `tilesets.json`), `services/extractor/src/core/remake-graphics.ts`
+  (`extractRemakeGraphics`: VRAM-тайлы/nametable и CRAM-палитры кадра → `levels/<id>.json+png` +
+  `graphics/tilesets/<id>.json+tilesets.json`; SAT в VRAM → спрайт-атласы и анимации). Подробности —
+  [remake-graphics.md](remake-graphics.md).
+- **Builder/Studio:** `pack.tilesets[]` с палитрой `tileset_<id>`; `assembleRemakePack` применяет
+  `data`-правки `level:<id>` к JSON-ассету уровня; Studio получил `level-tile-pixel` (4bpp-пиксель
+  тайла) к существующим `level-cell`/`level-palette-color`/`sprite-frame`/`palette-color`.
+- **Dune:** уровень `mission1` (VDP-кадр 5900: `planeAddress` 0xC000/0xE000, 4 палитры,
+  `pixelOffset` 7/7, метатайлы 2×2) и SAT-спрайты (`unit_infantry`, `unit_raider`,
+  `cursor_brackets`, `hud_digits` left/right, `minimap`, `minimap_marker`) размещены
+  на level-сцене `level_mission1` (`sceneSprites` по SAT); `main.ts` рисует их
+  `drawSceneSprites` поверх тайлового фона. Стартовая камера `GameRuntime` — `{0,0}`
+  (`player.y: 104`), фактический кадр совпадает с превью; совпадение с `hud.png` —
+  0.967453 (тайлы/палитра) и 0.9982 (с SAT-спрайтами; 130 px — приоритеты/shadow
+  VDP, при движении world-спрайты пока экранно-фиксированы — TD-131). Правка
+  тайла/палитры/спрайта видна после сборки.
+
 ### Итог: формат Remake Pack и архитектура рантайма
 
 - **Remake Pack** (`packages/contracts/src/remake-pack.ts`, `schemaVersion: 1`, zod-валидация):

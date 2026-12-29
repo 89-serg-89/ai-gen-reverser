@@ -352,6 +352,7 @@ export const STUDIO_ASSISTANT_SYSTEM_PROMPT = `Ты — ИИ-ассистент 
    - {"type":"palette-color","paletteId":"...","line":0,"index":1,"color":"#RRGGBB"}
    - {"type":"level-palette-color","levelId":"...","line":0,"index":1,"color":"#RRGGBB"}
    - {"type":"level-cell","levelId":"...","layerIndex":0,"x":0,"y":0,"word":1}
+   - {"type":"level-tile-pixel","levelId":"...","tileIndex":0,"x":0,"y":0,"colorIndex":1}
    - {"type":"level-spawn","levelId":"...","x":0,"y":0}
    - {"type":"sprite-properties","spriteId":"...","properties":{"paletteId":"...","width":16,"height":16,"animations":["idle"]}}
    - {"type":"sprite-frame","spriteId":"...","frameId":"...","x":0,"y":0,"width":16,"height":16,"originX":8,"originY":8}
@@ -397,6 +398,7 @@ export const STUDIO_ASSISTANT_RESPONSE_SCHEMA: StudioAssistantResponseSchema = {
                     "sprite-frame",
                     "sprite-animation-duration",
                     "level-cell",
+                    "level-tile-pixel",
                     "level-palette-color",
                     "level-spawn",
                     "track-title",

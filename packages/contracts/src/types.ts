@@ -453,6 +453,8 @@ export interface GameRemakeConfig {
   screens?: GameRemakeScreensConfig;
   /** Этап 16.2: извлечение строк и шрифта игры (тексты + глифы + размещения на сценах). */
   texts?: GameRemakeTextsConfig;
+  /** Этап 16.3: графика и уровни (тайлсеты/метатайлы/палитры/карты миссий и спрайты из VDP). */
+  graphics?: import("./remake-graphics.js").RemakeGraphicsConfig;
 }
 
 /** Этап 16.2: источник шрифта игры (ROM-тайлы или VRAM-тайлы из кадра эмулятора). */

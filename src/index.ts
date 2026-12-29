@@ -87,6 +87,7 @@ import { migrateSubsystems } from "@ai-gen-reverser/extractor/core/subsystem-mig
 import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extractor/core/generated-rules.js";
 import { extractScreenFlow } from "@ai-gen-reverser/extractor/core/screen-flow.js";
 import { extractTexts } from "@ai-gen-reverser/extractor/core/texts.js";
+import { extractRemakeGraphics } from "@ai-gen-reverser/extractor/core/remake-graphics.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -6202,6 +6203,45 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Texts: remake.texts is not defined; skipped");
+        }
+
+        // Этап 16.3: реальные тайлсеты/метатайлы/палитры/карты миссий и спрайты/анимации
+        // из VDP-кадров (remake.graphics); Builder переносит их в pack.tilesets/levels/sprites.
+        const remakeGraphicsConfig = context.gameConfig?.remake?.graphics;
+        if (remakeGraphicsConfig) {
+          try {
+            const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            const graphicsRoot = await resolveExtractedOutputPath(path.join("extracted", game));
+            const screensRaw = context.gameConfig?.remake?.screens as
+              | { region?: "ntsc" | "pal"; events?: ReadonlyArray<{ frame: number; buttons: readonly string[] }> }
+              | undefined;
+            const screensInput =
+              screensRaw?.events !== undefined
+                ? {
+                    ...(screensRaw.region !== undefined ? { region: screensRaw.region } : {}),
+                    events: screensRaw.events.map((event) => ({
+                      frame: event.frame,
+                      buttons: [...event.buttons],
+                    })),
+                  }
+                : undefined;
+            const graphicsResult = extractRemakeGraphics(rom, {
+              game,
+              config: remakeGraphicsConfig,
+              outputRoot: graphicsRoot,
+              ...(screensInput !== undefined ? { screensInput } : {}),
+            });
+            console.log(
+              `Remake graphics saved: workspace/${formatWorkspacePath(graphicsResult.manifestPath)} (${graphicsResult.tilesets.length} tileset(s), ${graphicsResult.levelPaths.length} level(s), ${graphicsResult.spritePaths.length} sprite(s))`,
+            );
+            for (const warning of graphicsResult.manifest.warnings) console.log(`Warning: ${warning}`);
+          } catch (error) {
+            failed = true;
+            console.error(`Remake graphics failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Remake graphics: remake.graphics is not defined; skipped");
         }
 
         try {

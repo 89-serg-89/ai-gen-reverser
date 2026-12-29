@@ -36,6 +36,7 @@ import { attachNativeAudioOutput, type NativeAudioOutput } from "./native-audio.
 import {
   advanceSceneSprites,
   createSceneSpriteRuntime,
+  drawSceneSprites,
   drawSceneWithSprites,
 } from "./sprite-runtime.js";
 import {
@@ -684,6 +685,17 @@ async function boot(): Promise<void> {
         presentation.resolveEntitySprite(entity),
     };
     if (phase !== "gameOver") {
+      // Этап 16.3: спрайты level-сцены (SAT/UI поверх реального тайлового фона).
+      if (levelSceneId !== undefined) {
+        const presentedLevelScene = resolveDisplayScene(levelSceneId);
+        if (presentedLevelScene.sprites.length > 0) {
+          drawSceneSprites(
+            drawContext,
+            presentedLevelScene,
+            spriteRuntimeFor(presentedLevelScene).handles,
+          );
+        }
+      }
       drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
       drawRuntimeProjectiles(drawContext, game.projectiles, game.camera);
     }

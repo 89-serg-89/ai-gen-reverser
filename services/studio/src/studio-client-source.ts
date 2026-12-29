@@ -133,6 +133,16 @@ export const STUDIO_CLIENT_JS = `(function () {
         word: numberValue(form, "word"),
       };
     }
+    if (type === "level-tile-pixel") {
+      return {
+        type: type,
+        levelId: dataset.levelId,
+        tileIndex: numberValue(form, "tileIndex"),
+        x: numberValue(form, "x"),
+        y: numberValue(form, "y"),
+        colorIndex: numberValue(form, "colorIndex"),
+      };
+    }
     if (type === "level-palette-color") {
       return {
         type: type,

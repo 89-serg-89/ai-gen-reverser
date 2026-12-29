@@ -26,6 +26,10 @@ import {
   type TextsManifestOverlay,
 } from "@ai-gen-reverser/contracts/texts.js";
 import {
+  parseTilesetAssetJson,
+  parseTilesetManifestJson,
+} from "@ai-gen-reverser/contracts/remake-graphics.js";
+import {
   checkProjectBase,
   createProjectForBase,
   parseProject,
@@ -57,6 +61,7 @@ import {
   type RemakeText,
   type RemakeSceneSprite,
   type RemakeSprite,
+  type RemakeTileset,
   type SpriteAtlas,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { validateSoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
@@ -935,6 +940,93 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     });
   }
 
+  // 3.55. Этап 16.3: тайлсеты/метатайлы из extracted/<game>/graphics/tilesets/
+  //       (tilesets.json + <id>.json) → pack.tilesets и палитры tileset_<id>.
+  const tilesets: RemakeTileset[] = [];
+  const tilesetsManifestRel = `extracted/${game}/graphics/tilesets/tilesets.json`;
+  if (fs.existsSync(path.join(gameDirAbs, "graphics", "tilesets", "tilesets.json"))) {
+    const tilesetsBuffer = await readExtractedSource(tilesetsManifestRel, "graphics.tilesets");
+    if (tilesetsBuffer) {
+      try {
+        const tilesetManifest = parseTilesetManifestJson(tilesetsBuffer.toString("utf-8"));
+        if (tilesetManifest.game !== game) {
+          warnings.push(
+            `graphics.tilesets: manifest game '${tilesetManifest.game}' does not match game '${game}'; skipped`,
+          );
+        } else {
+          for (const entry of tilesetManifest.tilesets) {
+            if (!identifierPattern.test(entry.id)) {
+              warnings.push(`graphics.tilesets '${entry.id}': invalid tileset id; skipped`);
+              continue;
+            }
+            if (!isSafeRemakeAssetPath(entry.asset)) {
+              warnings.push(`graphics.tilesets '${entry.id}': unsafe asset path '${entry.asset}'; skipped`);
+              continue;
+            }
+            const tilesetRel = `extracted/${game}/${entry.asset}`;
+            const tilesetBuffer = await readExtractedSource(tilesetRel, `tileset '${entry.id}'`);
+            if (!tilesetBuffer) {
+              warnings.push(`graphics.tilesets '${entry.id}': asset '${entry.asset}' is missing; skipped`);
+              continue;
+            }
+            if (crypto.createHash("sha256").update(tilesetBuffer).digest("hex") !== entry.sha256) {
+              warnings.push(`graphics.tilesets '${entry.id}': sha256 mismatch; skipped`);
+              continue;
+            }
+            let tilesetAsset;
+            try {
+              tilesetAsset = parseTilesetAssetJson(tilesetBuffer.toString("utf-8"));
+            } catch (error) {
+              warnings.push(
+                `graphics.tilesets '${entry.id}': invalid tileset asset (${error instanceof Error ? error.message : String(error)}); skipped`,
+              );
+              continue;
+            }
+            if (tilesetAsset.id !== entry.id) {
+              warnings.push(`graphics.tilesets '${entry.id}': asset id '${tilesetAsset.id}' mismatch; skipped`);
+              continue;
+            }
+            if (
+              tilesetAsset.tileWidth !== entry.tileWidth ||
+              tilesetAsset.tileHeight !== entry.tileHeight ||
+              tilesetAsset.tileCount !== entry.tileCount ||
+              (tilesetAsset.metatiles !== undefined) !== entry.hasMetatiles
+            ) {
+              warnings.push(`graphics.tilesets '${entry.id}': metadata mismatch with manifest; skipped`);
+              continue;
+            }
+            const copied = await copyAsset(
+              tilesetRel,
+              "tilesets",
+              "tileset",
+              "application/json",
+              `tileset.${entry.id}`,
+              `${entry.id}.json`,
+            );
+            if (!copied) continue;
+            const paletteId = `tileset_${entry.id}`;
+            if (!palettes.some((palette) => palette.id === paletteId)) {
+              palettes.push({ id: paletteId, lines: tilesetAsset.paletteLines.map((line) => [...line]) });
+            }
+            tilesets.push({
+              id: entry.id,
+              asset: copied.path,
+              tileWidth: tilesetAsset.tileWidth,
+              tileHeight: tilesetAsset.tileHeight,
+              tileCount: tilesetAsset.tileCount,
+              paletteId,
+            });
+          }
+          for (const warning of tilesetManifest.warnings) warnings.push(`graphics.tilesets: ${warning}`);
+        }
+      } catch (error) {
+        warnings.push(
+          `graphics.tilesets: invalid tileset manifest (${error instanceof Error ? error.message : String(error)}); skipped`,
+        );
+      }
+    }
+  }
+
   // 3.6. Тайловые уровни (Этап 7.3): extracted/<game>/levels/<name>.{json,png}
   //      и сцены kind="level" из levels.<name>, плюс палитра уровня в palettes[].
   const levels: RemakeLevel[] = [];
@@ -1453,7 +1545,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     palettes,
     ...(fonts.length > 0 ? { fonts } : {}),
     ...(texts.length > 0 ? { texts } : {}),
-    tilesets: [],
+    tilesets,
     sprites,
     scenes,
     ...(screenFlow !== undefined ? { screenFlow } : {}),

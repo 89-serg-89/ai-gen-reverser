@@ -58,3 +58,4 @@ export * from "./project-patches.js";
 export * from "./mods.js";
 export * from "./vdp-state.js";
 export * from "./remake-save-state.js";
+export * from "./remake-graphics.js";

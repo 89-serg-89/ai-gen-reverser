@@ -320,6 +320,13 @@ function renderLevelEditor(snapshot: StudioWorkspaceSnapshot): string {
 <label class="field">word <input type="number" name="word" value="0" min="0" max="65535"></label>
 <button class="button small" type="submit">Записать тайл</button>
 </form>
+<form class="inline-form" data-edit-type="level-tile-pixel" data-level-id="${attr(level.id)}">
+<label class="field">тайл <input type="number" name="tileIndex" value="0" min="0" max="${level.tileCount - 1}"></label>
+<label class="field">x <input type="number" name="x" value="0" min="0" max="${level.tileWidth - 1}"></label>
+<label class="field">y <input type="number" name="y" value="0" min="0" max="${level.tileHeight - 1}"></label>
+<label class="field">цвет <input type="number" name="colorIndex" value="1" min="0" max="15"></label>
+<button class="button small" type="submit">Записать пиксель тайла</button>
+</form>
 <form class="inline-form" data-edit-type="level-spawn" data-level-id="${attr(level.id)}">
 <label class="field">spawn x <input type="number" name="x" value="${level.spawn?.x ?? 0}"></label>
 <label class="field">spawn y <input type="number" name="y" value="${level.spawn?.y ?? 0}"></label>

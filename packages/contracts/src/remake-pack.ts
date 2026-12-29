@@ -457,6 +457,9 @@ export const levelLayerSchema = z.object({
   offsetX: z.number().int().default(0),
   offsetY: z.number().int().default(0),
   tileBase: z.number().int().min(0).max(0x7ff).optional(),
+  /** Этап 16.3: пиксельный сдвиг слоя (остаток VDP scroll, -64..64 px). */
+  pixelOffsetX: z.number().int().min(-64).max(64).optional(),
+  pixelOffsetY: z.number().int().min(-64).max(64).optional(),
   transparentColor0: z.boolean().default(false),
   /** Не рисовать ячейки с word == 0 (удобно для HUD/оверлеев). */
   skipZeroCells: z.boolean().default(false),

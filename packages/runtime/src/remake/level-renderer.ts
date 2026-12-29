@@ -143,12 +143,14 @@ export function renderLevelFrame(level: LevelAsset, options: RenderLevelFrameOpt
     const planeHeightPx = layer.height * 8;
     const isHud = layer.role === "hud";
     const scroll = layer.scroll;
+    const pixelOffsetX = layer.pixelOffsetX ?? 0;
+    const pixelOffsetY = layer.pixelOffsetY ?? 0;
     const scrollX = isHud
-      ? layer.offsetX * 8
-      : layer.offsetX * 8 + camera.x * scroll.factorX + scroll.autoX * timeSeconds;
+      ? layer.offsetX * 8 + pixelOffsetX
+      : layer.offsetX * 8 + pixelOffsetX + camera.x * scroll.factorX + scroll.autoX * timeSeconds;
     const scrollY = isHud
-      ? layer.offsetY * 8
-      : layer.offsetY * 8 + camera.y * scroll.factorY + scroll.autoY * timeSeconds;
+      ? layer.offsetY * 8 + pixelOffsetY
+      : layer.offsetY * 8 + pixelOffsetY + camera.y * scroll.factorY + scroll.autoY * timeSeconds;
     const wrapX = !isHud && scroll.wrapX;
     const wrapY = !isHud && scroll.wrapY;
 

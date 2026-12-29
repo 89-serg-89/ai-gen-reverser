@@ -216,7 +216,7 @@
     },
     "initialState": {
       "entities": [
-        { "id": "player", "type": "missile", "x": 48, "y": 112 },
+        { "id": "player", "type": "missile", "x": 48, "y": 104 },
         { "id": "raider-1", "type": "raider", "x": 220, "y": 112 },
         { "id": "raider-2", "type": "raider", "x": 264, "y": 112 }
       ],
@@ -233,6 +233,148 @@
   "remake": {
     "title": "Dune: The Battle for Arrakis — Remake",
     "titleMusic": "mainTheme",
+    "graphics": {
+      "levels": {
+        "mission1": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "title": "Arrakis — Mission 1",
+          "tiles": { "tileStart": 0, "tileCount": 2048 },
+          "paletteLines": [0, 1, 2, 3],
+          "layers": [
+            {
+              "id": "terrain",
+              "role": "background",
+              "plane": "a",
+              "planeAddress": "0xC000",
+              "width": 64,
+              "height": 32,
+              "offsetX": 16,
+              "offsetY": 0,
+              "pixelOffsetX": 7,
+              "pixelOffsetY": 7,
+              "transparentColor0": false,
+              "scroll": { "factorX": 1, "factorY": 1, "wrapX": false, "wrapY": false }
+            },
+            {
+              "id": "overlay",
+              "role": "foreground",
+              "plane": "b",
+              "planeAddress": "0xE000",
+              "width": 64,
+              "height": 32,
+              "offsetX": 16,
+              "offsetY": 0,
+              "pixelOffsetX": 7,
+              "pixelOffsetY": 7,
+              "transparentColor0": true,
+              "scroll": { "factorX": 1, "factorY": 1, "wrapX": false, "wrapY": false }
+            }
+          ],
+          "metatiles": {
+            "widthTiles": 2,
+            "heightTiles": 2,
+            "plane": "a",
+            "planeAddress": "0xC000",
+            "offsetX": 16,
+            "offsetY": 0,
+            "width": 40,
+            "height": 28
+          },
+          "preview": { "width": 320, "height": 224 }
+        }
+      },
+      "sprites": {
+        "unit_infantry": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [{ "id": "idle", "satIndex": 9 }],
+          "animations": { "idle": { "loop": true, "frames": [{ "frame": "idle", "durationMs": 200 }] } },
+          "origin": { "x": 8, "y": 8 },
+          "hitbox": { "x": 4, "y": 4, "width": 8, "height": 8 }
+        },
+        "unit_raider": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [{ "id": "idle", "satIndex": 11 }],
+          "animations": { "idle": { "loop": true, "frames": [{ "frame": "idle", "durationMs": 200 }] } },
+          "origin": { "x": 4, "y": 4 },
+          "hitbox": { "x": 0, "y": 0, "width": 8, "height": 8 }
+        },
+        "cursor_brackets": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [
+            { "id": "left", "satIndex": 2 },
+            { "id": "right", "satIndex": 3 }
+          ],
+          "animations": {
+            "left": { "loop": true, "frames": [{ "frame": "left", "durationMs": 200 }] },
+            "right": { "loop": true, "frames": [{ "frame": "right", "durationMs": 200 }] }
+          },
+          "origin": { "x": 0, "y": 0 },
+          "hitbox": { "x": 0, "y": 0, "width": 16, "height": 32 }
+        },
+        "hud_digits": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [
+            { "id": "left", "satIndex": 0 },
+            { "id": "right", "satIndex": 1 }
+          ],
+          "animations": {
+            "left": { "loop": true, "frames": [{ "frame": "left", "durationMs": 200 }] },
+            "right": { "loop": true, "frames": [{ "frame": "right", "durationMs": 200 }] }
+          },
+          "origin": { "x": 0, "y": 0 }
+        },
+        "minimap": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [
+            { "id": "tl", "satIndex": 5 },
+            { "id": "tr", "satIndex": 6 },
+            { "id": "bl", "satIndex": 7 },
+            { "id": "br", "satIndex": 8 }
+          ],
+          "animations": {
+            "tl": { "loop": true, "frames": [{ "frame": "tl", "durationMs": 200 }] },
+            "tr": { "loop": true, "frames": [{ "frame": "tr", "durationMs": 200 }] },
+            "bl": { "loop": true, "frames": [{ "frame": "bl", "durationMs": 200 }] },
+            "br": { "loop": true, "frames": [{ "frame": "br", "durationMs": 200 }] }
+          },
+          "origin": { "x": 0, "y": 0 }
+        },
+        "minimap_marker": {
+          "source": "vdp",
+          "frame": 5900,
+          "region": "ntsc",
+          "useScreensInput": true,
+          "satAddress": "0x0F000",
+          "frames": [{ "id": "idle", "satIndex": 4 }],
+          "animations": { "idle": { "loop": true, "frames": [{ "frame": "idle", "durationMs": 200 }] } },
+          "origin": { "x": 0, "y": 0 },
+          "hitbox": { "x": 0, "y": 0, "width": 8, "height": 8 }
+        }
+      }
+    },
     "screens": {
       "frames": 6000,
       "region": "ntsc",
@@ -330,6 +472,150 @@
       ]
     },
     "sceneSprites": [
+      {
+        "sceneId": "level_mission1",
+        "sprite": "hud_digits",
+        "animation": "left",
+        "x": 256,
+        "y": 16,
+        "layer": "front",
+        "zIndex": 5
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "hud_digits",
+        "animation": "right",
+        "x": 272,
+        "y": 16,
+        "layer": "front",
+        "zIndex": 5
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "minimap",
+        "animation": "tl",
+        "x": 240,
+        "y": 144,
+        "layer": "front",
+        "zIndex": 3
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "minimap",
+        "animation": "tr",
+        "x": 272,
+        "y": 144,
+        "layer": "front",
+        "zIndex": 3
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "minimap",
+        "animation": "bl",
+        "x": 240,
+        "y": 176,
+        "layer": "front",
+        "zIndex": 3
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "minimap",
+        "animation": "br",
+        "x": 272,
+        "y": 176,
+        "layer": "front",
+        "zIndex": 3
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "minimap_marker",
+        "animation": "idle",
+        "x": 253,
+        "y": 179,
+        "layer": "front",
+        "zIndex": 4
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "cursor_brackets",
+        "animation": "left",
+        "x": 105,
+        "y": 73,
+        "layer": "front",
+        "zIndex": 6
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "cursor_brackets",
+        "animation": "right",
+        "x": 121,
+        "y": 73,
+        "layer": "front",
+        "zIndex": 6
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_infantry",
+        "animation": "idle",
+        "x": 105,
+        "y": 201,
+        "layer": "front",
+        "zIndex": 7
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_infantry",
+        "animation": "idle",
+        "x": 201,
+        "y": 73,
+        "layer": "front",
+        "zIndex": 7
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_raider",
+        "animation": "idle",
+        "x": 233,
+        "y": 137,
+        "layer": "front",
+        "zIndex": 8
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_raider",
+        "animation": "idle",
+        "x": 69,
+        "y": 133,
+        "layer": "front",
+        "zIndex": 8
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_raider",
+        "animation": "idle",
+        "x": 77,
+        "y": 133,
+        "layer": "front",
+        "zIndex": 8
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_raider",
+        "animation": "idle",
+        "x": 73,
+        "y": 141,
+        "layer": "front",
+        "zIndex": 8
+      },
+      {
+        "sceneId": "level_mission1",
+        "sprite": "unit_raider",
+        "animation": "idle",
+        "x": 73,
+        "y": 73,
+        "layer": "front",
+        "zIndex": 8
+      },
       {
         "sprite": "explosion",
         "animation": "burst",

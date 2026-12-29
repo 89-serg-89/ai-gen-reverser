@@ -421,6 +421,14 @@ const studioEditSchema = z.discriminatedUnion("type", [
     word: z.number().int().min(0).max(0xffff),
   }),
   z.object({
+    type: z.literal("level-tile-pixel"),
+    levelId: z.string().min(1).max(128),
+    tileIndex: z.number().int().min(0).max(4095),
+    x: z.number().int().min(0).max(63),
+    y: z.number().int().min(0).max(63),
+    colorIndex: z.number().int().min(0).max(15),
+  }),
+  z.object({
     type: z.literal("level-palette-color"),
     levelId: z.string().min(1).max(128),
     line: z.number().int().min(0).max(3),

@@ -32,6 +32,7 @@ import {
 } from "@ai-gen-reverser/contracts/project.js";
 import {
   isSafeRemakeAssetPath,
+  parseLevel,
   parseRemakePack,
   REMAKE_BINDING_KINDS,
   type RemakeAsset,
@@ -568,8 +569,24 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
     switch (kind) {
       case "scene":
         return makePackArrayAdapter(pack.scenes, value, targetId);
-      case "level":
-        return makePackArrayAdapter(pack.levels, value, targetId);
+      case "level": {
+        // Этап 16.3: правки редактора уровней (слой data) меняют JSON-ассет уровня
+        // (layers/words/paletteLines/tilesBase64/spawn), а не метаданные records в pack.levels.
+        const levelEntry = pack.levels.find((entry) => entry.id === value);
+        if (!levelEntry) throw new RemakeAssemblyError(`Unknown data target '${targetId}': not found`);
+        const record = findAssetByPath(levelEntry.asset);
+        if (!record) throw new RemakeAssemblyError(`Level asset not found: ${levelEntry.asset}`);
+        const adapter = makeJsonAssetAdapter(record);
+        return {
+          label: targetId,
+          get: () => adapter.get(),
+          replace: (value) => adapter.replace(parseLevel(value)),
+          commit: () => {
+            const next = parseLevel(adapter.get());
+            adapter.replace(next);
+          },
+        };
+      }
       case "sprite":
         return makePackArrayAdapter(pack.sprites, value, targetId);
       case "palette":
