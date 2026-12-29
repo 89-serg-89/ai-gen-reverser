@@ -9,6 +9,7 @@ import {
 } from "@ai-gen-reverser/contracts/content-hash.js";
 import type { BasePack } from "@ai-gen-reverser/contracts/base-pack.js";
 import { validateGameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
+import { parseGameModelJson, type GameModel } from "@ai-gen-reverser/contracts/game-model.js";
 import {
   isAllowedModHookKind,
   isSupportedModHookPoint,
@@ -683,6 +684,20 @@ function loadGameplay(
   return validateGameplayAsset(JSON.parse(buffer.toString("utf-8")));
 }
 
+function loadGameModel(
+  pack: RemakePack,
+  assets: ReadonlyMap<string, Buffer>,
+): GameModel | null {
+  if (!pack.gameModel) return null;
+  const buffer = assets.get(pack.gameModel);
+  if (!buffer) throw new Error(`game model asset '${pack.gameModel}' is missing`);
+  const model = parseGameModelJson(buffer.toString("utf-8"));
+  if (model.game !== pack.game) {
+    throw new Error(`game model '${model.game}' does not match pack game '${pack.game}'`);
+  }
+  return model;
+}
+
 function makeReport(
   base: Partial<StudioHeadlessReport>,
   frames: number,
@@ -711,10 +726,12 @@ function runSingle(params: {
   maxFrames: number;
 }): SingleRunResult {
   const gameplay = loadGameplay(params.pack, params.assets);
+  const gameModel = loadGameModel(params.pack, params.assets);
   const levelAssets = loadLevelAssets(params.pack, params.assets);
   const slice = createGameSlice({
     pack: params.pack,
     gameplay,
+    gameModel,
     levelAssets,
   });
 

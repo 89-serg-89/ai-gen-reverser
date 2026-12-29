@@ -28,6 +28,7 @@ import {
   type RemakePack,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { validateGameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
+import { parseGameModelJson, type GameModel } from "@ai-gen-reverser/contracts/game-model.js";
 import {
   INPUT_BIT,
   INPUT_BUTTONS,
@@ -670,6 +671,7 @@ function buildRuntimeTimeline(
   game: string,
   pack: RemakePack,
   gameplay: ReturnType<typeof validateGameplayAsset> | null,
+  gameModel: GameModel | null,
   levelAssets: ReadonlyMap<string, LevelAsset>,
   warnings: string[],
 ): StudioRuntimeTimeline | null {
@@ -677,6 +679,7 @@ function buildRuntimeTimeline(
     const slice = createGameSlice({
       pack,
       gameplay,
+      gameModel,
       levelAssets,
     });
     const scriptInput = createGameDemoScript(game, pack);
@@ -1258,6 +1261,28 @@ export async function loadStudioWorkspace(
       warnings.push(`gameplay asset is missing: ${previewPack.logic.gameplay}`);
     }
   }
+  let gameModel: GameModel | null = null;
+  if (previewPack.gameModel) {
+    const buffer = previewAssets.get(previewPack.gameModel);
+    if (buffer) {
+      try {
+        const parsedModel = parseGameModelJson(buffer.toString("utf-8"));
+        if (parsedModel.game !== previewPack.game) {
+          warnings.push(
+            `game model '${parsedModel.game}' does not match pack game '${previewPack.game}'`,
+          );
+        } else {
+          gameModel = parsedModel;
+        }
+      } catch (error) {
+        warnings.push(
+          `game model asset '${previewPack.gameModel}' is invalid: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else {
+      warnings.push(`game model asset is missing: ${previewPack.gameModel}`);
+    }
+  }
   const levelAssets = new Map<string, LevelAsset>();
 
   // Веб-сборка и manifest.
@@ -1597,7 +1622,7 @@ export async function loadStudioWorkspace(
       segments,
     };
   });
-  const runtimeTimeline = buildRuntimeTimeline(game, previewPack, gameplay, levelAssets, warnings);
+  const runtimeTimeline = buildRuntimeTimeline(game, previewPack, gameplay, gameModel, levelAssets, warnings);
   const timeline: StudioTimeline = {
     traces,
     runtime: runtimeTimeline,

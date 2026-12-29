@@ -209,6 +209,14 @@ node scripts/build-web.mjs sonic
   - `runGameReplay(runtime, script, { stepSeconds?, stopOnTerminal? })`,
     `replayInputAt(script, step)`, `replayLength(script)` — детерминированные скриптованные
     прогоны (фиксированные отрезки `{ frames, input }`), основа для 7.7 и `?demo=1`.
+- **Игровая модель (17.1):** `packages/contracts/src/game-model.ts` задаёт общий
+  контракт `game-model` v1 (карта/сетка, юниты/здания, ресурсы/экономика, цели,
+  победа/поражение, спавн/волны, кооперация сцен) и детерминированную оценку
+  условий/исхода миссии; `RemakePack.gameModel` указывает JSON-ассет
+  (`assets/game-model/game_model.json`, `asset kind: "game-model"`). `main.ts` грузит
+  модель и передаёт в `createGameSlice`; generic-адаптер при наличии модели строит
+  сущности/размещения/переменные/сцены/правила из выбранной миссии, иначе работает
+  по `gameplay.json`. Подробности — [game-model.md](game-model.md).
 - **Адаптер `services/studio/src/games/` (с 14.3 без адаптеров под игру)**:
   - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
     выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и

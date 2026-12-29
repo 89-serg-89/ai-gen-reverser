@@ -72,6 +72,10 @@ import {
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { validateSoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
 import { validateGameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
+import {
+  GAME_MODEL_MAX_JSON_BYTES,
+  validateGameModel,
+} from "@ai-gen-reverser/contracts/game-model.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export interface RemakeExportOptions {
@@ -450,6 +454,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       | "sprites"
       | "tilesets"
       | "gameplay"
+      | "game-model"
       | "texts"
       | "other",
     kind: RemakeAsset["kind"],
@@ -1432,6 +1437,49 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   }
 
+  // Этап 17.1: data-driven игровая модель (если извлечена) → assets/game-model/game_model.json.
+  let gameModelPath: string | undefined;
+  {
+    const gameModelRel = `extracted/${game}/game-model/game_model.json`;
+    if (fs.existsSync(path.join(gameDirAbs, "game-model", "game_model.json"))) {
+      const gameModelBuffer = await readExtractedSource(gameModelRel, "gameModel.data");
+      if (gameModelBuffer) {
+        try {
+          if (gameModelBuffer.length > GAME_MODEL_MAX_JSON_BYTES) {
+            warnings.push(
+              `gameModel.data: game_model.json exceeds ${GAME_MODEL_MAX_JSON_BYTES} bytes; skipped`,
+            );
+          } else {
+            const modelResult = validateGameModel(JSON.parse(gameModelBuffer.toString("utf-8")));
+            if (!modelResult.success) {
+              warnings.push(
+                `gameModel.data: invalid game_model.json (${modelResult.errors.join("; ")}); skipped`,
+              );
+            } else if (modelResult.model.game !== game) {
+              warnings.push(
+                `gameModel.data: game_model.game '${modelResult.model.game}' does not match game '${game}'; skipped`,
+              );
+            } else {
+              const copied = await copyAsset(
+                gameModelRel,
+                "game-model",
+                "game-model",
+                "application/json",
+                "gameModel.data",
+                "game_model.json",
+              );
+              if (copied) gameModelPath = copied.path;
+            }
+          }
+        } catch (error) {
+          warnings.push(
+            `gameModel.data: invalid game_model.json (${error instanceof Error ? error.message : String(error)}); skipped`,
+          );
+        }
+      }
+    }
+  }
+
   // Этап 11.5: артефакт «точное ядро» (exact-core v1) из extracted/<game>/core/
   // переносится в Base Pack локально (под assets/core/), не попадая в git.
   let baseCoreOption: Record<string, unknown> | undefined;
@@ -1696,6 +1744,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     levels,
     audio,
     logic,
+    ...(gameModelPath !== undefined ? { gameModel: gameModelPath } : {}),
     ...(pendingAudioBindings.length > 0 ? { bindings: pendingAudioBindings } : {}),
     assets,
     warnings: [...warnings],

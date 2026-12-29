@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 40 |
-| тесты | 22 |
+| hardening | 41 |
+| тесты | 23 |
 | улучшение | 17 |
-| доки | 12 |
-| **Всего** | **125** |
+| доки | 13 |
+| **Всего** | **128** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -240,6 +240,14 @@
 | --- | --- | --- | --- | --- |
 | TD-134 | hardening | `services/extractor/src/core/remake-audio.ts` | Публичный API `extractRemakeAudio` пишет `sound_bank.json`/`remake_audio.json`/`<id>.mid` в переданный `outputDir` без проверки границ `workspace/extracted`/symlink (CLI проверяет `resolveExtractedOutputPath`); паттерн TD-124/TD-126/TD-132. Условие активации: вызов API с произвольным `outputDir`/подменённый symlink. | [security-174536](process/security-opencode-20261229-174536.md) P2-1 |
 | TD-135 | тесты | `tests/remake-audio.test.ts`, `tests/remake-extract-all.test.ts` | Не покрыты: `extractRemakeAudio` с ошибкой MIDI → warning без потери трека, Builder fallback `format: "soundbank"` без MIDI/сцена `kind: "native"`/SFX без SoundBank, fallback `selectMusic`/`briefingMusic` в `GameRuntime`, `extract-all` CLI при ошибке `remake.audio`, верхние границы `tracks/sfx/scenes` сверх лимитов конфига; также `binding-set` с `track:`→`sfx:` и дубликаты SFX из другого источника. | [audit-174029](process/audit-opencode-20261229-174029.md) (пробелы тестов), [security-174536](process/security-opencode-20261229-174536.md) (пробелы тестов) |
+
+## Игровая модель (17.1)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-136 | доки | `packages/contracts/src/contract-versions.ts` | Формат `game-model` не заведён в `CONTRACT_DESCRIPTORS`/миграции (как и remake-подконтракты 16.2–16.4); добавить дескриптор и политику версий при следующем обновлении реестра контрактов/17.2. | [audit-181936](process/audit-opencode-20261229-181936.md) P2-4 |
+| TD-137 | тесты | `tests/game-model.test.ts`, `tests/studio-ui.test.ts` | Нет теста warning-фолбэка `loadStudioWorkspace` для битой/чужой/отсутствующей `gameModel` (timeline) — headless-ошибки покрыты; добавить при следующем касании Studio workspace/timeline. | [audit-181936](process/audit-opencode-20261229-181936.md) P2-6 |
+| TD-138 | hardening | `services/builder/src/remake-export.ts` | `readExtractedSource` проверяет realpath только относительно корня `extracted/`, а не каталога конкретной игры (pre-existing для всех ассетов); меж-игровая подмена частично закрыта сверкой `game`, но читать чужие каталоги технически можно. Условие активации: подменённый/связанный каталог внутри локального `extracted/`. | [security-182315](process/security-opencode-20261229-182315.md) P2-4 |
 
 ## Закрытые записи (архив)
 

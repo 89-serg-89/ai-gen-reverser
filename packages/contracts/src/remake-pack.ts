@@ -96,6 +96,7 @@ const assetKindSchema = z.enum([
   "level",
   "audio",
   "gameplay",
+  "game-model",
   "core",
   "other",
 ]);
@@ -729,6 +730,8 @@ const remakePackBaseSchema = z.object({
   levels: z.array(remakeLevelSchema).default([]),
   audio: remakeAudioSchema.default({}),
   logic: remakeLogicSchema.default({}),
+  /** Этап 17.1: JSON-ассет data-driven игровой модели (карта/сетка, юниты/здания, экономика, миссии, цели, спавны, сцены). */
+  gameModel: assetPathSchema.optional(),
   /** Этап 8.6: разметка хуков SDK v0 (Base Pack + Project hooks), компилируемая на сборке. */
   mods: remakeModsSchema.optional(),
   /** Этап 13.2: действующие привязки представления/звука (из markups/project bindings). */
@@ -939,6 +942,7 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   pack.logic.functions.forEach((fn, index) => requireAsset(fn.asset, `logic.functions[${index}].asset`));
   requireAsset(pack.logic.program, "logic.program");
   requireAsset(pack.logic.gameplay, "logic.gameplay");
+  requireAsset(pack.gameModel, "gameModel");
 
   // Этап 13.3: overrides проверяются по ассетам и функциям пакета.
   if (pack.overrides) {

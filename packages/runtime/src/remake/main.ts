@@ -15,6 +15,7 @@ import {
   type SpriteAtlas,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { parseGameplayAssetJson, type GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
+import { parseGameModelJson, type GameModel } from "@ai-gen-reverser/contracts/game-model.js";
 import { FixedStepLoop } from "./game-loop.js";
 import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
 import { parseSoundBankJson, type SoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
@@ -317,6 +318,17 @@ async function boot(): Promise<void> {
     }
   }
 
+  // Этап 17.1: data-driven игровая модель (общая, без ветвлений по id игры).
+  let gameModel: GameModel | null = null;
+  if (pack.gameModel) {
+    const gameModelUrl = store.resolve(pack.gameModel);
+    if (!gameModelUrl) throw new Error(`Не найден ассет игровой модели: ${pack.gameModel}`);
+    gameModel = parseGameModelJson(await loadTextAsset(gameModelUrl));
+    if (gameModel.game !== pack.game) {
+      throw new Error(`Ассет игровой модели относится к игре '${gameModel.game}', а не '${pack.game}'`);
+    }
+  }
+
   // Этап 7.4: SoundBank + браузерный FM/PSG-синтезатор и аудио-менеджер.
   let soundBank: SoundBank | null = null;
   if (pack.audio.soundBank) {
@@ -541,7 +553,7 @@ async function boot(): Promise<void> {
 
   // Этап 7.6: игровой слой — адаптер игры + детерминированный GameRuntime.
   const game = new GameRuntime(
-    createGameSlice({ pack, gameplay: gameplayAsset, levelAssets }),
+    createGameSlice({ pack, gameplay: gameplayAsset, gameModel, levelAssets }),
     { hooks: mods },
   );
   mods.bindRuntime?.(game);

@@ -1,6 +1,13 @@
 // Этап 7.6: обобщённый адаптер игры (fallback для любой игры с gameplay-ассетом).
 // Строит GameSliceDefinition из Remake Pack, gameplay.json и (опционально) уровня.
 
+import type {
+  GameModel,
+  GameModelCondition,
+  GameModelMission,
+  GameModelSceneCooperation,
+} from "@ai-gen-reverser/contracts/game-model.js";
+import { resolveGameModelScenes } from "@ai-gen-reverser/contracts/game-model.js";
 import type { GameplayAsset, GameplayEntity } from "@ai-gen-reverser/contracts/gameplay.js";
 import type { LevelAsset, RemakePack, RemakeScene } from "@ai-gen-reverser/contracts/remake-pack.js";
 import type {
@@ -164,9 +171,183 @@ export function deriveGameRules(
   };
 }
 
+export function selectGameModelMission(
+  model: GameModel,
+): { missionId: string; mission: GameModelMission } | null {
+  const missionId =
+    model.startMission !== undefined && Object.hasOwn(model.missions, model.startMission)
+      ? model.startMission
+      : Object.keys(model.missions)[0];
+  if (missionId === undefined) return null;
+  const mission = Object.hasOwn(model.missions, missionId) ? model.missions[missionId] : undefined;
+  return mission ? { missionId, mission } : null;
+}
+
+function collectConditions(condition: GameModelCondition, out: GameModelCondition[]): void {
+  out.push(condition);
+  // Совместимый маппинг не разворачивает отрицание: `not` не считается
+  // подтверждением вложенного условия (иначе смысл инвертируется).
+  if (condition.kind === "allOf" || condition.kind === "anyOf") {
+    for (const child of condition.conditions) collectConditions(child, out);
+  }
+}
+
+/** Совместимый маппинг условий модели в ограниченные правила GameSliceRules (17.1). */
+export function deriveGameRulesFromGameModel(
+  model: GameModel,
+  mission: GameModelMission,
+): {
+  victory: GameVictoryCondition;
+  defeat: GameDefeatCondition[];
+  missionMs?: number;
+  goal?: { x: number; y: number; width: number; height: number };
+  enemyChase: boolean;
+} {
+  const map = model.maps[mission.mapId];
+  const victoryConditions: GameModelCondition[] = [];
+  for (const condition of mission.victory.conditions) collectConditions(condition, victoryConditions);
+  const defeatConditions: GameModelCondition[] = [];
+  for (const condition of mission.defeat.conditions) collectConditions(condition, defeatConditions);
+
+  let victory: GameVictoryCondition = "defeatEnemies";
+  let goal: { x: number; y: number; width: number; height: number } | undefined;
+  const goalCondition = victoryConditions.find(
+    (condition): condition is Extract<GameModelCondition, { kind: "entityInZone" }> =>
+      condition.kind === "entityInZone",
+  );
+  const surviveCondition = victoryConditions.find(
+    (condition): condition is Extract<GameModelCondition, { kind: "timeElapsed" }> =>
+      condition.kind === "timeElapsed",
+  );
+  if (goalCondition && map) {
+    const zone = map.zones.find((candidate) => candidate.id === goalCondition.zoneId);
+    if (zone) {
+      victory = "reachGoal";
+      goal = {
+        x: zone.x * map.cellWidth,
+        y: zone.y * map.cellHeight,
+        width: zone.width * map.cellWidth,
+        height: zone.height * map.cellHeight,
+      };
+    }
+  }
+  if (!goal && surviveCondition) {
+    victory = "surviveMs";
+  }
+  if (victory === "defeatEnemies") {
+    const hasCollect = victoryConditions.some(
+      (condition) => condition.kind === "resourceCollected",
+    );
+    if (hasCollect) victory = "collectAll";
+  }
+
+  const defeat: GameDefeatCondition[] = [];
+  if (
+    defeatConditions.some(
+      (condition) =>
+        condition.kind === "entityDefeated" && condition.faction === "player",
+    )
+  ) {
+    defeat.push("playerDead");
+  }
+  const timeoutCondition = defeatConditions.find(
+    (condition): condition is Extract<GameModelCondition, { kind: "timeElapsed" }> =>
+      condition.kind === "timeElapsed",
+  );
+  if (timeoutCondition) defeat.push("timeout");
+  if (defeat.length === 0) defeat.push("playerDead");
+
+  let missionMs: number | undefined = timeoutCondition?.ms ?? surviveCondition?.ms;
+  if (missionMs === undefined) {
+    const variableMs = mission.variables.missionMs;
+    if (typeof variableMs === "number" && Number.isFinite(variableMs) && variableMs > 0) {
+      missionMs = variableMs;
+    }
+  }
+  if (victory === "surviveMs" && missionMs === undefined) missionMs = 30000;
+
+  return {
+    victory,
+    defeat,
+    ...(missionMs !== undefined && missionMs > 0 ? { missionMs } : {}),
+    ...(goal ? { goal } : {}),
+    enemyChase: mission.variables.enemyChase !== 0,
+  };
+}
+
+function modelEntityDefinitions(
+  model: GameModel,
+  mission: GameModelMission,
+): Record<string, GameEntityDefinition> {
+  const map = model.maps[mission.mapId];
+  const entities: Record<string, GameEntityDefinition> = {};
+  for (const [id, unit] of Object.entries(model.units)) {
+    entities[id] = {
+      id,
+      ...(unit.name !== undefined ? { name: unit.name } : {}),
+      ...(unit.sprite !== undefined ? { sprite: unit.sprite } : {}),
+      ...(unit.animation !== undefined ? { animation: unit.animation } : {}),
+      faction: unit.faction,
+      stats: { hp: unit.hp, ...unit.stats },
+      speed: unit.speed,
+      ...(unit.attackRange !== undefined ? { attackRange: unit.attackRange } : {}),
+      width: unit.width,
+      height: unit.height,
+    };
+  }
+  if (map) {
+    for (const [id, building] of Object.entries(model.buildings)) {
+      entities[id] = {
+        id,
+        ...(building.name !== undefined ? { name: building.name } : {}),
+        ...(building.sprite !== undefined ? { sprite: building.sprite } : {}),
+        ...(building.animation !== undefined ? { animation: building.animation } : {}),
+        faction: building.faction,
+        stats: { hp: building.hp, ...building.stats },
+        speed: 0,
+        width: building.footprint.width * map.cellWidth,
+        height: building.footprint.height * map.cellHeight,
+      };
+    }
+  }
+  return entities;
+}
+
+function modelPlacementPosition(
+  model: GameModel,
+  mission: GameModelMission,
+  placement: {
+    x?: number;
+    y?: number;
+    cell?: { x: number; y: number };
+    zoneId?: string;
+  },
+): { x: number; y: number } {
+  const map = model.maps[mission.mapId];
+  const cellWidth = map?.cellWidth ?? 8;
+  const cellHeight = map?.cellHeight ?? 8;
+  if (placement.x !== undefined && placement.y !== undefined) {
+    return { x: placement.x, y: placement.y };
+  }
+  if (placement.cell) {
+    return { x: placement.cell.x * cellWidth, y: placement.cell.y * cellHeight };
+  }
+  if (placement.zoneId && map) {
+    const zone = map.zones.find((candidate) => candidate.id === placement.zoneId);
+    if (zone) {
+      return {
+        x: zone.x * cellWidth + (zone.width * cellWidth) / 2,
+        y: zone.y * cellHeight + (zone.height * cellHeight) / 2,
+      };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
 export interface CreateGameSliceInput {
   pack: RemakePack;
   gameplay?: GameplayAsset | null;
+  gameModel?: GameModel | null;
   levelAssets?: ReadonlyMap<string, LevelAsset>;
 }
 
@@ -174,11 +355,26 @@ export interface CreateGameSliceInput {
 export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefinition {
   const { pack } = input;
   const gameplay = input.gameplay ?? null;
+  const gameModel = input.gameModel ?? null;
+  const modelMission = gameModel ? selectGameModelMission(gameModel) : null;
+  const modelScenes: GameModelSceneCooperation =
+    gameModel && modelMission
+      ? resolveGameModelScenes(gameModel, modelMission.missionId)
+      : (gameModel?.scenes ?? {});
   const titleScene = findTitleScene(pack);
   const levelEntry = findLevelScene(pack, input.levelAssets ?? new Map());
   const flowStepFor = (phase: string) => pack.screenFlow?.steps.find((step) => step.phase === phase);
+  const modelSceneFor = (phase: string): string | undefined => {
+    const candidate = modelScenes[phase as keyof GameModelSceneCooperation];
+    if (candidate !== undefined && pack.scenes.some((scene) => scene.id === candidate)) {
+      return candidate;
+    }
+    return undefined;
+  };
   const sceneIdForPhase = (phase: string): string | undefined =>
-    flowStepFor(phase)?.sceneId ?? pack.scenes.find((scene) => scene.kind === phase)?.id;
+    modelSceneFor(phase) ??
+    flowStepFor(phase)?.sceneId ??
+    pack.scenes.find((scene) => scene.kind === phase)?.id;
   const titleSceneId = sceneIdForPhase("title") ?? titleScene?.id;
   const menuSceneId = sceneIdForPhase("menu") ?? titleSceneId;
   const selectSceneId = sceneIdForPhase("select");
@@ -198,22 +394,48 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
   const screenOptions = selectScene?.options?.map((option) => ({ id: option.id, label: option.label })) ?? [];
   const hudScene = hudSceneId ? pack.scenes.find((scene) => scene.id === hudSceneId) : undefined;
   const entities: Record<string, GameEntityDefinition> = {};
-  for (const [id, entity] of Object.entries(gameplay?.entities ?? {})) {
-    entities[id] = entityDefinitionFromGameplay(id, entity, pack);
-  }
-  const initialEntities: GameEntityPlacement[] = (gameplay?.initialState.entities ?? []).map(
-    (placement) => ({
+  let initialEntities: GameEntityPlacement[] = [];
+  let rules: GameSliceDefinition["rules"];
+  let initialVariables: Record<string, number> = {};
+  let playerType: string | undefined;
+  let labels: GameSliceDefinition["labels"];
+  if (gameModel && modelMission) {
+    Object.assign(entities, modelEntityDefinitions(gameModel, modelMission.mission));
+    initialEntities = modelMission.mission.placements.map((placement, index) => {
+      const position = modelPlacementPosition(gameModel, modelMission.mission, placement);
+      return {
+        id: placement.id ?? `${placement.type}_${index}`,
+        type: placement.type,
+        x: position.x,
+        y: position.y,
+        ...(placement.stats !== undefined ? { stats: { ...placement.stats } } : {}),
+      };
+    });
+    rules = deriveGameRulesFromGameModel(gameModel, modelMission.mission);
+    initialVariables = { ...modelMission.mission.variables };
+    playerType =
+      modelMission.mission.playerUnitType ??
+      Object.entries(entities).find(([, definition]) => definition.faction === "player")?.[0];
+    if (modelMission.mission.name !== undefined) {
+      labels = { missionName: modelMission.mission.name };
+    }
+  } else {
+    for (const [id, entity] of Object.entries(gameplay?.entities ?? {})) {
+      entities[id] = entityDefinitionFromGameplay(id, entity, pack);
+    }
+    initialEntities = (gameplay?.initialState.entities ?? []).map((placement) => ({
       ...(placement.id !== undefined ? { id: placement.id } : {}),
       type: placement.type,
       x: placement.x,
       y: placement.y,
       stats: { ...placement.stats },
-    }),
-  );
-  const rules = deriveGameRules(gameplay, levelEntry?.level ?? null);
-  const playerType =
-    gameplay?.rules.player ??
-    Object.entries(entities).find(([, definition]) => definition.faction === "player")?.[0];
+    }));
+    rules = deriveGameRules(gameplay, levelEntry?.level ?? null);
+    playerType =
+      gameplay?.rules.player ??
+      Object.entries(entities).find(([, definition]) => definition.faction === "player")?.[0];
+    initialVariables = { ...(gameplay?.initialState.variables ?? {}) };
+  }
   return {
     game: pack.game,
     title: pack.title ?? pack.game,
@@ -234,8 +456,9 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
     entities,
     ...(playerType !== undefined ? { playerType } : {}),
     initialEntities,
-    initialVariables: { ...(gameplay?.initialState.variables ?? {}) },
+    initialVariables,
     rules,
+    ...(labels !== undefined ? { labels } : {}),
     audio: buildGenericAudio(
       pack,
       {

@@ -15,6 +15,7 @@
 | [texts.md](texts.md) | Тексты и шрифт игры (16.2): конфиг `remake.texts`, манифест `texts` v1, JSON-шрифт (4bpp-глифы + палитра), извлечение из ROM/VDP, оверлеи сцен, рендер шрифтом игры и редактор текстов Studio |
 | [remake-graphics.md](remake-graphics.md) | Графика и уровни (16.3): конфиг `remake.graphics`, JSON тайлсета/метатайлов, извлечение карты/палитры/спрайтов из VDP-кадра, редакторы тайла/палитры/спрайта Studio и применение правок в ремейке |
 | [remake-audio.md](remake-audio.md) | Звук ремейка (16.4): конфиг `remake.audio`, треки/SFX из `sound-map` в SoundBank/MIDI, привязка к сценам/событиям, правка звука через слой `bindings` Studio |
+| [game-model.md](game-model.md) | Data-driven игровая модель (17.1): общий контракт `game-model` v1 (карта/сетка, юниты/здания, ресурсы/экономика, цели, победа/поражение, спавн/волны, кооперация сцен), детерминированная оценка условий/миссии и интеграция в пак/рантайм |
 | [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, `soundTrace`, параметры и ограничения |
 | [oracle.md](oracle.md) | Dev-only headless-эталон Genesis Plus GX: пин версии/хешей, лицензия и границы, `runOracle`, CLI `oracle` |
 | [hardware-trace.md](hardware-trace.md) | Версионируемый формат `HardwareTrace` (дельты VDP/звука, ввод, снимки RAM, покрытие кода) |
