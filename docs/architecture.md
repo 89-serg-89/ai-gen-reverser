@@ -96,6 +96,7 @@ builder   → { contracts, runtime, sdk, studio }
 | `semantic-coverage` (14.4) | Контракты `semantic-coverage` v1 и `semantic-retelling` v1; `computeSemanticCoverage` считает долю по `lifted-program`/`subsystem-migration`/retellings и историю версий; CLI `semantic-coverage`; без игровых ветвлений. | `knowledge/semantic-coverage.md` |
 | Очередь (15.1) | Контракты `process-queue` v1 / `process-queue-cache` v1; движок `runProcessQueue` в Extractor, CLI `process-all` — тонкая обвязка (дочерние процессы, path-guard, атомарная запись, сигналы). | `knowledge/process-queue.md` |
 | Паспорт качества (15.2) | Контракт `quality-passport` v1 + движок `runQualityPassport`/`quality-passport-artifacts`; грейды/кластеры/очередь/история, безопасный сбор `extracted/<game>/`; CLI `quality-passport` — тонкая обвязка, отчёт `extracted/corpus/passport.json`. | `knowledge/quality-passport.md` |
+| Бюджеты и версии контрактов (15.3) | Контракты `game-budgets-config`/`game-usage`/`game-budgets` v1 и движок `runGameBudgets` (время/размер/стоимость ИИ, безопасное измерение `extracted/<game>/`); единый реестр `CONTRACT_DESCRIPTORS` + `detectContractDocument` и цепочечные `ContractMigration` (`contract-migrations` v1); CLI `game-budgets` (отчёт/`record`) и `migrate-contracts` (dry-run/`--write`/`--check`). | `knowledge/game-budgets.md`, `knowledge/contract-versions.md` |
 
 ## Dev-only оракул и трассы
 

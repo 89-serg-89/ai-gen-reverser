@@ -22,7 +22,7 @@
 - `npm run docs:cli` — перегенерировать `docs/cli.md` (после `npm run build`).
 - Docker/интеграция с r2 и реальным ROM: `docker-compose run --rm --entrypoint npm ai-reverser test`; после изменения кода нужен `docker-compose build` (`docker-compose run` существующий образ не пересобирает).
 - CLI: `node dist/index.js <command>` (в Docker: `docker-compose run --rm ai-reverser <command>`); справка `help`/`help --advanced`, полный синтаксис и опции — `docs/cli.md`. Новая команда = ветка в `src/index.ts` + запись в `KNOWN_COMMANDS` и `CLI_COMMANDS` в `src/cli-commands.ts`, затем `npm run docs:cli`.
-- Пользовательские команды/сценарии и dev-скрипты (`extract-all`, `build-remake`, `web`, `play`, `process-all`, `quality-passport`, `build:web`, `e2e:install` и др.) — `README.md`, `docs/cli.md`; здесь не дублируются.
+- Пользовательские команды/сценарии и dev-скрипты (`extract-all`, `build-remake`, `web`, `play`, `process-all`, `quality-passport`, `game-budgets`, `migrate-contracts`, `build:web`, `e2e:install` и др.) — `README.md`, `docs/cli.md`; здесь не дублируются.
 
 ## Конвенции (нарушать нельзя)
 
@@ -69,10 +69,10 @@
 
 Точная таблица пакетов/модулей — `docs/architecture.md`, форматы — `knowledge/README.md`; ниже только точки входа.
 
-- `packages/contracts/src` — схемы/типы: `types.ts`, `remake-pack.ts`, `base-pack.ts`, `project.ts`, `project-export.ts`, `project-patches.ts`, `mods.ts`, `content-hash.ts`, `exact-core.ts`, `vdp-state.ts`, `remake-save-state.ts`, контракты `{lifted-program,subsystem-migration,generated-rules,semantic-coverage,process-queue,quality-passport}.ts`, `node/path-guard.ts`.
+- `packages/contracts/src` — схемы/типы: `types.ts`, `remake-pack.ts`, `base-pack.ts`, `project.ts`, `project-export.ts`, `project-patches.ts`, `mods.ts`, `content-hash.ts`, `exact-core.ts`, `vdp-state.ts`, `remake-save-state.ts`, контракты `{lifted-program,subsystem-migration,generated-rules,semantic-coverage,process-queue,quality-passport,game-budgets,contract-versions,contract-migrations}.ts`, `node/path-guard.ts`.
 - `packages/runtime/src` — `core/*` (VDP, звук/AudioWorklet/HLE Z80, HLE Genesis, Z80, точная копия `native-core-{wasm,session}`, регионы/контроллер/SRAM/снимки) и `remake/*` (`main`, `GameRuntime`, рендеры, ввод, звук, хуки, headless).
 - `packages/sdk/src/mod-host.ts` — `createModHost`/`RemakeModHost`.
-- `services/extractor/src` — `core/*` (извлечение, эмулятор, M68k IR/линковка/AOT, авторазбор, `ir-lift*`, `subsystem-migration`, `generated-rules`, `semantic-coverage`, `process-queue`, `quality-passport*`), `oracle/*` (dev-only), `tools/*`, `agents/*`.
+- `services/extractor/src` — `core/*` (извлечение, эмулятор, M68k IR/линковка/AOT, авторазбор, `ir-lift*`, `subsystem-migration`, `generated-rules`, `semantic-coverage`, `process-queue`, `quality-passport*`, `game-budgets`, `contract-migrations`), `oracle/*` (dev-only), `tools/*`, `agents/*`.
 - `services/studio/src` — `server.ts`/`http.ts`, `pages.ts`, `types.ts`, `project-session.ts`, `project-rebase.ts`, `validation.ts`, `studio-*.ts`, `games/{index,generic}.ts`, `png.ts`.
 - `services/builder/src` — `remake-export.ts`, `remake-assemble.ts`, `remake-build.ts`, `remake-mods-bundle.ts`, `project-export.ts`.
 - `src/index.ts` — CLI-роутер; `src/cli-commands.ts` — метаданные/help/`docs/cli.md`; `scripts/*` — сборка, генераторы и dev-загрузчики; `tests/*` — vitest + `tests/helpers/*`.

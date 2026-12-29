@@ -122,6 +122,24 @@ import {
 } from "@ai-gen-reverser/extractor/core/quality-passport.js";
 import { redactQualityPaths } from "@ai-gen-reverser/extractor/core/quality-passport-sanitize.js";
 import {
+  GAME_USAGE_SOURCES,
+  createDefaultGameBudgetsConfig,
+  createEmptyGameUsage,
+  formatMicrosUsd,
+  parseGameBudgetsConfigJson,
+  parseGameUsageJson,
+  stringifyGameBudgetsReport,
+  stringifyGameUsage,
+  usdToMicros,
+  type GameBudgetsConfig,
+  type GameUsage,
+  type GameUsageRecord,
+  type GameUsageSource,
+} from "@ai-gen-reverser/contracts/game-budgets.js";
+import { addGameUsageRecord, runGameBudgets } from "@ai-gen-reverser/extractor/core/game-budgets.js";
+import { runContractMigrations } from "@ai-gen-reverser/extractor/core/contract-migrations.js";
+import { stringifyContractMigrationsReport } from "@ai-gen-reverser/contracts/contract-migrations.js";
+import {
   loadGameConfigEntries,
   resolveGameIdentityForRom,
 } from "@ai-gen-reverser/extractor/core/game-identity.js";
@@ -178,6 +196,8 @@ const KNOWN_COMMANDS = new Set([
   "extract-all",
   "process-all",
   "quality-passport",
+  "game-budgets",
+  "migrate-contracts",
   "extract-palette",
   "analyze-function",
   "search-knowledge",
@@ -649,7 +669,7 @@ async function writeFileAtomic(targetAbs: string, content: string): Promise<void
     `.${path.basename(targetAbs)}.tmp-${process.pid}-${crypto.randomUUID()}`,
   );
   try {
-    await fs.promises.writeFile(tmp, content, "utf8");
+    await fs.promises.writeFile(tmp, content, { encoding: "utf8", flag: "wx" });
     await fs.promises.rename(tmp, targetAbs);
   } catch (error) {
     await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
@@ -1258,6 +1278,357 @@ async function runQualityPassportCommand(): Promise<void> {
   }
 }
 
+const GAME_BUDGETS_MAX_INPUT_BYTES = 16 * 1024 * 1024;
+const GAME_BUDGETS_MAX_USAGE_BYTES = 64 * 1024 * 1024;
+
+function parseNonNegativeIntOption(arg: string, value: string): number {
+  if (!/^\d+$/.test(value)) throw new Error(`${arg} must be a non-negative integer`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) throw new Error(`${arg} is out of range`);
+  return parsed;
+}
+
+async function resolveWorkspaceJsonInput(
+  rawPath: string,
+  label: string,
+  workspaceRoot: string,
+): Promise<{ abs: string; text: string | null }> {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) throw new Error(`${label} must be a non-empty path`);
+  const trimmed = rawPath.trim();
+  const workspaceAbs = path.resolve(workspaceRoot, trimmed);
+  const cwdAbs = path.resolve(trimmed);
+  const candidates: string[] = [];
+  if (isInside(workspaceRoot, workspaceAbs)) candidates.push(workspaceAbs);
+  if (isInside(workspaceRoot, cwdAbs) && !candidates.includes(cwdAbs)) candidates.push(cwdAbs);
+  if (candidates.length === 0) throw new Error(`${label} must be inside workspace: ${trimmed}`);
+  // При неоднозначности (`workspace/budgets.json` из родителя workspace) предпочитаем существующий файл.
+  let chosen = candidates[0]!;
+  for (const candidate of candidates) {
+    try {
+      await fs.promises.lstat(candidate);
+      chosen = candidate;
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (!/\.json$/i.test(chosen)) throw new Error(`${label} must end with .json: ${trimmed}`);
+  const text = await readRegularFileWithLimit(chosen, GAME_BUDGETS_MAX_INPUT_BYTES, label, workspaceRoot);
+  return { abs: chosen, text };
+}
+
+async function resolveExtractedJsonInput(
+  rawPath: string,
+  label: string,
+  workspaceRoot: string,
+  maxBytes: number = GAME_BUDGETS_MAX_INPUT_BYTES,
+): Promise<{ abs: string; text: string }> {
+  const abs = await resolveQueueJsonPath(rawPath, label);
+  const text = await readRegularFileWithLimit(
+    abs,
+    maxBytes,
+    label,
+    path.join(workspaceRoot, "extracted"),
+  );
+  if (text === null) throw new Error(`${label} file not found: ${rawPath}`);
+  return { abs, text };
+}
+
+async function runGameBudgetsCommand(): Promise<void> {
+  try {
+    const args = process.argv.slice(3);
+    if (args[0] === "record") {
+      const game = args[1];
+      if (game === undefined || game.startsWith("--")) throw new Error("record mode requires <game> slug");
+      if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(game)) throw new Error("game must be a lowercase slug");
+      let durationMs: number | undefined;
+      let aiCostMicros = 0;
+      let aiRequests = 0;
+      let aiPromptTokens = 0;
+      let aiCompletionTokens = 0;
+      let source: GameUsageSource = "manual";
+      let usagePath: string | undefined;
+      let hasAiMetric = false;
+      const seenFlags = new Set<string>();
+      for (let index = 2; index < args.length; index++) {
+        const arg = args[index]!;
+        if (
+          arg === "--duration-ms" ||
+          arg === "--ai-cost-usd" ||
+          arg === "--ai-requests" ||
+          arg === "--prompt-tokens" ||
+          arg === "--completion-tokens" ||
+          arg === "--source" ||
+          arg === "--usage"
+        ) {
+          if (seenFlags.has(arg)) throw new Error(`${arg} specified more than once`);
+          seenFlags.add(arg);
+          const value = args[++index];
+          if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+          const trimmed = value.trim();
+          if (arg === "--duration-ms") durationMs = parseNonNegativeIntOption(arg, trimmed);
+          else if (arg === "--ai-cost-usd") {
+            aiCostMicros = usdToMicros(trimmed);
+            hasAiMetric = true;
+          } else if (arg === "--ai-requests") {
+            aiRequests = parseNonNegativeIntOption(arg, trimmed);
+            hasAiMetric = true;
+          } else if (arg === "--prompt-tokens") {
+            aiPromptTokens = parseNonNegativeIntOption(arg, trimmed);
+            hasAiMetric = true;
+          } else if (arg === "--completion-tokens") {
+            aiCompletionTokens = parseNonNegativeIntOption(arg, trimmed);
+            hasAiMetric = true;
+          } else if (arg === "--source") {
+            if (!(GAME_USAGE_SOURCES as readonly string[]).includes(trimmed)) {
+              throw new Error(`--source must be one of: ${GAME_USAGE_SOURCES.join(", ")}`);
+            }
+            source = trimmed as GameUsageSource;
+          } else {
+            if (usagePath !== undefined) throw new Error("--usage specified more than once");
+            usagePath = trimmed;
+          }
+        } else if (arg.startsWith("--")) {
+          throw new Error(`unknown option ${arg}`);
+        } else {
+          throw new Error(`unexpected argument ${arg}`);
+        }
+      }
+      if (durationMs === undefined && !hasAiMetric) {
+        throw new Error("record requires --duration-ms and/or an AI usage option");
+      }
+      const workspaceRoot = getWorkspaceRoot();
+      const usageAbs = await resolveQueueJsonPath(
+        usagePath ?? "extracted/telemetry/usage.json",
+        "usage path",
+      );
+      let usage: GameUsage = createEmptyGameUsage();
+      const existing = await readRegularFileWithLimit(
+        usageAbs,
+        GAME_BUDGETS_MAX_USAGE_BYTES,
+        "usage journal",
+        path.join(workspaceRoot, "extracted"),
+      );
+      if (existing !== null) {
+        try {
+          usage = parseGameUsageJson(existing);
+        } catch (error) {
+          throw new Error(
+            `existing usage journal is invalid: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      const record: GameUsageRecord = {
+        game,
+        source,
+        durationMs: durationMs ?? 0,
+        aiRequests,
+        aiPromptTokens,
+        aiCompletionTokens,
+        aiCostMicros,
+      };
+      const added = addGameUsageRecord(usage, record);
+      await writeFileAtomic(usageAbs, stringifyGameUsage(added.usage));
+      console.log(
+        `Usage recorded for ${game}: time ${record.durationMs} ms, AI ${formatMicrosUsd(record.aiCostMicros)} (${record.aiRequests} request(s), ${record.aiPromptTokens + record.aiCompletionTokens} token(s)), source ${record.source}`,
+      );
+      console.log(`Usage journal: workspace/${formatWorkspacePath(usageAbs)} (${added.usage.records.length} record(s))`);
+      return;
+    }
+
+    let configPath: string | undefined;
+    let usagePath: string | undefined;
+    let outputPath: string | undefined;
+    let strict = false;
+    const games: string[] = [];
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--strict") {
+        strict = true;
+      } else if (arg === "--config" || arg === "--usage" || arg === "--output") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+        const trimmed = value.trim();
+        if (arg === "--config") {
+          if (configPath !== undefined) throw new Error("--config specified more than once");
+          configPath = trimmed;
+        } else if (arg === "--usage") {
+          if (usagePath !== undefined) throw new Error("--usage specified more than once");
+          usagePath = trimmed;
+        } else {
+          if (outputPath !== undefined) throw new Error("--output specified more than once");
+          outputPath = trimmed;
+        }
+      } else if (arg.startsWith("--")) {
+        throw new Error(`unknown option ${arg}`);
+      } else {
+        games.push(arg);
+      }
+    }
+    const workspaceRoot = getWorkspaceRoot();
+    let config: GameBudgetsConfig = createDefaultGameBudgetsConfig();
+    let configAbs: string | null = null;
+    if (configPath !== undefined) {
+      const loaded = await resolveWorkspaceJsonInput(configPath, "budget config", workspaceRoot);
+      if (loaded.text === null) throw new Error(`budget config file not found: ${configPath}`);
+      configAbs = loaded.abs;
+      try {
+        config = parseGameBudgetsConfigJson(loaded.text);
+      } catch (error) {
+        throw new Error(`budget config is invalid: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    let usageAbs: string;
+    let usage: GameUsage = createEmptyGameUsage();
+    if (usagePath !== undefined) {
+      const loaded = await resolveExtractedJsonInput(
+        usagePath,
+        "usage journal",
+        workspaceRoot,
+        GAME_BUDGETS_MAX_USAGE_BYTES,
+      );
+      usageAbs = loaded.abs;
+      try {
+        usage = parseGameUsageJson(loaded.text);
+      } catch (error) {
+        throw new Error(`usage journal is invalid: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else {
+      usageAbs = await resolveQueueJsonPath("extracted/telemetry/usage.json", "usage path");
+      const existing = await readRegularFileWithLimit(
+        usageAbs,
+        GAME_BUDGETS_MAX_USAGE_BYTES,
+        "usage journal",
+        path.join(workspaceRoot, "extracted"),
+      );
+      if (existing !== null) {
+        try {
+          usage = parseGameUsageJson(existing);
+        } catch (error) {
+          throw new Error(`usage journal is invalid: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    const outputAbs = await resolveQueueJsonPath(outputPath ?? "extracted/budgets/report.json", "output path");
+    const canonicalOut = canonicalizeQueuePath(outputAbs);
+    if (canonicalOut === canonicalizeQueuePath(usageAbs)) {
+      throw new Error("--output and --usage must point to different files");
+    }
+    if (configAbs !== null && canonicalOut === canonicalizeQueuePath(configAbs)) {
+      throw new Error("--output and --config must point to different files");
+    }
+    const result = await runGameBudgets({
+      workspaceRoot,
+      config,
+      usage,
+      ...(games.length > 0 ? { games } : {}),
+    });
+    await writeFileAtomic(outputAbs, stringifyGameBudgetsReport(result.report));
+    const summary = result.report.summary;
+    console.log(
+      `Game budgets: ${summary.total} game(s) — within ${summary.within}, exceeded ${summary.exceeded}; time ${summary.totals.durationMs} ms, size ${summary.totals.outputBytes} bytes, AI ${formatMicrosUsd(summary.totals.aiCostMicros)}`,
+    );
+    for (const entry of result.report.entries) {
+      const limits = `time<=${entry.limits.maxDurationMs}ms size<=${entry.limits.maxOutputBytes}B ai<=${formatMicrosUsd(entry.limits.maxAiCostMicros)}`;
+      const usageText = `time ${entry.usage.durationMs}ms, size ${entry.usage.outputBytes}B, AI ${formatMicrosUsd(entry.usage.aiCostMicros)}`;
+      if (entry.violations.length > 0) {
+        console.log(
+          `  [${entry.status}] ${entry.game}: ${usageText}; limits ${limits}; violations: ${entry.violations.map((item) => item.metric).join(", ")}`,
+        );
+      } else {
+        console.log(`  [${entry.status}] ${entry.game}: ${usageText}; limits ${limits}`);
+      }
+    }
+    for (const warning of result.report.warnings) console.log(`Warning: ${warning}`);
+    console.log(`Budgets report: workspace/${formatWorkspacePath(outputAbs)}`);
+    if (strict && summary.exceeded > 0) {
+      console.error(`Game budgets exceeded for ${summary.exceeded} game(s)`);
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    console.error(
+      `Game budgets failed: ${sanitizeQueueMessage(
+        error instanceof Error ? error.message : String(error),
+        getWorkspaceRoot(),
+      )}`,
+    );
+    process.exitCode = 1;
+  }
+}
+
+async function runMigrateContractsCommand(): Promise<void> {
+  try {
+    const args = process.argv.slice(3);
+    let game: string | undefined;
+    let write = false;
+    let check = false;
+    let outputPath: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--write") write = true;
+      else if (arg === "--check") check = true;
+      else if (arg === "--game" || arg === "--output") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) throw new Error(`${arg} requires a non-empty value`);
+        const trimmed = value.trim();
+        if (arg === "--game") {
+          if (game !== undefined) throw new Error("--game specified more than once");
+          game = trimmed;
+        } else {
+          if (outputPath !== undefined) throw new Error("--output specified more than once");
+          outputPath = trimmed;
+        }
+      } else if (arg.startsWith("--")) {
+        throw new Error(`unknown option ${arg}`);
+      } else {
+        throw new Error(`unexpected argument ${arg}`);
+      }
+    }
+    const workspaceRoot = getWorkspaceRoot();
+    const outputAbs = await resolveQueueJsonPath(
+      outputPath ?? "extracted/contracts/migrations.json",
+      "output path",
+    );
+    const exclude = [formatWorkspacePath(outputAbs)];
+    const result = await runContractMigrations({
+      workspaceRoot,
+      ...(game !== undefined ? { game } : {}),
+      write,
+      exclude,
+    });
+    await writeFileAtomic(outputAbs, stringifyContractMigrationsReport(result.report));
+    const summary = result.report.summary;
+    console.log(
+      `Contract migrations (${write ? "write" : "dry-run"}): scanned ${summary.scanned} — current ${summary.current}, ${write ? "migrated" : "would-migrate"} ${write ? summary.migrated : summary.migratable}, unsupported ${summary.unsupported}, invalid ${summary.invalid}, skipped ${summary.skipped}`,
+    );
+    for (const entry of result.report.entries) {
+      if (entry.status === "current") continue;
+      const version =
+        entry.fromVersion !== null || entry.toVersion !== null
+          ? ` v${entry.fromVersion ?? "?"} -> v${entry.toVersion ?? "?"}`
+          : "";
+      console.log(
+        `  [${entry.status}] ${entry.path}${entry.contractId ? ` (${entry.contractId}${version})` : ""}${entry.error ? `: ${entry.error}` : ""}`,
+      );
+    }
+    for (const warning of result.report.warnings) console.log(`Warning: ${warning}`);
+    console.log(`Contract migrations report: workspace/${formatWorkspacePath(outputAbs)}`);
+    const unresolved = result.hasUnresolved || (!write && summary.migratable > 0);
+    if (check && unresolved) {
+      console.error("Contract migration check failed: outdated or unsupported documents remain");
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    console.error(
+      `Contract migrations failed: ${sanitizeQueueMessage(
+        error instanceof Error ? error.message : String(error),
+        getWorkspaceRoot(),
+      )}`,
+    );
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   messageBus.log("Main", "info", `AI Genesis Reverser started. Command: ${command}`);
 
@@ -1279,6 +1650,16 @@ async function main(): Promise<void> {
 
   if (command === "quality-passport") {
     await runQualityPassportCommand();
+    return;
+  }
+
+  if (command === "game-budgets") {
+    await runGameBudgetsCommand();
+    return;
+  }
+
+  if (command === "migrate-contracts") {
+    await runMigrateContractsCommand();
     return;
   }
 

@@ -12,6 +12,8 @@
   - [`extract-all`](#extract-all) — Вся распаковка игры одной командой: full-reverse + AOT/связанное точное ядро + спрайты + уровни + gameplay + Remake Pack
   - [`process-all`](#process-all) — Очередь «обработать всё»: все ROM из workspace/roms с кэшем по хэшу, параллельностью и продолжением после прерывания
   - [`quality-passport`](#quality-passport) — Паспорт качества A/B/C/D по корпусу ROM: кластеризация причин, автоочередь доработок, перепрогон после улучшения
+  - [`game-budgets`](#game-budgets) — Бюджеты на игру (время, размер выходов, стоимость ИИ): отчёт `game-budgets` и запись журнала использования
+  - [`migrate-contracts`](#migrate-contracts) — Проверка версий контрактов и цепочечные миграции JSON-артефактов в workspace/extracted/
   - [`build-remake`](#build-remake) — Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/
   - [`web`](#web) — Менеджер распакованных игр, просмотрщик ассетов и Studio UI (по умолчанию http://127.0.0.1:3000)
   - [`play`](#play) — Собрать и открыть браузерный ремейк напрямую (Vite-сборка dist/web + открытие index.html)
@@ -130,6 +132,50 @@ node dist/index.js quality-passport
 node dist/index.js quality-passport --frames 60 --tool-fingerprint 2026-12-28
 node dist/index.js quality-passport --improvement fix-no-display --tool-fingerprint v2
 node dist/index.js quality-passport --rom ./workspace/roms/dune/game.gen --no-scan --oracle
+```
+
+### game-budgets
+
+```bash
+node dist/index.js game-budgets [game]... [--config <path>] [--usage <path>] [--output <path>] [--strict] | game-budgets record <game> --duration-ms <n> [--ai-cost-usd <x>] [--ai-requests <n>] [--prompt-tokens <n>] [--completion-tokens <n>] [--source <source>] [--usage <path>]
+```
+
+Бюджеты на игру (время, размер выходов, стоимость ИИ): отчёт `game-budgets` и запись журнала использования
+
+Отчёт: для выбранных игр (явные slug'и или все игры с `extracted/<game>/{manifest.json,remake,core}` и записями в журнале использования) измеряется размер обычных файлов `workspace/extracted/<game>/` (symlink-записи не обходятся и отмечаются warning'ом), суммируется журнал `game-usage` v1 (`durationMs`, `aiCostMicros`, токены/запросы ИИ) и сравниваются с лимитами `game-budgets-config` v1: `maxDurationMs` (время), `maxOutputBytes` (размер), `maxAiCostMicros` (стоимость ИИ в микро-долларах, 1 USD = 1 000 000). Конфиг — JSON в `workspace/` (обычно `budgets.json`, `--config <path>`); без конфига используется встроенный профиль (10 минут, 512 МиБ, 5 USD). Можно задать дефолт и переопределения по играм (`games: [{game, maxDurationMs?, maxOutputBytes?, maxAiCostMicros?}]`).
+
+Отчёт `game-budgets` v1 пишется атомарно в `extracted/budgets/report.json` (или `--output <path>`, только `.json` внутри `workspace/extracted/`): записи отсортированы по `game`, у каждой есть `limits`, `usage`, `status` (`within`/`exceeded`), `violations[]`, `contentHash`; сводка считает итоги и превышения по метрикам. Код 0 при успешном отчёте (включая превышения), с `--strict` — 1, если есть превышения; ошибки опций/путей/валидации — 1.
+
+Запись журнала: `game-budgets record <game> ...` добавляет одну запись в `extracted/telemetry/usage.json` (или `--usage <path>`, только `.json` внутри `workspace/extracted/`) атомарно; `--ai-cost-usd` принимает десятичную сумму до 6 знаков и переводит в целые микро-доллары. Журнал `game-usage` v1 ограничен 100 000 записями; игры/источник (`process-all|extract-all|quality-passport|studio-assistant|manual|other`) валидируются. Автоматический сбор времени/стоимости ИИ из пайплайна — отдельная задача; сейчас журнал заполняется явной записью или внешней обвязкой.
+
+Примеры:
+
+```bash
+node dist/index.js game-budgets dune
+node dist/index.js game-budgets --config workspace/budgets.json --strict
+node dist/index.js game-budgets record dune --duration-ms 125000 --ai-cost-usd 0.42 --ai-requests 3
+```
+
+### migrate-contracts
+
+```bash
+node dist/index.js migrate-contracts [--game <slug>] [--write] [--check] [--output <path>]
+```
+
+Проверка версий контрактов и цепочечные миграции JSON-артефактов в workspace/extracted/
+
+Сканирует обычные `.json`-файлы в `workspace/extracted/` (или `--game <slug>` — только `extracted/<slug>/`), не следуя symlink'ам; определяет контракт по полю `format` или подсказкам имени (`pack.json`, `base.json`, `project.json`, `manifest.json`, …) через реестр `CONTRACT_DESCRIPTORS` (`contract-versions.ts`) — единый источник `currentVersion`/`supportedVersions` для контрактов. Неизвестные JSON игнорируются; документ с известным именем/форматом и невалидным JSON попадает в `invalid`.
+
+Классификация записей: `current` (текущая версия), `would-migrate`/`migrated` (цепочка миграций `fromVersion → … → currentVersion`), `unsupported` (будущая/слишком старая версия или нет пути миграции), `invalid` (ошибка JSON/миграции/валидации), `skipped` (слишком большой файл и т.п.). Миграции (`ContractMigration`) применяются только из встроенного реестра `CONTRACT_MIGRATIONS`; результат мигрированного документа валидируется текущим парсером контракта (если он зарегистрирован). На 15.3 все контракты находятся в первых поддерживаемых версиях, поэтому по умолчанию миграции — тождественные; механизм готов к добавлению следующих версий.
+
+По умолчанию dry-run (файлы не меняются); `--write` перезаписывает успешно мигрированные документы атомарно (temp+rename, повторная проверка symlink/realpath); `--check` возвращает код 1, если остаются `would-migrate` (без `--write`), `unsupported`, `invalid` или `skipped`. Отчёт `contract-migrations` v1 пишется атомарно в `extracted/contracts/migrations.json` (`--output`, только `.json` внутри `workspace/extracted/`; файл отчёта по `--output` в сканирование не входит). Код 0 при успешном отчёте без `--check`-нарушений, 1 при ошибках опций/путей/сканирования или провале `--check`.
+
+Примеры:
+
+```bash
+node dist/index.js migrate-contracts
+node dist/index.js migrate-contracts --check
+node dist/index.js migrate-contracts --game dune --write
 ```
 
 ### build-remake

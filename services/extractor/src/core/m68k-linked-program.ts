@@ -26,7 +26,7 @@ export const DEFAULT_LINK_MAX_FUNCTIONS = 2048;
 export const MAX_LINK_FUNCTIONS = 16_384;
 export const DEFAULT_LINK_MAX_INSTRUCTIONS = 200_000;
 export const MAX_LINK_INSTRUCTIONS = 1_000_000;
-export const DEFAULT_LINK_MAX_JUMP_TABLE_ENTRIES = 128;
+export const DEFAULT_LINK_MAX_JUMP_TABLE_ENTRIES = 256;
 export const MAX_LINK_JUMP_TABLE_ENTRIES = 1024;
 export const DEFAULT_LINK_RAM_PROBE_STEPS = 100_000;
 export const MAX_LINK_RAM_PROBE_STEPS = 2_000_000;
@@ -554,8 +554,14 @@ function collectLinkedIssues(program: M68kLinkedProgram): string[] {
       if (entry.index >= table.entryCount) {
         add(`${label}.entries[${entryIndex}].index`, "entry index must be less than entryCount");
       }
-      if (table.interpretation !== "signed16-relative" && entry.index !== entryIndex) {
-        add(`${label}.entries[${entryIndex}].index`, "only signed16-relative tables may have index gaps");
+      // У absolute32 допустим только ведущий пропуск (слоты с индексацией от
+      // единицы), далее индексы обязаны быть непрерывными; у signed16-relative
+      // пропуски — это нулевые слоты-заглушки в любом месте.
+      if (
+        table.interpretation !== "signed16-relative" &&
+        entry.index !== entryIndex + (table.entries[0]?.index ?? 0)
+      ) {
+        add(`${label}.entries[${entryIndex}].index`, "only leading gaps are allowed for absolute32 tables");
       }
       if (entry.rawValue > (table.entrySize === 2 ? 0xffff : 0xffffffff)) {
         add(`${label}.entries[${entryIndex}].rawValue`, "rawValue out of range for entrySize");
@@ -996,13 +1002,24 @@ function extractJumpTable(
   };
 
   if (entrySize === 4) {
+    // Таблицы указателей на функции могут индексироваться с единицы (слот 0 не
+    // используется и содержит произвольные байты — например, Sonic 1: таблица
+    // `off_D37E` при индексе `OBJ_TYPE*4`). Пропускаем ведущие невалидные слоты,
+    // но сохраняем фактический индекс слота: `entryCount` и диапазон данных
+    // таблицы должны включать пропущенные слоты.
+    let firstSlot = 0;
+    for (; firstSlot < 16; firstSlot++) {
+      const raw = readU32(readByte, (tableAddress + firstSlot * 4) & ADDRESS_MASK);
+      if (raw !== null && isPlausible(raw & ADDRESS_MASK)) break;
+    }
+    if (firstSlot >= 16) return null;
     const entries: M68kLinkedJumpTableEntry[] = [];
     for (let index = 0; index < maxEntries; index++) {
-      const raw = readU32(readByte, (tableAddress + index * 4) & ADDRESS_MASK);
+      const raw = readU32(readByte, (tableAddress + (firstSlot + index) * 4) & ADDRESS_MASK);
       if (raw === null) break;
       const target = raw & ADDRESS_MASK;
       if (!isPlausible(target)) break;
-      entries.push({ index, rawValue: raw >>> 0, targetAddress: target });
+      entries.push({ index: firstSlot + index, rawValue: raw >>> 0, targetAddress: target });
     }
     if (entries.length === 0) return null;
     return {
@@ -1497,6 +1514,19 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
   const indirectCallRegisters = new Set<number>();
   const leaPointerCandidates = new Map<number, Set<number>>();
   const testedPointerCandidates = new Set<number>();
+  // Кандидат в код из LEA label,aN (или того же регистра со смещением ADDA/SUBA #imm,aN):
+  // регистр копится в leaPointerCandidates и продвигается в pointerCandidates, как только
+  // он становится целью косвенного JMP/JSR (в т.ч. из другой функции).
+  const recordIndirectPointerCandidate = (reg: number, value: number): void => {
+    const candidate = value & ADDRESS_MASK;
+    let pending = leaPointerCandidates.get(reg);
+    if (!pending) {
+      pending = new Set<number>();
+      leaPointerCandidates.set(reg, pending);
+    }
+    pending.add(candidate);
+    if (indirectCallRegisters.has(reg)) pointerCandidates.add(candidate);
+  };
   const scannedPointerTables = new Set<number>();
   const decodedEndKinds = new Map<number, string>();
   const unconditionalBranchEnds = new Set<number>();
@@ -1643,7 +1673,9 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
       if (ea.kind !== "indexed" && ea.kind !== "pcindexed") return null;
       const tableAddress = jumpTableAddressForEa(ea, constants);
       if (tableAddress === null) return null;
-      const relativeBases = entrySize === 2 ? [tableAddress, (fn.entryAddress + 2) & ADDRESS_MASK] : [];
+      // Signed16-смещения отсчитываются от адреса таблицы (эффективный адрес
+      // индексированного pc-relative/регистрового EA уже совпадает с таблицей).
+      const relativeBases = entrySize === 2 ? [tableAddress] : [];
       return extractJumpTable(
         readByte,
         isCodeAddress,
@@ -1727,17 +1759,21 @@ export function linkM68kProgram(rom: Uint8Array, options: M68kLinkProgramOptions
         if (inst.kind === "lea") {
           const leaTarget = staticEaAddress(inst.src);
           if (leaTarget !== null) {
-            const candidate = leaTarget & ADDRESS_MASK;
-            if (indirectCallRegisters.has(inst.areg)) {
-              pointerCandidates.add(candidate);
-            } else {
-              let pending = leaPointerCandidates.get(inst.areg);
-              if (!pending) {
-                pending = new Set<number>();
-                leaPointerCandidates.set(inst.areg, pending);
-              }
-              pending.add(candidate);
+            recordIndirectPointerCandidate(inst.areg, leaTarget);
+          }
+        }
+        // ADDA/SUBA #imm,aN поверх LEA label,aN (например, Kosinski: LEA $1502,a3;
+        // ADDA.W #$A,a3; ...; JMP (a3)) — смещённый адрес тоже кандидат в код.
+        if (inst.kind === "addressAlu" && inst.src.kind === "imm" && inst.operation !== "cmp") {
+          const baseValues = leaPointerCandidates.get(inst.areg);
+          if (baseValues && baseValues.size > 0) {
+            const delta = inst.operation === "add" ? inst.src.value : -inst.src.value;
+            const shifted: number[] = [];
+            for (const base of baseValues) {
+              const next = (base + delta) & ADDRESS_MASK;
+              if (!baseValues.has(next)) shifted.push(next);
             }
+            for (const next of shifted) recordIndirectPointerCandidate(inst.areg, next);
           }
         }
         if (inst.kind === "jump" && typeof (inst.target as { register?: unknown }).register === "number") {

@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 30 |
-| тесты | 18 |
+| hardening | 31 |
+| тесты | 20 |
 | улучшение | 17 |
 | доки | 13 |
-| **Всего** | **112** |
+| **Всего** | **115** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -186,6 +186,14 @@
 | --- | --- | --- | --- | --- |
 | TD-113 | улучшение | `src/index.ts`, `services/extractor/src/core/quality-passport.ts`, `knowledge/quality-passport.md` | Лимит чтения прошлого `passport.json` (32 МиБ) и история из 100 полных снимков могут заблокировать перепрогон большого корпуса (тысячи ROM): файл растёт и перестаёт читаться; нужен отдельный/адаптивный лимит/компактная история или вынос истории в отдельный файл. CLI также наследует TD-109 (`discoverProcessQueueInputs` держит все ROM в памяти). | [audit-195006](process/audit-opencode-20261228-195006.md) P2-4 |
 | TD-114 | hardening | `packages/contracts/src/quality-passport.ts` | Preflight контракта проверяет типы горячих массивов, но не все вложенные поля (`entries[].gaps/checks/capabilities/metrics` значения, поля `history.entries[]` кроме `id`): крафченый JSON ~4 МБ может дать ~1.3–2.2 млн транзиентных zod-issues, пик ~380–435 МБ heap и ~1.3–2.2 с (при `--max-old-space-size=512` проверенные кейсы выживают). Условие активации: недоверенный/подменённый `passport.json`; закрыть расширением типового preflight, снижением лимита узлов или обновлением zod (TD-59). | [security-202345](process/security-opencode-20261228-202345.md) R-2 |
+
+## Бюджеты и версии контрактов (15.3)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-115 | тесты | `tests/contract-migrations.test.ts`, `tests/game-budgets.test.ts` | Нет дрейф-теста `CONTRACT_DESCRIPTORS` против констант `*_FORMAT`/`*_SCHEMA_VERSION` Extractor (~20 значений захардкожены в реестре); не покрыты symlink-корни `extracted`/`extracted/<game>` в движке бюджетов, CLI `game-budgets` без `--config` и symlink-конфиг, статус `outdated` и детекция explicit `contractId` для контракта с `format: null`. | [audit-120704](process/audit-opencode-20261229-120704.md) P2 |
+| TD-116 | hardening | `services/extractor/src/core/contract-migrations.ts`, `src/index.ts` | Остаточные TOCTOU-окна локального злоумышленника: чтение файла до `realpath`, проверка цели/родителя перед `rename` (частично закрыто `wx` и повторным `realpath`), `writeFileAtomic` без повторной проверки realpath предков; скан всё ещё держит в памяти до 128 МиБ JSON (есть общий бюджет байт). Условие активации: параллельная подмена файла/каталога локальным процессом. | [security-121037](process/security-opencode-20261229-121037.md) P2-1/P2-5 |
+| TD-117 | тесты | `tests/game-budgets.test.ts`, `tests/contract-migrations.test.ts` | Нет тестов безопасности: общий лимит объёма скана и memory-бюджет, управляющие символы в `entry.path`/`format`/`contractId`, round-trip максимального журнала (100 000 записей) через CLI, prototype-ключи (`__proto__`/`toString`/`constructor`) в поиске валидатора, symlink-гонки и symlink-конфиг. | [security-121037](process/security-opencode-20261229-121037.md) (пробелы тестов) |
 
 ## Закрытые записи (архив)
 

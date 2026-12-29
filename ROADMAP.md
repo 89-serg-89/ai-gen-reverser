@@ -1,6 +1,6 @@
 # 📋 План развития AI Genesis Reverser
 
-> Краткий статус и план. Выполнено: этапы 0–15.2; впереди 15.3–15.5, 16–17. Подробные записи «Реализовано» — в [docs/history.md](docs/history.md) (архив).
+> Краткий статус и план. Выполнено: этапы 0–15.3; впереди 15.4–15.5, 16–17. Подробные записи «Реализовано» — в [docs/history.md](docs/history.md) (архив).
 > Технические форматы и ограничения — в [knowledge/README.md](knowledge/README.md).
 > Архитектура монорепозитория и контрактов — в [docs/architecture.md](docs/architecture.md), команды — в [docs/cli.md](docs/cli.md).
 
@@ -163,11 +163,11 @@
 - **15.0b (реализовано)** Dev-only MCP-сервер верификации `browser-verify` (`scripts/mcp-browser.mjs`, `opencode.json`), 8 семантических инструментов поверх той же обвязки — `knowledge/browser-testing.md`.
 - **15.1 (реализовано)** Очередь «обработать всё» (`process-queue` v1 / `process-queue-cache` v1, CLI `process-all`): обход ROM, кэш по хэшу, параллельность, продолжаемость, режимы `exact`/`remake` — `knowledge/process-queue.md`.
 - **15.2 (реализовано)** Паспорт качества A/B/C/D, кластеры причин, автоочередь доработок, перепрогон корпуса после улучшения (`quality-passport` v1, CLI `quality-passport`) — `knowledge/quality-passport.md`.
-- **15.3.** Бюджеты на игру (время, размер, стоимость ИИ), версионирование контрактов и миграции.
+- **15.3 (реализовано).** Бюджеты на игру (время, размер, стоимость ИИ), версионирование контрактов и миграции: контракты `game-budgets-config`/`game-usage`/`game-budgets` v1 и движок `runGameBudgets` (безопасное измерение `extracted/<game>/`, агрегация журнала, `contentHash`, `--strict`), CLI `game-budgets` (отчёт и `record`); единый реестр `CONTRACT_DESCRIPTORS`/`detectContractDocument` + цепочечные `ContractMigration` и отчёт `contract-migrations` v1, CLI `migrate-contracts` (dry-run/`--write`/`--check`) — `knowledge/game-budgets.md`, `knowledge/contract-versions.md`.
 - **15.4.** Правовой контур: ROM и производные только локально; публикуется проект-ремейк или пользовательская сборка из своего ROM.
 - **15.5.** Опционально позже: отдельные сервисы/HTTP и Registry при появлении реальных потребителей.
 
-Подробные записи 15.0a–15.2 — [docs/history.md](docs/history.md).
+Подробные записи 15.0a–15.3 — [docs/history.md](docs/history.md).
 
 ### Уровни качества (паспорт ROM)
 

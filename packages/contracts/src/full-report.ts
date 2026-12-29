@@ -79,9 +79,11 @@ export interface FullReverseLogicSection {
   callGraph?: CallGraph;
 }
 
+export const FULL_REVERSE_MANIFEST_SCHEMA_VERSION = 1 as const;
+
 /** Машиночитаемый манифест полного реверса: единый индекс извлечённых ассетов и секций. */
 export interface FullReverseManifest {
-  schemaVersion: 1;
+  schemaVersion: typeof FULL_REVERSE_MANIFEST_SCHEMA_VERSION;
   game: string;
   romPath: string;
   ok: boolean;

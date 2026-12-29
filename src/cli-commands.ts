@@ -83,6 +83,39 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     ],
   },
   {
+    name: "game-budgets",
+    usage:
+      "game-budgets [game]... [--config <path>] [--usage <path>] [--output <path>] [--strict] | game-budgets record <game> --duration-ms <n> [--ai-cost-usd <x>] [--ai-requests <n>] [--prompt-tokens <n>] [--completion-tokens <n>] [--source <source>] [--usage <path>]",
+    summary: "Бюджеты на игру (время, размер выходов, стоимость ИИ): отчёт `game-budgets` и запись журнала использования",
+    group: "start",
+    details: [
+      "Отчёт: для выбранных игр (явные slug'и или все игры с `extracted/<game>/{manifest.json,remake,core}` и записями в журнале использования) измеряется размер обычных файлов `workspace/extracted/<game>/` (symlink-записи не обходятся и отмечаются warning'ом), суммируется журнал `game-usage` v1 (`durationMs`, `aiCostMicros`, токены/запросы ИИ) и сравниваются с лимитами `game-budgets-config` v1: `maxDurationMs` (время), `maxOutputBytes` (размер), `maxAiCostMicros` (стоимость ИИ в микро-долларах, 1 USD = 1 000 000). Конфиг — JSON в `workspace/` (обычно `budgets.json`, `--config <path>`); без конфига используется встроенный профиль (10 минут, 512 МиБ, 5 USD). Можно задать дефолт и переопределения по играм (`games: [{game, maxDurationMs?, maxOutputBytes?, maxAiCostMicros?}]`).",
+      "Отчёт `game-budgets` v1 пишется атомарно в `extracted/budgets/report.json` (или `--output <path>`, только `.json` внутри `workspace/extracted/`): записи отсортированы по `game`, у каждой есть `limits`, `usage`, `status` (`within`/`exceeded`), `violations[]`, `contentHash`; сводка считает итоги и превышения по метрикам. Код 0 при успешном отчёте (включая превышения), с `--strict` — 1, если есть превышения; ошибки опций/путей/валидации — 1.",
+      "Запись журнала: `game-budgets record <game> ...` добавляет одну запись в `extracted/telemetry/usage.json` (или `--usage <path>`, только `.json` внутри `workspace/extracted/`) атомарно; `--ai-cost-usd` принимает десятичную сумму до 6 знаков и переводит в целые микро-доллары. Журнал `game-usage` v1 ограничен 100 000 записями; игры/источник (`process-all|extract-all|quality-passport|studio-assistant|manual|other`) валидируются. Автоматический сбор времени/стоимости ИИ из пайплайна — отдельная задача; сейчас журнал заполняется явной записью или внешней обвязкой.",
+    ],
+    examples: [
+      "game-budgets dune",
+      "game-budgets --config workspace/budgets.json --strict",
+      "game-budgets record dune --duration-ms 125000 --ai-cost-usd 0.42 --ai-requests 3",
+    ],
+  },
+  {
+    name: "migrate-contracts",
+    usage: "migrate-contracts [--game <slug>] [--write] [--check] [--output <path>]",
+    summary: "Проверка версий контрактов и цепочечные миграции JSON-артефактов в workspace/extracted/",
+    group: "start",
+    details: [
+      "Сканирует обычные `.json`-файлы в `workspace/extracted/` (или `--game <slug>` — только `extracted/<slug>/`), не следуя symlink'ам; определяет контракт по полю `format` или подсказкам имени (`pack.json`, `base.json`, `project.json`, `manifest.json`, …) через реестр `CONTRACT_DESCRIPTORS` (`contract-versions.ts`) — единый источник `currentVersion`/`supportedVersions` для контрактов. Неизвестные JSON игнорируются; документ с известным именем/форматом и невалидным JSON попадает в `invalid`.",
+      "Классификация записей: `current` (текущая версия), `would-migrate`/`migrated` (цепочка миграций `fromVersion → … → currentVersion`), `unsupported` (будущая/слишком старая версия или нет пути миграции), `invalid` (ошибка JSON/миграции/валидации), `skipped` (слишком большой файл и т.п.). Миграции (`ContractMigration`) применяются только из встроенного реестра `CONTRACT_MIGRATIONS`; результат мигрированного документа валидируется текущим парсером контракта (если он зарегистрирован). На 15.3 все контракты находятся в первых поддерживаемых версиях, поэтому по умолчанию миграции — тождественные; механизм готов к добавлению следующих версий.",
+      "По умолчанию dry-run (файлы не меняются); `--write` перезаписывает успешно мигрированные документы атомарно (temp+rename, повторная проверка symlink/realpath); `--check` возвращает код 1, если остаются `would-migrate` (без `--write`), `unsupported`, `invalid` или `skipped`. Отчёт `contract-migrations` v1 пишется атомарно в `extracted/contracts/migrations.json` (`--output`, только `.json` внутри `workspace/extracted/`; файл отчёта по `--output` в сканирование не входит). Код 0 при успешном отчёте без `--check`-нарушений, 1 при ошибках опций/путей/сканирования или провале `--check`.",
+    ],
+    examples: [
+      "migrate-contracts",
+      "migrate-contracts --check",
+      "migrate-contracts --game dune --write",
+    ],
+  },
+  {
     name: "build-remake",
     usage: "build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]",
     summary: "Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/",

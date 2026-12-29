@@ -1013,6 +1013,66 @@ describe("m68k linked program (11.2)", () => {
     };
     expect(() => parseLinkedCoreManifest(tamperedManifest)).toThrow(LinkedCoreValidationError);
   });
+
+  it("decodes LEA + ADDA #imm,aN indirect-jump targets (Kosinski-style)", () => {
+    const rom = Buffer.alloc(ROM_SIZE);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200 reset: jsr 0x300; rts
+    putWord(rom, 0x200, 0x4eb9);
+    putLong(rom, 0x202, 0x00000300);
+    putWord(rom, 0x206, 0x4e75);
+    // 0x300: lea 0x330(pc),a3; jsr 0x310; rts (a3 передаётся в другую функцию)
+    putWord(rom, 0x300, 0x47fa, 0x002e);
+    putWord(rom, 0x304, 0x4eb9);
+    putLong(rom, 0x306, 0x00000310);
+    putWord(rom, 0x30a, 0x4e75);
+    // 0x310: adda.w #0x0a,a3; jmp (a3) -> 0x330 + 0x0a = 0x33a
+    putWord(rom, 0x310, 0xd6fc, 0x000a);
+    putWord(rom, 0x314, 0x4ed3);
+    putWord(rom, 0x338, 0x4e75); // граница кода перед целью
+    putWord(rom, 0x33a, 0x7009, 0x4e75); // moveq #9,d0; rts
+
+    const program = linkM68kProgram(rom, { discoverRamCode: false });
+    expect(program.functions.map((fn) => fn.entryAddress)).toEqual(expect.arrayContaining([0x33a]));
+    const run = runBothCores(rom, { compileOptions: { discoverRamCode: false } });
+    for (const state of [run.tsState, run.wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(9);
+    }
+  });
+
+  it("accepts 1-based absolute32 pointer tables with an invalid slot 0", () => {
+    const rom = Buffer.alloc(ROM_SIZE);
+    putLong(rom, 0, 0x00fffffc);
+    putLong(rom, 4, 0x00000200);
+    // 0x200 reset: jsr 0x300; rts
+    putWord(rom, 0x200, 0x4eb9);
+    putLong(rom, 0x202, 0x00000300);
+    putWord(rom, 0x206, 0x4e75);
+    // 0x300: moveq #1,d0; add.w d0,d0; add.w d0,d0; movea.l (8,pc,d0.w),a1; jsr (a1); rts
+    putWord(rom, 0x300, 0x7001);
+    putWord(rom, 0x302, 0xd040, 0xd040);
+    putWord(rom, 0x306, 0x227b, 0x0008); // pcBase 0x308 + 8 = 0x310
+    putWord(rom, 0x30a, 0x4e91);
+    putWord(rom, 0x30c, 0x4e75);
+    putLong(rom, 0x310, 0x00000001); // слот 0 не используется и невалиден
+    putLong(rom, 0x314, 0x00000320); // слот 1 -> 0x320
+    putLong(rom, 0x318, 0xffffffff);
+    putWord(rom, 0x320, 0x7005, 0x4e75); // moveq #5,d0; rts
+
+    const program = linkM68kProgram(rom, { discoverRamCode: false });
+    const table = program.jumpTables.find((item) => item.tableAddress === 0x310)!;
+    expect(table).toMatchObject({ interpretation: "absolute32", entryCount: 2 });
+    expect(table.entries).toEqual([{ index: 1, rawValue: 0x320, targetAddress: 0x320 }]);
+    const site = program.indirectSites.find((item) => item.instructionAddress === 0x30a)!;
+    expect(site).toMatchObject({ check: "target-set", resolvedTargets: [0x320] });
+    const run = runBothCores(rom, { compileOptions: { discoverRamCode: false } });
+    for (const state of [run.tsState, run.wasmState]) {
+      expect(state.stopReason).toBe("returned");
+      expect(state.d[0]).toBe(5);
+    }
+  });
 });
 
 const duneRomPath = path.join(
