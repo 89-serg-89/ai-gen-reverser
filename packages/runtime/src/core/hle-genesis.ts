@@ -210,7 +210,7 @@ export class HleInterruptController {
     const existing = this.requests.get(source);
     if (existing && existing.level >= level) return false;
     const order = existing ? existing.order : this.nextOrder++;
-    this.requests.set(source, { level, order, requestedAtCycle: cycle >>> 0 });
+    this.requests.set(source, { level, order, requestedAtCycle: cycle });
     this.totalRequests++;
     this.byLevel[String(level) as keyof typeof this.byLevel]++;
     return true;

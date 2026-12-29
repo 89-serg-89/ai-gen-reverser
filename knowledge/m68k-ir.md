@@ -4,7 +4,7 @@
 
 - `m68k-ir.ts` — детерминированный декодер MC68000 из ROM-байтов в версионируемый IR `m68k-ir` v1 с точной семантикой флагов (`N/V/Z/C/X`), zod-схема, валидация, канонический `contentHash`, JSON round-trip.
 - `m68k-ts-backend.ts` — генерация читаемого TypeScript-модуля из IR (одна функция `runM68kCore` + хелперы флагов/EA/BCD/сдвигов).
-- `m68k-wasm-backend.ts` — генерация бинарного WebAssembly MVP-модуля из того же IR (экспорт `run(maxSteps, maxCycles)` + глобальные регистры) и загрузчик `loadM68kWasmModule`.
+- `m68k-wasm-backend.ts` — генерация бинарного WebAssembly MVP-модуля из того же IR (экспорт `run(stepBudget, cycleBudget)` — относительные бюджеты на вызов — + глобальные регистры) и загрузчик `loadM68kWasmModule`.
 - `m68k-native-core.ts` — AOT-компиляция набора функций ROM в артефакты `*.core.ir.json`, `*.core.ts`, `*.core.wasm` и подписанный `native-core.json` (SHA-256, `contentHash`, проверка манифеста).
 
 ## CLI и AOT на сборке пака
@@ -77,7 +77,7 @@ const program = buildM68kIrProgram(romBytes, { entryAddress: 0x200, instructionC
 const tsSource = emitM68kTypeScript(program);
 ```
 
-Состояние: `{ d: number[8], a: number[8], sr, pc, usp, ssp, steps, cycles, halted, stopReason }`. `stopReason` — строка (`returned`, `step-limit`, `cycle-limit`, `stop`, `trap`, `illegal`, `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error`, `out-of-range`, `indirect-bounds` для связанной программы 11.2) или `null` до остановки. Бесконечный цикл ограничивается `step-limit`/`cycle-limit` при `halted=false`; `maxCycles=0` (как и отсутствие опции) означает «без лимита тактов» в обоих бэкендах.
+Состояние: `{ d: number[8], a: number[8], sr, pc, usp, ssp, steps, cycles, halted, stopReason }`. `stopReason` — строка (`returned`, `step-limit`, `cycle-limit`, `stop`, `trap`, `illegal`, `line-a`, `line-f`, `unsupported-opcode`, `division-by-zero`, `address-error`, `out-of-range`, `indirect-bounds` для связанной программы 11.2) или `null` до остановки. Бесконечный цикл ограничивается `step-limit`/`cycle-limit` при `halted=false`; `maxCycles=0` (как и отсутствие опции) означает «без лимита тактов» в обоих бэкендах. В WASM-бэкенде счётчики `cycles`/`steps` и порог `refreshCycles` внутри i32, а аргументы экспорта `run` — относительные бюджеты на вызов `0..2^31-1`: `stepBudget` (`0` — ни одного шага) и `cycleBudget` (`0` — ни одного такта). Целевые значения считаются как `счётчик + бюджет` в i32, проверки разностные в окне `2^31` (`(value - target) <u 0x80000000`), поэтому пересечение границы `2^32` не ломает лимиты (в т.ч. точное кратное `2^32` от базы). Загрузчики `loadM68kWasmModule`/`loadNativeCoreWasm` сохраняют API абсолютных `maxSteps`/`maxCycles` (`maxCycles=0` — без лимита: на вызов передаётся максимальный бюджет `2^31-1` тактов, при исчерпании — `cycle-limit`, следующий вызов продолжает с текущих счётчиков), хранят в JS полные значения счётчиков (до `2^53`), восстанавливают их после `run` по дельте младших 32 бит и передают в WASM относительный остаток от базы, зажатый в `0..2^31-1` (неположительный остаток — `0`, слишком большой — `2^31-1`). Один вызов `run` исполняет не более `2^31-1` шагов и `2^31-1` тактов бюджета (плюс перелёт одной инструкции).
 
 ## WASM-бэкенд (ABI)
 
@@ -90,7 +90,7 @@ const tsSource = emitM68kTypeScript(program);
 
 Экспорт:
 
-- `run(maxSteps: i32, maxCycles: i32) -> i32` — исполняет инструкции, пока `halted`/halt-причина/лимит; `maxCycles=0` — без лимита тактов; возвращает 0; причина в глобальной переменной `stopReason`.
+- `run(stepBudget: i32, cycleBudget: i32) -> i32` — исполняет инструкции, пока `halted`/halt-причина/исчерпан бюджет; бюджеты относительные `0..2^31-1`, `stepBudget=0` — ни одного шага, `cycleBudget=0` — ни одного такта; возвращает 0; причина в глобальной переменной `stopReason`. JS-обёртки (`loadM68kWasmModule`/`loadNativeCoreWasm`) принимают абсолютные `maxSteps`/`maxCycles` (`maxCycles=0` — без лимита, на вызов `2^31-1` тактов) и сами пересчитывают бюджеты от текущих счётчиков состояния. Аргументы сырого экспорта вне диапазона `0..2^31-1` (отрицательные, `NaN`/`Infinity` на JS-стороне) не определены; обёртки нормализуют/зажимают значения и дают fail-closed лимит.
 - мутабельные i32-глобалы `d0..d7`, `a0..a7`, `sr`, `pc`, `usp`, `ssp`, `steps`, `cycles`, `halted`, `stopReason`.
 
 Коды `stopReason`: `0 none`, `1 returned`, `2 step-limit`, `3 cycle-limit`, `4 stop`, `5 trap`, `6 illegal`, `7 line-a`, `8 line-f`, `9 unsupported-opcode`, `10 division-by-zero`, `11 address-error`, `12 out-of-range`, `13 indirect-bounds` (`M68K_WASM_STOP_REASONS`). Диспетчер по `pc` маскирует адрес 24 битами (`pc & 0xFFFFFF`), как шина Genesis/эмулятор.

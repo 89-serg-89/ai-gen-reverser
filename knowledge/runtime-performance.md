@@ -190,7 +190,7 @@ failed`, пороги, `failure`); `stopReason` ядра `out-of-range`/`indirec
 
 - `tests/runtime-headless.test.ts`: `runNativeHeadless` (кадры/дайджесты/детерминизм/
   режимы `digest`, `inputMasks`/`initialInputMask`, `maxFrames`, PCM-дайджест, ранняя
-  остановка, timing с инъекцией часов, валидация, `cycle-overflow`), `getCycles`/
+  остановка, timing с инъекцией часов, валидация, переход через `2^32` без `cycle-overflow`), `getCycles`/
   `loadNativeCoreWasm`; `skipIf`-тест Dune (120 кадров с `captureAudio`, `fps >= 60`,
   `startup <= 2000 ms`, звук захвачен).
 - `tests/browser-corpus.test.ts`: синтетический корпус (`starts 3/menu 2/gameplay 1/
@@ -207,7 +207,7 @@ failed`, пороги, `failure`); `stopReason` ядра `out-of-range`/`indirec
   (`runtime`/`index`/`embedded data URLs`/`base core data URLs`), `resolveRemakeWebBudgets`,
   `evaluateRemakeWebBudgets`, битый `exact-core.json` в base.
 - `tests/boundaries.test.ts` (12.5): `native-headless.ts` в Runtime без Node/DOM,
-  `main.ts` подключает headless, батч/`cycle-overflow`/`cyclesUntilNextLineBoundary`,
+  `main.ts` подключает headless, батч/`maxCycles`/`cyclesUntilNextLineBoundary` (без `cycle-overflow`),
   `browser-corpus.ts` в Extractor использует `runNativeHeadless` (не дублирует сессию),
   бюджеты в Builder.
 
@@ -228,9 +228,22 @@ failed`, пороги, `failure`); `stopReason` ядра `out-of-range`/`indirec
 - `corpus --browser` компилирует linked-ядро для каждой записи при каждом запуске (без
   кэша) и не пишет артефакты кадров/трасс; классификация наследует ограничения
   `knowledge/corpus.md`, а точность HLE/звука — 12.1–12.4.
-- 32-битный счётчик тактов WASM-ядра (`cycles`, i32) переполняется примерно на 28 тыс.
-  PAL-кадрах (~7.8 мин; NTSC ~9.3 мин): `runNativeHeadless` ограничивает `frames`
-  значением `MAX_HEADLESS_FRAMES = 28000`, а `NativeCoreSession` при подходе к границе
-  `2^32` честно останавливается с `stopReason: "cycle-overflow"` (64-битные такты вне
-  этапа 12.5); `interrupts`/`exceptions` в `NativeHeadlessResult` — длины журналов
-  (ограничены `maxInterruptRecords`/`maxExceptionRecords` сессии, по умолчанию 1000).
+- Счётчики тактов и шагов в WASM-ядре по-прежнему 32-битные (`i32`) ради скорости и
+  ABI, но `NativeCoreSession` и загрузчики (`loadNativeCoreWasm`, `loadM68kWasmModule`)
+  хранят полные значения в JS (`number`, точно до `2^53`) и передают в WASM младшие
+  32 бита. Экспорт `run` получает относительные бюджеты шагов/тактов (остаток от базы,
+  зажатый в `0..2^31-1`; `maxCycles=0` в JS-API означает «без лимита» и отображается в
+  бюджет `2^31-1` тактов на вызов, при исчерпании — `cycle-limit` и продолжение следующим
+  вызовом); целевые значения считаются как `счётчик + бюджет` в i32. Сравнения
+  лимитов/refresh разностные, в окне `2^31`: остановка при
+  `(steps - targetSteps) <u 0x80000000`, `(cycles - targetCycles) <u 0x80000000`,
+  срабатывание refresh при `(cycles - refreshCycles) <u 0x80000000`; поэтому пересечение
+  границы `2^32` (включая точное кратное) не ломает лимиты, а один вызов `run` исполняет
+  не более `2^31-1` шагов и `2^31-1` тактов бюджета (плюс перелёт одной инструкции;
+  бюджет батча сессии ограничен границей строки/таймера/кадра и заведомо меньше). После вызова полные счётчики восстанавливаются по беззнаковой разности
+  младших 32 бит; `getCycles()` возвращает непрерывное значение и внутри `run`. Длинная
+  игра больше не упирается в `cycle-overflow` на ~9.3 мин NTSC; `MAX_HEADLESS_FRAMES = 28000`
+  остаётся предохранителем синхронного headless-прогона (защита от чрезмерно долгого
+  удержания потока/stdio-сервера), не связанным с переполнением.
+  `interrupts`/`exceptions` в `NativeHeadlessResult` — длины журналов (ограничены
+  `maxInterruptRecords`/`maxExceptionRecords` сессии, по умолчанию 1000).

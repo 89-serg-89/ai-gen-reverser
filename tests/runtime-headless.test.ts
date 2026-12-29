@@ -178,22 +178,78 @@ describe("Этап 12.5: runNativeHeadless — детерминированны�
     expect(core.getCycles()).toBe(session.cycles);
   });
 
-  it("останавливается с cycle-overflow вместо 32-битного переполнения тактов", () => {
+  it("пересекает границу 2^32 без cycle-overflow и сохраняет полные счётчики", () => {
     const { rom, wasm } = compileSynthetic("menu-only");
     const core = loadNativeCoreWasm(wasm);
     const session = new NativeCoreSession(rom, core);
     const internal = session as unknown as {
-      state: { cycles: number };
+      state: { cycles: number; refreshCycles: number; steps: number };
       machine: { cycles: number; frame: number };
     };
-    // Подводим счётчик близко к границе 2^32 (реальный прогон ~28 тыс. кадров не ждём);
-    // frame согласован с cycles, чтобы сработал именно предохранитель переполнения.
-    internal.state.cycles = 0xfffffff0;
-    internal.machine.cycles = 0xfffffff0;
-    internal.machine.frame = Math.floor(0xfffffff0 / 128006);
+    // Подводим счётчики вплотную к границе 2^32 (реальный прогон ~33 тыс. кадров не ждём);
+    // frame согласован с cycles, refresh — на 62 такта впереди (как после сброса).
+    const startCycles = 0xffffffff;
+    const startSteps = 0xffffffff;
+    const startFrame = Math.floor(startCycles / 128006);
+    internal.state.cycles = startCycles;
+    internal.state.refreshCycles = startCycles + 62;
+    internal.state.steps = startSteps;
+    internal.machine.cycles = startCycles;
+    internal.machine.frame = startFrame;
+    // Наблюдаем getCycles() внутри run (из memory-callback'ов), а не только после кадра.
+    const observedCycles: number[] = [];
+    const originalRead8 = session.machine.read8.bind(session.machine);
+    const originalRead16 = session.machine.read16.bind(session.machine);
+    const originalWrite16 = session.machine.write16.bind(session.machine);
+    session.machine.read8 = (address: number): number => {
+      observedCycles.push(core.getCycles());
+      return originalRead8(address);
+    };
+    session.machine.read16 = (address: number): number => {
+      observedCycles.push(core.getCycles());
+      return originalRead16(address);
+    };
+    session.machine.write16 = (address: number, value: number): void => {
+      observedCycles.push(core.getCycles());
+      originalWrite16(address, value);
+    };
     const result = session.runFrame(0);
-    expect(result.halted).toBe(true);
-    expect(result.stopReason).toBe("cycle-overflow");
+    expect(result.halted).toBe(false);
+    expect(result.frame).toBe(startFrame + 1);
+    expect(result.cycles).toBeGreaterThan(0xffffffff);
+    expect(result.steps).toBeGreaterThan(0xffffffff);
+    expect(session.cycles).toBe(result.cycles);
+    expect(observedCycles.length).toBeGreaterThan(0);
+    expect(observedCycles.every((value) => value >= startCycles && value <= result.cycles)).toBe(true);
+    expect(observedCycles.some((value) => value > 0xffffffff)).toBe(true);
+    expect(core.getCycles()).toBe(result.cycles);
+    const next = session.runFrame(0);
+    expect(next.halted).toBe(false);
+    expect(next.cycles).toBeGreaterThan(result.cycles);
+    expect(core.getCycles()).toBe(next.cycles);
+  });
+
+  it("пересекает границу 2^32 в exceptionMode: vector", () => {
+    const { rom, wasm } = compileSynthetic("menu-only");
+    const core = loadNativeCoreWasm(wasm);
+    const session = new NativeCoreSession(rom, core, { exceptionMode: "vector" });
+    const internal = session as unknown as {
+      state: { cycles: number; refreshCycles: number; steps: number };
+      machine: { cycles: number; frame: number };
+    };
+    const startCycles = 0xffffffff;
+    const startSteps = 0xffffffff;
+    const startFrame = Math.floor(startCycles / 128006);
+    internal.state.cycles = startCycles;
+    internal.state.refreshCycles = startCycles + 62;
+    internal.state.steps = startSteps;
+    internal.machine.cycles = startCycles;
+    internal.machine.frame = startFrame;
+    const result = session.runFrame(0);
+    expect(result.halted).toBe(false);
+    expect(result.cycles).toBeGreaterThan(0xffffffff);
+    expect(result.steps).toBeGreaterThan(0xffffffff);
+    expect(core.getCycles()).toBe(result.cycles);
   });
 });
 
@@ -206,6 +262,8 @@ describe("Этап 12.5: производительность точной ко�
     () => {
       const rom = new Uint8Array(fs.readFileSync(DUNE_PATH));
       const wasm = new Uint8Array(fs.readFileSync(duneWasm));
+      // Прогрев холодной JIT-компиляции WASM (она иначе попадает в runMs первого прогона).
+      runNativeHeadless({ rom, wasm, frames: 8, digest: "none" });
       const result = runNativeHeadless({
         rom,
         wasm,

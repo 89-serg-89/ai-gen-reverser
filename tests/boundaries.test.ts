@@ -565,7 +565,6 @@ describe("Этап 8.1: границы монорепозитория", () => {
     const sessionSource = fs.readFileSync(path.join(runtimeCore, "native-core-session.ts"), "utf8");
     expect(sessionSource).toContain("getCycles");
     expect(sessionSource).toContain("maxCycles");
-    expect(sessionSource).toContain("cycle-overflow");
     const vdpSource = fs.readFileSync(path.join(runtimeCore, "vdp.ts"), "utf8");
     expect(vdpSource).toContain("cyclesUntilNextLineBoundary");
     // Браузерный корпус живёт в Extractor (ROM/компиляция) и использует Runtime headless-драйвер.

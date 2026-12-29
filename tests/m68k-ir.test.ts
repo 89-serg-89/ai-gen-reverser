@@ -699,4 +699,97 @@ describe("m68k IR (11.1): limits, large windows, warnings and extra instructions
     expectMatchesReference(movepW.reference, movepW.state);
     expectMatchesReference(movepW.reference, movepW.wasmState);
   });
+
+  it("WASM-ядро устойчиво пересекает границу 2^32 для cycles/refreshCycles/steps", () => {
+    const rom = romWith([0x60fe]); // bra.s *
+    const program = buildM68kIrProgram(rom, {
+      entryAddress: 0x200,
+      instructionCount: 1,
+      stopAtTerminator: false,
+    });
+    const makeState = (baseCycles: number, baseSteps: number) => ({
+      d: [0, 0, 0, 0, 0, 0, 0, 0],
+      a: [0, 0, 0, 0, 0, 0, 0, 0x00fffffc],
+      sr: 0x2700,
+      pc: 0x200,
+      usp: 0,
+      ssp: 0x00fffffc,
+      steps: baseSteps,
+      cycles: baseCycles,
+      refreshCycles: baseCycles + 62,
+      halted: false,
+      stopReason: null as string | null,
+    });
+    const baseCycles = 0xfffffff0;
+    const baseSteps = 0xfffffff8;
+    const maxCycles = baseCycles + 100;
+    const maxSteps = baseSteps + 100;
+    const byCycles = makeState(baseCycles, baseSteps);
+    const core = loadM68kWasmModule(emitM68kWasm(program));
+    core.run(new GenesisMemory(rom), byCycles, { maxCycles, maxSteps });
+    expect(byCycles.stopReason).toBe("cycle-limit");
+    expect(byCycles.cycles).toBeGreaterThanOrEqual(maxCycles);
+    expect(byCycles.cycles).toBeLessThan(maxCycles + 64);
+    expect(byCycles.cycles).toBeGreaterThan(0xffffffff);
+    expect(byCycles.steps).toBeGreaterThan(0xffffffff);
+    // Порог refresh после пересечения = cycles на срабатывании (base+70) + 128.
+    expect(byCycles.refreshCycles).toBe(baseCycles + 70 + 128);
+
+    const bySteps = makeState(baseCycles, baseSteps);
+    const stepCore = loadM68kWasmModule(emitM68kWasm(program));
+    stepCore.run(new GenesisMemory(rom), bySteps, { maxSteps: baseSteps + 15 });
+    expect(bySteps.stopReason).toBe("step-limit");
+    expect(bySteps.steps).toBe(baseSteps + 15);
+    expect(bySteps.steps).toBeGreaterThan(0xffffffff);
+    expect(bySteps.cycles).toBeGreaterThan(baseCycles);
+
+    // Ненулевой лимит, кратный 2^32 (младшие 32 бита = 0), не должен стать «без лимита».
+    const exactLimit = makeState(baseCycles, baseSteps);
+    loadM68kWasmModule(emitM68kWasm(program)).run(new GenesisMemory(rom), exactLimit, {
+      maxSteps: baseSteps + 100,
+      maxCycles: 0x100000000,
+    });
+    expect(exactLimit.stopReason).toBe("cycle-limit");
+    expect(exactLimit.cycles).toBeGreaterThanOrEqual(0xffffffff);
+    expect(exactLimit.cycles).toBeLessThan(0x100000100);
+
+    // Точная граница 2^32 при базе 0xffffffff: +1 шаг и +1 такт не должны стать 0-лимитом.
+    const exactBase = makeState(0xffffffff, 0xffffffff);
+    loadM68kWasmModule(emitM68kWasm(program)).run(new GenesisMemory(rom), exactBase, {
+      maxSteps: 0x100000000,
+      maxCycles: 0x100000001,
+    });
+    expect(exactBase.stopReason).toBe("step-limit");
+    expect(exactBase.steps).toBe(0x100000000);
+    expect(exactBase.cycles).toBeGreaterThan(0xffffffff);
+
+    const exactCycleBase = makeState(0xffffffff, 0);
+    loadM68kWasmModule(emitM68kWasm(program)).run(new GenesisMemory(rom), exactCycleBase, {
+      maxSteps: 100,
+      maxCycles: 0x100000000,
+    });
+    expect(exactCycleBase.stopReason).toBe("cycle-limit");
+    expect(exactCycleBase.cycles).toBeGreaterThan(0xffffffff);
+    expect(exactCycleBase.steps).toBeLessThan(100);
+
+    // maxCycles позади текущих тактов — немедленный cycle-limit без исполнения.
+    const behindCycles = makeState(100, 0);
+    loadM68kWasmModule(emitM68kWasm(program)).run(new GenesisMemory(rom), behindCycles, {
+      maxSteps: 100,
+      maxCycles: 50,
+    });
+    expect(behindCycles.stopReason).toBe("cycle-limit");
+    expect(behindCycles.cycles).toBe(100);
+    expect(behindCycles.steps).toBe(0);
+
+    // maxSteps=0 — немедленный step-limit; maxCycles=0 — без лимита тактов.
+    const zeroSteps = makeState(0, 0);
+    loadM68kWasmModule(emitM68kWasm(program)).run(new GenesisMemory(rom), zeroSteps, {
+      maxSteps: 0,
+      maxCycles: 0,
+    });
+    expect(zeroSteps.stopReason).toBe("step-limit");
+    expect(zeroSteps.steps).toBe(0);
+    expect(zeroSteps.cycles).toBe(0);
+  });
 });

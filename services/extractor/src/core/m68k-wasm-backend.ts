@@ -1,5 +1,5 @@
 // Этап 11.1: WASM-бэкенд из M68k IR (скорость/размер) — бинарный WebAssembly MVP.
-// Генерирует компактный модуль с экспортированными глобальными регистрами и функцией run(maxSteps, maxCycles).
+// Генерирует компактный модуль с экспортированными глобальными регистрами и функцией run(stepBudget, cycleBudget) — относительные бюджеты на вызов.
 // Импорты: env.read8/16/32, env.write8/16/32 (адреса маскируются, проверка выравнивания внутри).
 // Модуль браузерно-безопасен (без Node-builtins); ABI описан в knowledge/m68k-ir.md.
 
@@ -36,7 +36,9 @@ export interface M68kWasmCoreState {
 }
 
 export interface M68kWasmRunOptions {
+  /** Абсолютный лимит шагов (сравнивается с полным `state.steps`); в WASM уходит относительный бюджет 0..2^31-1. */
   maxSteps?: number;
+  /** Абсолютный лимит тактов; `0` — без лимита (в пределах вызова — бюджет 2^31-1 тактов). Остаток от `state.cycles` зажимается в 0..2^31-1. */
   maxCycles?: number;
 }
 
@@ -217,10 +219,13 @@ class WFunc {
   readonly bytes: number[] = [];
   private nextLocal: number;
   private maxLocal: number;
+  /** Локальные слоты < allocFloor зарезервированы на всю функцию и не переиспользуются. */
+  private allocFloor: number;
 
   constructor(readonly paramCount: number) {
     this.nextLocal = paramCount;
     this.maxLocal = paramCount - 1;
+    this.allocFloor = paramCount;
   }
 
   alloc(): number {
@@ -229,9 +234,16 @@ class WFunc {
     return index;
   }
 
+  /** Постоянный локальный слот (живёт всю функцию; resetAlloc его не трогает). */
+  reserveLocal(): number {
+    const index = this.alloc();
+    this.allocFloor = this.nextLocal;
+    return index;
+  }
+
   /** Переиспользует временные локальные слоты между инструкциями (локальные не живут между инструкциями). */
   resetAlloc(): void {
-    this.nextLocal = this.paramCount;
+    this.nextLocal = this.allocFloor;
   }
 
   get localCount(): number {
@@ -361,12 +373,18 @@ class WasmCodegen {
     this.fb.setGlobal(G_CYCLES);
   }
 
-  /** Этап 12.6: refresh-задержка шины Genesis (GPGX: +2 такта при пересечении порога, новый порог = cycles+128). */
+  /**
+   * Этап 12.6: refresh-задержка шины Genesis (GPGX: +2 такта при пересечении порога,
+   * новый порог = cycles+128). Сравнение через разность в окне 2^31, чтобы пересечение
+   * границы 2^32 не ломало проверку (счётчик в WASM по-прежнему i32).
+   */
   emitRefreshCheck(): void {
     const fb = this.fb;
     fb.getGlobal(G_CYCLES);
     fb.getGlobal(G_REFRESH);
-    fb.op(OP_I32_GE_U);
+    fb.op(OP_I32_SUB);
+    fb.i32Const(0x80000000);
+    fb.op(OP_I32_LT_U);
     fb.if_();
     fb.getGlobal(G_CYCLES);
     fb.i32Const(128);
@@ -384,7 +402,9 @@ class WasmCodegen {
     const fb = this.fb;
     fb.getGlobal(G_CYCLES);
     fb.getGlobal(G_REFRESH);
-    fb.op(OP_I32_GE_U);
+    fb.op(OP_I32_SUB);
+    fb.i32Const(0x80000000);
+    fb.op(OP_I32_LT_U);
     fb.if_();
     fb.getGlobal(G_REFRESH);
     fb.i32Const(128);
@@ -3389,19 +3409,35 @@ function buildDivSCyclesFunction(): WFunc {
 }
 
 function buildRunFunction(program: M68kCoreProgram, options: M68kWasmBackendOptions = {}): WFunc {
-  const fb = new WFunc(2); // local 0 maxSteps, local 1 maxCycles
+  // local 0 — бюджет шагов на вызов (0 = ни одного шага), local 1 — бюджет тактов
+  // (0 = ни одного такта). Бюджеты относительные, 0..2^31-1, поэтому граница 2^32
+  // не смешивается с особым значением «ноль».
+  const fb = new WFunc(2);
+  const targetSteps = fb.reserveLocal();
+  const targetCycles = fb.reserveLocal();
   const codegen = new WasmCodegen(fb, program, options.indirectChecks ?? []);
 
   fb.i32Const(0);
   fb.setGlobal(G_STOP);
   fb.i32Const(0);
   fb.setGlobal(G_HALTED);
-  fb.loop();
-
-  // if steps >=u maxSteps: stop-limit
+  // Целевые значения в i32-пространстве (сложение по модулю 2^32; бюджет < 2^31).
   fb.getGlobal(G_STEPS);
   fb.getLocal(0);
-  fb.op(OP_I32_GE_U);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(targetSteps);
+  fb.getGlobal(G_CYCLES);
+  fb.getLocal(1);
+  fb.op(OP_I32_ADD);
+  fb.setLocal(targetCycles);
+  fb.loop();
+
+  // if (steps - targetSteps) <u 0x80000000: stop-limit
+  fb.getGlobal(G_STEPS);
+  fb.getLocal(targetSteps);
+  fb.op(OP_I32_SUB);
+  fb.i32Const(0x80000000);
+  fb.op(OP_I32_LT_U);
   fb.if_();
   fb.i32Const(STOP_STEP_LIMIT);
   fb.setGlobal(G_STOP);
@@ -3409,18 +3445,17 @@ function buildRunFunction(program: M68kCoreProgram, options: M68kWasmBackendOpti
   fb.ret();
   fb.end();
 
-  // if maxCycles != 0 && cycles >=u maxCycles
-  fb.getLocal(1);
-  fb.if_();
+  // if (cycles - targetCycles) <u 0x80000000: stop cycle-limit
   fb.getGlobal(G_CYCLES);
-  fb.getLocal(1);
-  fb.op(OP_I32_GE_U);
+  fb.getLocal(targetCycles);
+  fb.op(OP_I32_SUB);
+  fb.i32Const(0x80000000);
+  fb.op(OP_I32_LT_U);
   fb.if_();
   fb.i32Const(STOP_CYCLE_LIMIT);
   fb.setGlobal(G_STOP);
   fb.i32Const(0);
   fb.ret();
-  fb.end();
   fb.end();
 
   // pc odd -> address error
@@ -3623,7 +3658,7 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
   };
   const instance = new WebAssembly.Instance(module, imports as unknown as WebAssembly.Imports);
   const exportsObject = instance.exports as unknown as Record<string, unknown>;
-  const runFunction = exportsObject.run as (maxSteps: number, maxCycles: number) => number;
+  const runFunction = exportsObject.run as (stepBudget: number, cycleBudget: number) => number;
   const globals = new Map<string, WebAssembly.Global>();
   for (const name of GLOBAL_NAMES) {
     const global = exportsObject[name];
@@ -3636,6 +3671,17 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
     if (!global) throw new Error(`missing global '${name}'`);
     global.value = value | 0;
   };
+  // WASM получает относительные бюджеты (0..2^31-1); maxCycles=0 («без лимита»)
+  // отображается в максимальный бюджет на вызов 2^31-1 (при исчерпании — cycle-limit,
+  // следующий вызов продолжает с текущих счётчиков). Полная разность в JS не зависит
+  // от 32-битного оборота счётчиков; остаток вне окна зажимается.
+  const toStepBudget = (limit: number, base: number): number => {
+    const remaining = limit - base;
+    if (!Number.isFinite(remaining) || remaining <= 0) return 0;
+    return Math.min(0x7fffffff, Math.floor(remaining));
+  };
+  const toCycleBudget = (limit: number, base: number): number =>
+    limit === 0 ? 0x7fffffff : toStepBudget(limit, base);
 
   return {
     run(memory, state, options = {}): M68kWasmCoreState {
@@ -3643,6 +3689,13 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
       try {
         const maxSteps = options.maxSteps ?? 1_000_000;
         const maxCycles = options.maxCycles ?? 0;
+        // Полные (64-битные в JS) счётчики сессии; в WASM уходят младшие 32 бита.
+        // За один вызов run счётчики могут пересечь не более одной границы 2^32
+        // (лимиты/refresh сравниваются в окне 2^31), поэтому обратное восстановление
+        // по беззнаковой разности младших 32 бит однозначно.
+        const baseSteps = state.steps;
+        const baseCycles = state.cycles;
+        const baseRefresh = state.refreshCycles ?? state.cycles + 62;
         for (let i = 0; i < 8; i++) {
           setGlobal(`d${i}`, state.d[i] ?? 0);
           setGlobal(`a${i}`, state.a[i] ?? 0);
@@ -3651,12 +3704,12 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
         setGlobal("pc", state.pc);
         setGlobal("usp", state.usp);
         setGlobal("ssp", state.ssp);
-        setGlobal("steps", state.steps);
-        setGlobal("cycles", state.cycles);
-        setGlobal("refreshCycles", state.refreshCycles ?? (state.cycles + 62));
+        setGlobal("steps", baseSteps);
+        setGlobal("cycles", baseCycles);
+        setGlobal("refreshCycles", baseRefresh);
         setGlobal("halted", state.halted ? 1 : 0);
         setGlobal("stopReason", 0);
-        runFunction(maxSteps, maxCycles);
+        runFunction(toStepBudget(maxSteps, baseSteps), toCycleBudget(maxCycles, baseCycles));
         for (let i = 0; i < 8; i++) {
           state.d[i] = getGlobal(`d${i}`);
           state.a[i] = getGlobal(`a${i}`);
@@ -3665,9 +3718,10 @@ export function loadM68kWasmModule(wasm: Uint8Array | ArrayBuffer): M68kWasmCore
         state.pc = getGlobal("pc");
         state.usp = getGlobal("usp");
         state.ssp = getGlobal("ssp");
-        state.steps = getGlobal("steps");
-        state.cycles = getGlobal("cycles");
-        state.refreshCycles = getGlobal("refreshCycles");
+        state.steps = baseSteps + (((getGlobal("steps") - (baseSteps >>> 0)) >>> 0));
+        state.cycles = baseCycles + (((getGlobal("cycles") - (baseCycles >>> 0)) >>> 0));
+        state.refreshCycles =
+          baseRefresh + (((getGlobal("refreshCycles") - (baseRefresh >>> 0)) >>> 0));
         const code = getGlobal("stopReason");
         state.halted = getGlobal("halted") !== 0;
         state.stopReason = code === 0 ? null : M68K_WASM_STOP_REASONS[code] ?? `unknown-${code}`;

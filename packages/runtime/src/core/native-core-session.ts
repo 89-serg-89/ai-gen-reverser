@@ -507,11 +507,6 @@ export class NativeCoreSession {
           this.haltReason = "address-error";
           break;
         }
-        if (state.cycles > 0xffffffff - 60) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
         const record: HleInterruptDelivery = {
           step: state.steps + 1,
           frame: machine.frame,
@@ -540,11 +535,6 @@ export class NativeCoreSession {
         const lineWait = Math.max(1, machine.vdp.cyclesPerLine);
         if (lineWait < delta) delta = lineWait;
         if (!Number.isInteger(delta) || delta < 1) delta = 1;
-        if (state.cycles > 0xffffffff - delta) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
         state.cycles += delta;
         state.steps++;
         machine.tick(delta);
@@ -571,11 +561,6 @@ export class NativeCoreSession {
         const nextFrame = machine.cyclesUntilNextFrame();
         if (nextFrame < budget) budget = nextFrame;
         if (!Number.isInteger(budget) || budget < 1) budget = 1;
-        if (state.cycles + budget >= 0xffffffff) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
         this.syncMachineTo(state.cycles);
         this.core.run(this.coreMemory, state, {
           maxSteps: state.steps + remainingSteps,
@@ -583,11 +568,6 @@ export class NativeCoreSession {
         });
         const batchDmaStall = machine.takeCpuStallCycles();
         if (batchDmaStall > 0) state.cycles += batchDmaStall;
-        if (state.cycles < cyclesBefore) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
         this.syncMachineTo(state.cycles);
         const executedBatch = state.steps - stepsBefore;
         stepsThisFrame += executedBatch > 0 ? executedBatch : 1;
@@ -612,19 +592,7 @@ export class NativeCoreSession {
 
       this.core.run(this.coreMemory, state, { maxSteps: state.steps + 1 });
       const dmaStall = machine.takeCpuStallCycles();
-      if (dmaStall > 0) {
-        if (state.cycles > 0xffffffff - dmaStall) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
-        state.cycles += dmaStall;
-      }
-      if (state.cycles < cyclesBefore) {
-        this.halted = true;
-        this.haltReason = "cycle-overflow";
-        break;
-      }
+      if (dmaStall > 0) state.cycles += dmaStall;
       const executed = state.steps - stepsBefore;
       const delta = state.cycles - cyclesBefore;
       stepsThisFrame++;
@@ -647,11 +615,6 @@ export class NativeCoreSession {
           if (info) {
             this.syncMachineTo(state.cycles);
             if (info.extraCycles > 0) {
-              if (state.cycles > 0xffffffff - info.extraCycles) {
-                this.halted = true;
-                this.haltReason = "cycle-overflow";
-                break;
-              }
               state.cycles += info.extraCycles;
               this.syncMachineTo(state.cycles);
             }
@@ -684,11 +647,6 @@ export class NativeCoreSession {
       if (this.exceptionMode === "vector" && (state.sr & 0x8000) !== 0) {
         const traceFramePc = state.pc >>> 0;
         const traceFromSr = state.sr & 0xffff;
-        if (cyclesBefore > 0xffffffff - 34) {
-          this.halted = true;
-          this.haltReason = "cycle-overflow";
-          break;
-        }
         state.cycles = cyclesBefore + 34;
         this.syncMachineTo(state.cycles);
         this.recordException({

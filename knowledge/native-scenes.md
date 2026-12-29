@@ -70,7 +70,7 @@
 - `packages/runtime/src/core/native-core-wasm.ts` — `loadNativeCoreWasm(wasm)`:
   ABI-загрузчик скомпилированного WASM-ядра (`WebAssembly.Module/Instance`, imports
   `env.read*/write*`, globals `d0..d7,a0..a7,sr,pc,usp,ssp,steps,cycles,halted,stopReason`,
-  экспорт `run(maxSteps, maxCycles)`), без IR/декодера/Node-builtins.
+  экспорт `run(stepBudget, cycleBudget)` — относительные бюджеты на вызов), без IR/декодера/Node-builtins.
 - `packages/runtime/src/core/native-core-session.ts` — `NativeCoreSession`:
   - `new NativeCoreSession(rom, core, options)` — HLE-система с регионом/таймингом,
     начальным состоянием из векторов ROM (`SSP`/`PC`, `SR=0x2700`), `entryPoint`,

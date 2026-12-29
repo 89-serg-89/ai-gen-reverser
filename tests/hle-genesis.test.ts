@@ -196,6 +196,10 @@ describe("HLE Genesis (11.3): interrupt controller and timers", () => {
     expect(ic.clear("b")).toBe(true);
     expect(ic.clear("b")).toBe(false);
     expect(ic.stats().cleared).toBe(1);
+    // requestedAtCycle — непрерывное время, не обрезается по 2^32.
+    const large = new HleInterruptController();
+    large.request("vdp", 6, 0x100000007);
+    expect(large.pending()[0]?.requestedAtCycle).toBe(0x100000007);
   });
 
   it("validates interrupt request arguments", () => {
