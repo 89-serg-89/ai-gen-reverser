@@ -397,10 +397,7 @@ MIDI conversion (`services/extractor/src/core/midi.ts`, `MidiConverterTool`):
 }
 ```
 
-```bash
-node dist/index.js extract-midi "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-# -> workspace/extracted/dune/sounds/main_theme.mid
-```
+CLI `extract-midi` (синтаксис и примеры) — в `docs/cli.md`; результат пишется в `workspace/extracted/dune/sounds/`.
 
 Dune main theme (`0x0CF970`, song 0) yields 6 tracks, 1026 notes, 9 tempo
 events, and ~75.43 seconds at default 3072 ticks (NTSC 60 Hz nominal). The
@@ -460,12 +457,7 @@ converter into an agent pipeline:
    registering assets, so a failure on a later track leaves no partial MIDI
    files behind.
 
-CLI:
-
-```bash
-node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen"
-node dist/index.js extract-music "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" mainTheme
-```
+CLI `extract-music` (синтаксис и примеры) — в `docs/cli.md`.
 
 Result shape:
 `{ game, source: "config" | "llm", tracks: [{ key, title?, bankAddress,

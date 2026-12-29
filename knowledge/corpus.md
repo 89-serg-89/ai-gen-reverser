@@ -10,20 +10,7 @@ ROM и ассеты не покидают локальный workspace.
 
 ## CLI
 
-```bash
-# Встроенная синтетика (boot-only / menu-only / menu-gameplay / fatal-stop)
-node dist/index.js corpus --frames 24 --output extracted/corpus/synthetic.json
-
-# Локальные ROM из workspace/roms + оракул, трассы и эталонные кадры
-node dist/index.js corpus --no-synthetic --include-local --frames 60 \
-  --oracle --artifacts extracted/corpus/local --trace --oracle-frames \
-  --output extracted/corpus/local-report.json
-
-# Явный ROM или manifest корпуса
-node dist/index.js corpus --no-synthetic --rom "workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" \
-  --frames 30 --oracle --output extracted/corpus/dune.json
-node dist/index.js corpus --no-synthetic --manifest workspace/corpus.json --output extracted/corpus/manifest.json
-```
+Полный синтаксис, примеры и опции команды `corpus` (синтетика, локальные ROM, manifest, оракул, трассы, артефакты) — в `docs/cli.md`.
 
 `corpus [--frames n] [--region ntsc|pal] [--no-synthetic] [--include-local]
 [--rom path] [--manifest file] [--oracle] [--no-cache] [--cache-dir path]

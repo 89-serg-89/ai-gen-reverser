@@ -296,9 +296,8 @@ node scripts/build-web.mjs sonic
   - Экспортные хелперы: `collectRemakeBundleAssets` (data URL ассетов пака с проверкой
     путей), `bundleRemakeRuntime` (in-memory Vite-сборка IIFE), `buildRemakeIndexHtml`,
     `resolveRemakeAppRoot`.
-- **CLI / npm**:
-  - `node dist/index.js build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]`
-    (`npm run build-remake`) — печатает `Remake pack:`, `Base pack:`, `Remake web build:`,
+- **CLI / npm** (синтаксис `build-remake` и опции — в `docs/cli.md`):
+  - `build-remake` (`npm run build-remake`) — печатает `Remake pack:`, `Base pack:`, `Remake web build:`,
     `Remake runtime: ... (N bytes, M embedded asset(s))`, `Remake build manifest:`,
     `Remake web build completed`. `--serve` после сборки поднимает локальный
     `startWebServer` (`--port` 1..65535, по умолчанию 3000; `--host` по умолчанию

@@ -7,13 +7,7 @@
 
 ## Запуск
 
-CLI:
-
-```bash
-node dist/index.js emulate <rom-path> [address] [maxSteps] [output-path]
-# пример: выполнить 200 инструкций с 0x4000 и сохранить состояние в JSON
-node dist/index.js emulate "./workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen" 0x4000 200 extracted/dune/logic/emulator_state.json
-```
+CLI `emulate` (синтаксис, примеры и опции) — в `docs/cli.md`.
 
 Инструмент `emulate_m68k` (LLM-агент `LogicAnalyzerAgent`, CLI):
 

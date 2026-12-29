@@ -10,8 +10,8 @@
 
 ### Ключевая философия
 
-- **Мы не делаем браузерный эмулятор ROM как продукт.** Встроенный детерминированный эмулятор M68k/Z80/YM2612 (полный MC68000, статус 9.2–9.4) живёт в Extractor как инструмент валидации гипотез и источник трасс; железо браузерного Runtime — VDP-модель/рендерер с этапа 12.1 (`packages/runtime/src/core/vdp.ts`, реэкспорт в Extractor), звуковое железо/AudioWorklet/HLE Z80 с этапа 12.2 (`core/genesis-audio-core.ts`, `core/genesis-audio-hardware.ts`, `core/audio-worklet.ts`, `core/sound-driver-hle.ts`), ввод 3/6 кнопок, регионы NTSC/PAL, SRAM, save states и reset с этапа 12.3 (`core/{genesis-controller,genesis-region,genesis-sram}.ts`, `remake/{input,game-runtime}.ts`) и точная копия с этапа 12.4 — HLE-система/Z80/звук (`core/{hle-genesis,genesis-sound,z80}.ts`) и исполнение готового WASM-артефакта `exact-core` в `NativeCoreSession` (сцены `native`, режим `fidelity`, переключатель `fidelity`/`remake`); с этапа 12.5 — 60 fps-батч точной копии, `runNativeHeadless`/`?headless=1`, бюджеты размера/старта и корпус `corpus --browser`, с этапа 12.6 — точные тайминги GPGX/VDP-эквивалентность Dune (кадры/RAM/аудио-метрики), закрытие `indirect-bounds` указателями на функции и изоляция звука режимов `fidelity`/`remake`; dev-only эталон Genesis Plus GX в продукт не входит.
-- **Мы не переписываем весь ROM в TypeScript.** Цель текущего конвейера — извлечение знаний и ассетов: графика, звук, уровни, данные, читаемые TS-функции, а затем версионируемый Remake Pack для браузерного рантайма. Полная рекомпиляция — в планах [ROADMAP.md](ROADMAP.md) (этап 11).
+- **Мы не делаем браузерный эмулятор ROM как продукт.** Встроенный эмулятор M68k/Z80/YM2612 и dev-only эталон Genesis Plus GX живут в Extractor как инструменты валидации и источник трасс; браузерный Runtime владеет VDP/звуковым железом, HLE и исполняет готовый WASM-артефакт `exact-core` (режим `fidelity`), а также режим ремейка. Устройство и ограничения — [docs/architecture.md](docs/architecture.md), [knowledge/README.md](knowledge/README.md).
+- **Мы не переписываем весь ROM в TypeScript вручную.** Конвейер извлекает знания и ассеты, строит читаемую логику и AOT-ядро и собирает версионируемый Remake Pack для браузерного рантайма; статус и планы — [ROADMAP.md](ROADMAP.md).
 - **Extract once → Remake Pack → Runtime.** Node/Docker/LLM-инструменты пишут `workspace/extracted/<game>/remake/pack.json` и ассеты; браузерный рантайм читает только пак и не знает про ROM, r2 и LLM.
 - **Детерминизм вместо LLM там, где важны числа и адреса.** LLM — только имена, аннотации и гипотезы; отчёты, адреса и поведение рендерятся и проверяются кодом, ответы LLM валидируются zod.
 - **Масштабируемость через конфиги.** Специфика игры (адреса, драйвер, форматы сжатия) вынесена в `workspace/games-configs/<game>.json`; без конфига работают авторазборщики (`code-map`, `data-map`, `sound-map`, `extract-vdp-assets`), а `autoconfig` собирает из них черновик конфига с evidence/confidence и умеет сравниваться с ручным конфигом; `corpus-metrics` измеряет покрытие кода, долю разобранных данных и частые пробелы по корпусу ROM.
@@ -43,7 +43,7 @@
 
 - ❌ Не запускает оригинальный ROM в браузере (для этого есть готовые эмуляторы на WASM)
 - ❌ Не патчит оригинальный `.gen` файл (это отдельная задача ROM-хакинга)
-- ❌ Не переписывает весь ROM в TypeScript в рамках текущего конвейера (план — этап 11 ROADMAP)
+- ❌ Не обещает полный высокоуровневый ремейк без миграции логики и проверки по точному ядру (см. [ROADMAP.md](ROADMAP.md))
 - ❌ Не заменяет живого реверс-инженера в сложных случаях (агент — помощник, а не волшебник)
 
 ---
@@ -65,7 +65,7 @@ node dist/index.js build-remake dune
 node dist/index.js web
 ```
 
-Открыть `http://127.0.0.1:3000` → карточка игры → **«Ремейк»** (или сразу `/remake/<game>/`). Шаги 2–3 можно объединить: `node dist/index.js build-remake dune --serve` — соберёт ремейк и напечатает ссылку на предпросмотр. Там же доступен **Studio UI** (`/studio/<game>/`): редакторы палитр/спрайтов/уровней/звука поверх Base Pack, инспектор сущностей, timeline трасс, diff кадров, hot reload предпросмотра, конфликты и регрессии, **публикация игры одной кнопкой** (`/api/publish` → `remake/web/`) и экспорт JSON-слоёв проекта отдельно от базы (`/api/export-project` → `remake/project-export.json`, CLI `export-project`), а также **ИИ-ассистент** (работает только с Base Pack, разметкой и SDK; каждое предложенное изменение применяется к Project и подтверждается детерминированным headless-прогоном, при провале отклоняется).
+Открыть `http://127.0.0.1:3000` → карточка игры → **«Ремейк»** (или сразу `/remake/<game>/`). Шаги 2–3 можно объединить: `node dist/index.js build-remake dune --serve` — соберёт ремейк и напечатает ссылку на предпросмотр. Там же доступен **Studio UI** (`/studio/<game>/`): редакторы слоёв Project, предпросмотр, публикация одной кнопкой, экспорт JSON-слоёв и ИИ-ассистент (подробности — [knowledge/studio-ui.md](knowledge/studio-ui.md), [knowledge/studio-assistant.md](knowledge/studio-assistant.md), [knowledge/publish-export.md](knowledge/publish-export.md)).
 
 В Docker:
 
@@ -98,32 +98,23 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 
 ## 🛠️ Как это работает
 
-| Что нужно | Команда (детали — [docs/cli.md](docs/cli.md)) | Что получается |
-| --- | --- | --- |
-| Заголовок ROM | `inspect <rom>` | `header.md`, сопоставление с `games-configs/<game>.json` |
-| Заглавный экран | `extract-graphics <rom>`, `extract-palette <rom>` | `graphics/{title_screen.png, palette.json}`; форматы Dune LZSS, Kosinski, Nemesis, Enigma |
-| Спрайты и анимации | `extract-sprites <rom> [sprite]` | `graphics/sprites/<name>.{png,json}` (SAT/definitions, палитровые линии, flips, атлас) |
-| Уровни | `extract-levels <rom> [level]` | `levels/<name>.json` + PNG-превью (слои, скролл, метатайлы, коллизии, HUD, циклы палитр) |
-| Звуковой драйвер | `extract-sounds <rom>` | `sounds/driver.json` (GEMS/SMPS/custom; Kosinski-сжатый Z80-образ) |
-| Музыка | `extract-midi` / `extract-music <rom> [track]` | MIDI из GEMS-подобных банков Dune (`sounds/*.mid`) |
-| Звук для ремейка | `extract-audio <rom> [track-or-sfx]` | `sounds/sound_bank.json` (FM/PSG/PCM-патчи, треки, SFX) + `sounds/rendered/*.wav` |
-| Логика | `analyze-function`, `analyze-logic <rom> [fn]` | `logic/*.ts`, `logic/program.json` (окна кода функций, граф вызовов) |
-| Данные игры | `extract-data-table`, `analyze-gameplay <rom>` | `logic/data_tables.json`, `gameplay/gameplay.json` |
-| Всё сразу | `full-reverse` / `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика + спрайты/уровни/gameplay, `core/` (AOT/точное ядро), `analysis/mutability_markup.json`, `lifted/` (автоаннотированный TS по подсистемам), `remake/pack.json` (SoundBank — отдельно `extract-audio`) |
-| Автоаннотация и подъём IR | `lift-ir <rom> [output] [--game-config] [--gameplay] [--markup] [--code-map] [--linked]` | `lifted/lifted-program.json` (`lifted-program` v1: подсистемы, аннотации портов/памяти/вызовов, confidence/evidence) + читаемые TS-модули `runtime.ts`, `<subsystem>.ts`, `index.ts` |
-| «Удушающая» миграция | `migrate-subsystems <rom> [lifted] [--linked] [--frames] [--input-masks] [--audio] [--output]` | `lifted/subsystem-migration.json` (`subsystem-migration` v1): заменяет подсистемы по одной (`input→movement→ai→combat→hud→menu→map`) сгенерированными из IR пошаговыми функциями и сверяет каждый шаг с точным ядром по VDP-кадрам/RAM/регистрам/тактам (и PCM) |
-| Автогенерация правил | `generate-rules <rom> [output] [--game-config] [--gameplay] [--markup] [--lifted] [--code-map] [--data-map] [--id]` | `gameplay/generated-rules.json` (`generated-rules` v1) + `gameplay/gameplay.json`: сущности, размещения, правила победы/поражения/миссии, таблицы, константы, entry points с evidence/confidence — без адаптеров под игру; ручной config/gameplay накладывается как патч; `extract-all` делает это автоматически |
-| Доля пересказанного кода | `semantic-coverage <rom> [lifted] [--migration] [--retellings] [--version] [--output]` | `analysis/semantic-coverage.json` (`semantic-coverage` v1): доля пересказанных функций/инструкций по `lifted-program`, свидетельства из `subsystem-migration` (`migrated`) и манифеста `semantic-retelling`, разбивка по подсистемам и история роста версий (Dune — эталон 100%) |
-| Очередь всех ROM | `process-all [--mode exact|remake] [--jobs n] [--no-scan] [--rom <path>]... [--force] [--dry-run] [--output <path>] [--cache <path>]` | `extracted/queue/{report.json,cache.json}`: обработка всех ROM из `workspace/roms` (или `--rom`) с кэшем по хэшу, параллельными дочерними задачами и продолжением после прерывания; `exact` — только точное ядро (`recompile --link`), `remake` — полный `extract-all`; подробности — `docs/cli.md`, `knowledge/process-queue.md` |
-| Паспорт качества корпуса | `quality-passport [--rom <path>]... [--no-scan] [--frames n] [--region ntsc|pal] [--oracle] [--output <path>] [--tool-fingerprint <label>] [--improvement <label>] [--force-rerun]` | `extracted/corpus/passport.json` (`quality-passport` v1): грейды A/B/C/D по каждому ROM (корпус + точное ядро + Remake Pack + semantic/equivalence), кластеры причин «одна причина — много игр», автоочередь доработок с потенциалом грейда, история перепрогонов и изменения после улучшения; подробности — `docs/cli.md`, `knowledge/quality-passport.md` |
-| Ремейк | `remake`, `build-remake [--project]`, `rebase-project`, `export-project`, `play` | Base Pack + Project → `remake/{base,pack.json,assets,web}`; слои проекта (assets/data/bindings/hooks/overrides/patches/new), включая подмену спрайтов/сцен/палитр/звука через `bindings` без изменения логики, замену функций с контрактом/проверкой трасс через `overrides` и правку открытой логики через `patches` (TS/diff); перебазирование проекта на новую Base Pack (`rebase-project`, авто при переизвлечении, отчёт конфликтов); `export-project` — JSON-слои (`remake/project-export.json`) отдельно от базы |
-| Просмотр и Studio | `web [port] [host]` | менеджер игр, просмотрщик ассетов, раздача `/remake/<game>/` и Studio UI `/studio/<game>/`: дерево сцен/ассетов/данных, редакторы палитр/спрайтов/уровней/звука (слои Project без изменения Base Pack), инспектор сущностей, timeline трасс, diff PNG-кадров, предпросмотр с hot reload, конфликты и регрессии, **публикация одной кнопкой** (`POST /api/publish` собирает `remake/web/`) и экспорт JSON-слоёв (`POST /api/export-project`), ИИ-ассистент (Base Pack + разметка + SDK, каждое изменение подтверждается headless-прогоном; нужен `OPENAI_API_KEY` у сервера) |
-| Без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `code-map`/`data-map`/`sound-map`/`vdp-assets`/`autoconfig`/`mutability-markup`/`corpus-metrics` v1, PNG сцен/спрайт-листа, MIDI/WAV из трассы, черновик конфига с evidence/confidence и diff с ручным конфигом, разметка изменяемости (сущности/функции/память/события/хуки), метрики покрытия/пробелов по корпусу |
-| Точное ядро (AOT) | `recompile <rom> [address] [instruction-count]`, `recompile <rom> --link [--run <frames>] [--region ntsc|pal] [--vector] [--no-fallback]` | IR + читаемый TS + WASM-модуль (`core/*.core.*`, `native-core.json`) для окна/функций; `--link` — связанная программа (`program.linked.{json,ts,wasm}`, `linked-core.json`: функции ROM/RAM, jump-таблицы, данные, проверка границ косвенных переходов `indirect-bounds`); `--link --run` — исполнение WASM-ядра на HLE-модели Genesis (VDP/звук/прерывания/таймеры/кадры, векторные исключения `--vector`, запасная динамическая интерпретация `fallback`); `exact-core.json` (карта функций) и `program.linked.rom` (образ ROM для браузерной HLE-памяти, с 12.4) переносятся в Base Pack локально (`base/assets/core/`, base-only, не в git); при наличии образа экспорт добавляет сцену `native` (режим точной копии в рантайме) |
-| Валидация | `emulate`, `render-vdp`, `render-audio`, `hardware-trace` | состояние эмулятора, PNG кадра VDP, WAV PCM, `HardwareTrace` v1 |
-| Dev-only эталон | `oracle`, `diff-bench`, `equivalence`, `vdp-golden`, `corpus` | сверка с Genesis Plus GX, дифференциальный отчёт, эквивалентность HLE-ядра на скриптах/fuzz с объективными аудио-метриками (RMS/огибающая/лаг/допуски), golden-сверка VDP-рендерера Runtime (`vdp-golden`), корпусный прогон (в т.ч. `--browser` через точное ядро с бюджетами старта/60 fps) |
+Полный синтаксис и опции команд — [docs/cli.md](docs/cli.md); технические форматы и ограничения — [knowledge/README.md](knowledge/README.md).
 
-Встроенный эмулятор (`services/extractor/src/core/{m68k-emulator,ym2612,sn76489}.ts`; VDP-модель/рендерер — `packages/runtime/src/core/vdp.ts`, реэкспорт `services/extractor/src/core/vdp.ts`; звуковое железо — `packages/runtime/src/core/{genesis-audio-core,genesis-audio-hardware,audio-worklet,sound-driver-hle}.ts`, реэкспорт `core/{ym2612,sn76489}.ts`; ввод/регионы/SRAM — `packages/runtime/src/core/{genesis-controller,genesis-region,genesis-sram}.ts`; HLE-система/Z80/звук — `packages/runtime/src/core/{hle-genesis,genesis-sound,z80}.ts`, тонкие реэкспорты в Extractor; точная копия — `packages/runtime/src/core/{native-core-wasm,native-core-session}.ts`) — полный MC68000 (`exceptionMode: "vector"`), VDP (регистры/VRAM/CRAM/VSRAM/DMA/спрайты/shadow-highlight, снимки `vdp-state`, Canvas 2D backend, golden-сверка `vdp-golden` с оракулом), Z80 + YM2612 + SN76489 + DAC с handshake 68k↔Z80, браузерное звуковое железо Runtime (общий тракт YM2612+PSG+DAC с покадровым аккумулятором и захватом PCM, AudioWorklet-синтез, HLE Z80-драйвер `SoundBank` → регистры), геймпады 3/6 кнопок с TH-протоколом, региональный тайминг NTSC/PAL, SRAM по заголовку `"RA"`, save state `remake-save-state` v1, reset и режим точной копии ROM (WASM-ядро `exact-core` на браузерной HLE, сцены `native`, `?mode=fidelity`). Точность: такты GPGX точные для скомпилированных ядер/HLE (регионы 128006/152923, VBlank-first, bus-refresh, DMA-столы), `M68kState`/эмулятор — приближённые; звук — детерминированная sample-based модель (эквивалентность аудио проверяется по RMS/огибающей/лагу, не побайтово); переключение `fidelity`/`remake` не смешивает звук трактов. Ограничения — [knowledge/emulator.md](knowledge/emulator.md), [knowledge/vdp-renderer.md](knowledge/vdp-renderer.md), [knowledge/audio-hardware.md](knowledge/audio-hardware.md), [knowledge/input-regions-saves.md](knowledge/input-regions-saves.md), [knowledge/native-scenes.md](knowledge/native-scenes.md), [knowledge/runtime-performance.md](knowledge/runtime-performance.md).
+| Что нужно | Команда | Что получается |
+| --- | --- | --- |
+| Всё сразу | `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика/уровни/gameplay, `core/` (AOT), `analysis/mutability_markup.json`, `lifted/`, `gameplay/generated-rules.json`, `remake/pack.json` |
+| Заголовок/конфиг | `inspect <rom>` | `header.md`, сопоставление с `games-configs/<game>.json` |
+| Графика и уровни | `extract-graphics`, `extract-sprites`, `extract-levels`, `extract-palette` | `graphics/`, `levels/` (PNG + JSON) |
+| Звук | `extract-sounds`, `extract-midi`, `extract-music`, `extract-audio` | `sounds/{driver.json,*.mid,sound_bank.json,rendered/*.wav}` |
+| Логика и данные | `analyze-function`, `analyze-logic`, `analyze-gameplay`, `extract-data-table` | `logic/*.ts`, `logic/program.json`, `gameplay/gameplay.json` |
+| Точное ядро (AOT) | `recompile <rom> [--link [--run <frames>]]` | IR/TS/WASM, `native-core.json`/`linked-core.json`, `exact-core.json`, `program.linked.rom` (локально, base-only в Base Pack) |
+| Авторазбор без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `* v1`, PNG сцен/спрайт-листа, черновик конфига с evidence/confidence, разметка изменяемости, метрики корпуса |
+| Подъём/миграция/правила | `lift-ir`, `migrate-subsystems`, `generate-rules`, `semantic-coverage` | `lifted/lifted-program.json` + TS, `lifted/subsystem-migration.json`, `gameplay/generated-rules.json`, `analysis/semantic-coverage.json` |
+| Ремейк и Studio | `build-remake [game] [--project] [--serve]`, `web [port] [host]`, `play` | `remake/{base,pack.json,assets,web}`, менеджер игр и Studio UI `/studio/<game>/` |
+| Очередь и качество | `process-all`, `quality-passport` | `extracted/queue/{report.json,cache.json}`, `extracted/corpus/passport.json` (грейды A/B/C/D, кластеры, очередь доработок) |
+| Валидация и dev-эталон | `emulate`, `render-vdp`, `render-audio`, `hardware-trace`; `oracle`, `diff-bench`, `equivalence`, `vdp-golden`, `corpus` | состояние эмулятора/PNG/WAV/трассы; сверка с Genesis Plus GX (dev-only, в продукт не входит) и корпусный прогон |
+
+Эмулятор и VDP/звук/HLE-стек Runtime описаны в [knowledge/emulator.md](knowledge/emulator.md), [knowledge/vdp-renderer.md](knowledge/vdp-renderer.md), [knowledge/audio-hardware.md](knowledge/audio-hardware.md), [knowledge/native-scenes.md](knowledge/native-scenes.md), [knowledge/input-regions-saves.md](knowledge/input-regions-saves.md), [knowledge/runtime-performance.md](knowledge/runtime-performance.md). Точность: скомпилированные ядра/HLE используют точные тайминги GPGX, `M68kState`-эмулятор — приближённые; звук sample-based (эквивалентность по объективным метрикам, не побайтовая).
 
 ### Результаты в `workspace/extracted/`
 
@@ -163,14 +154,7 @@ workspace/extracted/dune/
 
 ## 📚 Документация
 
-- [docs/README.md](docs/README.md) — карта документации; [docs/architecture.md](docs/architecture.md) — монорепозиторий и границы сервисов, Base Pack v2, Project и слои, SDK v0 и хуки, dev-only оракул.
-- [docs/cli.md](docs/cli.md) — справочник всех CLI-команд (генерируется из `src/cli-commands.ts`: `npm run docs:cli`).
-- [knowledge/README.md](knowledge/README.md) — база знаний по железу Genesis, форматам сжатия, звуку, эмулятору, оракулу и авторазбору.
-- [ROADMAP.md](ROADMAP.md) — North Star, план этапов 10–17, уровни качества; [docs/history.md](docs/history.md) — архив подробных записей «Реализовано» этапов 0–12.6.
-- [AGENTS.md](AGENTS.md) — команды, конвенции и процесс для AI-агентов; [docs/process/](docs/process/) — исторические логи ревью и аудита этапов.
-- [LICENCE](LICENCE) — MIT.
-
----
+Полная карта документации — [docs/README.md](docs/README.md): архитектура, CLI, история этапов, база знаний, процесс, реестр техдолга.
 
 ## 🧑‍💻 Разработка
 
