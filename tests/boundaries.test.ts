@@ -691,4 +691,131 @@ describe("Этап 8.1: границы монорепозитория", () => {
     );
     expect(editLiteralTypes(mcpSource)).toEqual(editLiteralTypes(studioEditSource));
   });
+
+  it("15.5: отдельные сервисы/HTTP и Registry отложены до появления реальных потребителей", () => {
+    // Решение 15.5 (knowledge/service-extraction.md): новых сервисов/пакетов и Registry не заводим.
+    const serviceDirs = fs
+      .readdirSync(path.join(repoRoot, "services"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    const packageDirs = fs
+      .readdirSync(path.join(repoRoot, "packages"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(serviceDirs).toEqual(["builder", "extractor", "studio"]);
+    expect(packageDirs).toEqual(["contracts", "runtime", "sdk"]);
+    expect(fs.existsSync(path.join(repoRoot, "services", "registry"))).toBe(false);
+    expect(fs.existsSync(path.join(repoRoot, "packages", "registry"))).toBe(false);
+
+    // Сетевые Node-builtins допустимы только в локальном Studio (только `http`-сервер);
+    // серверных фреймворков/БД/HTTP-клиентов нет.
+    const networkBuiltins = new Set(["http", "https", "http2", "net", "dgram", "tls", "dns", "dns/promises"]);
+    const allowedNetworkBuiltins: Partial<Record<WorkspaceName, Set<string>>> = { studio: new Set(["http"]) };
+    const forbiddenDeps = [
+      "express",
+      "fastify",
+      "@fastify/websocket",
+      "@fastify/cors",
+      "ws",
+      "socket.io",
+      "socket.io-client",
+      "koa",
+      "hono",
+      "@hono/node-server",
+      "restify",
+      "polka",
+      "micro",
+      "http-server",
+      "axios",
+      "got",
+      "node-fetch",
+      "undici",
+      "better-sqlite3",
+      "sqlite3",
+      "sqlite",
+      "pg",
+      "mysql2",
+      "redis",
+      "ioredis",
+      "@grpc/grpc-js",
+    ];
+    const manifests: Array<{ label: string; manifest: Record<string, Record<string, string> | undefined> }> = [
+      {
+        label: "package.json",
+        manifest: JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as Record<
+          string,
+          Record<string, string> | undefined
+        >,
+      },
+    ];
+    for (const pkg of Object.keys(PACKAGE_DIRS) as WorkspaceName[]) {
+      manifests.push({
+        label: `${PACKAGE_DIRS[pkg]}/package.json`,
+        manifest: JSON.parse(
+          fs.readFileSync(path.join(repoRoot, PACKAGE_DIRS[pkg], "package.json"), "utf8"),
+        ) as Record<string, Record<string, string> | undefined>,
+      });
+    }
+    for (const { label, manifest } of manifests) {
+      for (const field of ["dependencies", "optionalDependencies", "devDependencies"] as const) {
+        for (const dep of Object.keys(manifest[field] ?? {})) {
+          expect(forbiddenDeps, `${label} не должен зависеть от ${dep} (15.5 отложен)`).not.toContain(dep);
+        }
+      }
+    }
+
+    // Проверяем пакеты/сервисы и корневую CLI-композицию `src/`: сетевой код допустим только в Studio.
+    const scannedSources: Array<{ label: WorkspaceName | "src"; dir: string }> = [
+      { label: "src", dir: path.join(repoRoot, "src") },
+      ...(Object.keys(PACKAGE_DIRS) as WorkspaceName[]).map((pkg) => ({
+        label: pkg,
+        dir: path.join(repoRoot, PACKAGE_DIRS[pkg], "src"),
+      })),
+    ];
+    for (const { label, dir } of scannedSources) {
+      for (const file of walkTypeScriptFiles(dir)) {
+        const rel = path.relative(repoRoot, file).split(path.sep).join("/");
+        const content = fs.readFileSync(file, "utf8");
+        for (const spec of extractImportSpecifiers(content)) {
+          const bare = spec.startsWith("node:") ? spec.slice("node:".length) : spec;
+          const rootBare = bare.split("/")[0];
+          if (networkBuiltins.has(bare) || networkBuiltins.has(rootBare)) {
+            const allowed = label !== "src" ? allowedNetworkBuiltins[label] : undefined;
+            expect(allowed?.has(bare), `${rel} импортирует сетевой builtin ${spec} вне разрешённого локального Studio`).toBe(
+              true,
+            );
+          }
+        }
+        // Обход статических импортов: require/getBuiltinModule сетевых builtins и сервер вне Studio.
+        expect(content, `${rel} подключает сетевой builtin в обход import`).not.toMatch(
+          /\b(?:require|getBuiltinModule)\s*\(\s*["'](?:node:)?(?:http|https?|http2|net|dgram|tls|dns)(?:\/[a-z]+)?["']/,
+        );
+        if (label !== "studio") {
+          expect(content, `${rel} создаёт сетевой сервер вне Studio`).not.toMatch(
+            /\b(?:createServer|WebSocketServer)\s*\(/,
+          );
+        }
+      }
+    }
+
+    // Корневой src/ проверяется на сетевые builtins/серверы наравне с пакетами (кроме Studio).
+    // Документированное решение и триггеры переоткрытия на месте и проиндексированы.
+    const extractionDoc = fs.readFileSync(path.join(repoRoot, "knowledge", "service-extraction.md"), "utf8");
+    expect(extractionDoc).toContain("# Отдельные сервисы/HTTP и Registry (шаг 15.5 — отложено)");
+    expect(extractionDoc).toContain("**Статус:** шаг 15.5 закрыт решением **отложить**");
+    expect(extractionDoc).toContain("## Триггеры (когда возвращаться к 15.5)");
+    for (const trigger of [
+      "Внешний потребитель вне монорепозитория",
+      "Необходимость независимого развёртывания/изоляции процессов",
+      "Общее разделяемое состояние",
+      "Registry:",
+    ]) {
+      expect(extractionDoc, `нет триггера переоткрытия: ${trigger}`).toContain(trigger);
+    }
+    expect(fs.readFileSync(path.join(repoRoot, "knowledge", "README.md"), "utf8")).toContain(
+      "service-extraction.md",
+    );
+  });
 });

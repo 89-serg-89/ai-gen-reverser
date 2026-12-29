@@ -50,5 +50,6 @@
 | [game-budgets.md](game-budgets.md) | Бюджеты на игру (CLI `game-budgets`): лимиты времени/размера/стоимости ИИ, конфиг `game-budgets-config` v1, журнал `game-usage` v1, отчёт `game-budgets` v1, запись использования и безопасное измерение `extracted/<game>/` |
 | [contract-versions.md](contract-versions.md) | Версии контрактов и миграции (CLI `migrate-contracts`): реестр `CONTRACT_DESCRIPTORS`/`detectContractDocument`, цепочки `ContractMigration`, отчёт `contract-migrations` v1, dry-run/`--write`/`--check` |
 | [legal-contour.md](legal-contour.md) | Правовой контур (CLI `legal-contour`): ROM и производные только локально; режимы web-сборки `local-build`/`remake-project`/`own-rom-build`, декларация `build.json.legal`, отчёт `legal-contour` v1 и Studio-режим публикации |
+| [service-extraction.md](service-extraction.md) | Шаг 15.5: отдельные сервисы/HTTP и Registry осознанно отложены до реальных потребителей — текущее состояние, триггеры переоткрытия и контур будущего выделения |
 
 См. также [docs/architecture.md](../docs/architecture.md) (устройство монорепозитория и контракты), [docs/cli.md](../docs/cli.md) (команды), [ROADMAP.md](../ROADMAP.md) (план и статусы) и [docs/history.md](../docs/history.md) (архив записей «Реализовано»).
