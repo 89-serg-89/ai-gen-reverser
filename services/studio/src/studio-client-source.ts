@@ -261,13 +261,14 @@ export const STUDIO_CLIENT_JS = `(function () {
     }
   }
 
-  function submitPublish() {
+  function submitPublish(form) {
     if (!state.publishUrl) return;
+    var mode = stringValue(form, "mode") || "remake-project";
     statusText("Сборка и публикация…", false);
     fetch(state.publishUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ mode: mode }),
     })
       .then(function (response) {
         return response.json().then(function (payload) {
@@ -290,6 +291,13 @@ export const STUDIO_CLIENT_JS = `(function () {
         }
         if (output.indexPath) {
           lines.push({ text: "Сборка: " + output.indexPath, muted: true });
+        }
+        var legal = output.legal || (payload.manifest && payload.manifest.legal) || null;
+        if (legal) {
+          lines.push({
+            text: "Правовой контур: " + String(legal.publication || "") + " (" + String(legal.scope || "") + ") — " + String(legal.notice || ""),
+            muted: true,
+          });
         }
         var warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
         lines.push({
@@ -393,7 +401,7 @@ export const STUDIO_CLIENT_JS = `(function () {
     if (!target || !target.matches) return;
     if (target.matches("form[data-publish-form]")) {
       event.preventDefault();
-      submitPublish();
+      submitPublish(target);
       return;
     }
     if (target.matches("form[data-export-project-form]")) {

@@ -1,11 +1,20 @@
 // Этап 13.7: контракт внедряемого сервиса публикации/экспорта проекта Studio.
 // Studio не импортирует Builder (граница монорепозитория): сборку web-релиза и
 // запись project-export.json выполняет внедрённый из CLI-слоя сервис.
+// Этап 15.4: публикация по умолчанию — проект-ремейк (remake-project) без
+// производных ROM; сборка из своего ROM (own-rom-build) запрашивается явно.
+
+import type { LegalBuildDeclaration } from "@ai-gen-reverser/contracts/legal-contour.js";
+
+export const STUDIO_PUBLISH_MODES = ["remake-project", "own-rom-build"] as const;
+export type StudioPublishMode = (typeof STUDIO_PUBLISH_MODES)[number];
 
 export interface StudioPublishRequest {
   game: string;
   workspaceRoot: string;
   extractedRoot: string;
+  /** Этап 15.4: правовой режим web-сборки (по умолчанию remake-project). */
+  mode?: StudioPublishMode;
 }
 
 export interface StudioPublishBuildOutcome {
@@ -26,6 +35,8 @@ export interface StudioPublishBuildOutcome {
   manifestPath: string;
   /** Манифест web-сборки (build.json). */
   manifest: Record<string, unknown>;
+  /** Этап 15.4: декларация правового контура сборки (если доступна). */
+  legal?: LegalBuildDeclaration;
   warnings: string[];
 }
 

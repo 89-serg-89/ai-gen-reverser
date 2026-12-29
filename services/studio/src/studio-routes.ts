@@ -31,10 +31,12 @@ import {
   type StudioAssistantModel,
 } from "./studio-assistant.js";
 import { MAX_STUDIO_HEADLESS_FRAMES } from "./studio-headless.js";
-import type {
-  StudioProjectExportOutcome,
-  StudioPublishBuildOutcome,
-  StudioPublishService,
+import {
+  STUDIO_PUBLISH_MODES,
+  type StudioProjectExportOutcome,
+  type StudioPublishBuildOutcome,
+  type StudioPublishMode,
+  type StudioPublishService,
 } from "./studio-publish.js";
 import {
   STUDIO_CSP,
@@ -262,7 +264,32 @@ async function handleStudioPublish(
   options: StudioRequestOptions | undefined,
 ): Promise<void> {
   if (!checkSameOrigin(req, res)) return;
-  await readJsonBody(req, 64 * 1024);
+  const rawBody = await readJsonBody(req, 64 * 1024);
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    sendJson(req, res, 400, { ok: false, error: "Publish request body must be a JSON object" });
+    return;
+  }
+  const publishBody = rawBody as Record<string, unknown>;
+  for (const key of Object.keys(publishBody)) {
+    if (key !== "mode") {
+      sendJson(req, res, 400, { ok: false, error: `Unknown publish option: ${key}` });
+      return;
+    }
+  }
+  let publishMode: StudioPublishMode = "remake-project";
+  if (publishBody.mode !== undefined) {
+    if (
+      typeof publishBody.mode !== "string" ||
+      !(STUDIO_PUBLISH_MODES as readonly string[]).includes(publishBody.mode)
+    ) {
+      sendJson(req, res, 400, {
+        ok: false,
+        error: `Publish mode must be one of: ${STUDIO_PUBLISH_MODES.join(", ")}`,
+      });
+      return;
+    }
+    publishMode = publishBody.mode as StudioPublishMode;
+  }
   if (!options?.publishService) {
     sendJson(req, res, 503, {
       ok: false,
@@ -305,6 +332,7 @@ async function handleStudioPublish(
       game,
       workspaceRoot: resolvePublishWorkspaceRoot(extractedRoot, options),
       extractedRoot,
+      mode: publishMode,
     });
   } catch (error) {
     sendJson(req, res, 422, {
@@ -314,6 +342,7 @@ async function handleStudioPublish(
     return;
   }
   const reloaded = await loadStudioWorkspace(extractedRoot, game);
+  const legal = outcome.legal ?? outcome.manifest.legal ?? null;
   sendJson(req, res, 200, {
     ok: true,
     game,
@@ -327,6 +356,7 @@ async function handleStudioPublish(
       indexPath: outcome.indexPath,
       runtimePath: outcome.runtimePath,
       manifestPath: outcome.manifestPath,
+      legal,
     },
     manifest: outcome.manifest,
     warnings: outcome.warnings,

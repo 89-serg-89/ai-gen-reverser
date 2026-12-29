@@ -959,6 +959,7 @@ server.registerTool(
     inputSchema: {
       game: z.string().regex(IDENTIFIER, "invalid game identifier"),
       edit: studioEditSchema,
+      mode: z.enum(["remake-project", "own-rom-build"]).optional(),
       probePixels: z
         .array(z.object({ x: z.number().int().min(0).max(1023), y: z.number().int().min(0).max(1023) }))
         .max(32)
@@ -996,7 +997,11 @@ server.registerTool(
     const editResult = await studioPost(baseUrl, `/studio/${encodeURIComponent(game)}/api/edit`, {
       edit: args.edit,
     });
-    const publishResult = await studioPost(baseUrl, `/studio/${encodeURIComponent(game)}/api/publish`, {});
+    const publishResult = await studioPost(
+      baseUrl,
+      `/studio/${encodeURIComponent(game)}/api/publish`,
+      args.mode ? { mode: args.mode } : {},
+    );
     if (!publishResult || publishResult.ok !== true || publishResult.published !== true) {
       throw new Error("Studio publish response did not confirm publication");
     }
@@ -1040,6 +1045,7 @@ server.registerTool(
       },
       publish: {
         outputUrl: publishResult.output?.url ?? null,
+        legal: publishResult.output?.legal ?? publishResult.manifest?.legal ?? null,
         projectContentHash: publishResult.projectContentHash ?? null,
         warnings: publishResult.warnings ?? [],
       },

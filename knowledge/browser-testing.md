@@ -76,8 +76,10 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
    `saveState()`/`loadState()` через `__remakeDebug` (JSON round-trip совпадает);
    `?demo=1` сам переходит в уровень.
 4. **Сквозной Studio.** Открыть `/studio/<game>/` в браузере, изменить кадры спрайта через
-   форму `data-edit-type="sprite-frame"` → revision меняется → `POST /studio/<game>/api/publish`
-   (кнопка `form[data-publish-form]`), статус 200 и `output.url = /remake/<game>/` →
+   форму `data-edit-type="sprite-frame"` → revision меняется → выбрать правовой режим
+   `select[name="mode"]` (`own-rom-build` в e2e-сценарии; `remake-project` по умолчанию) →
+   `POST /studio/<game>/api/publish` (кнопка `form[data-publish-form]`), статус 200,
+   `output.url = /remake/<game>/` и `output.legal` соответствует выбранному режиму →
    открыть `/remake/<game>/` в том же браузере и увидеть изменение на Canvas
    (сдвиг спрайта по пикселям внутреннего кадра).
 
@@ -106,7 +108,7 @@ Dev-only `scripts/mcp-browser.mjs` на `@modelcontextprotocol/sdk` (тольк�
 | `frame_digest` | `game?`, `frames?`, `audio?` | Открывает `?headless=1&frames=N` в реальном браузере и независимо запускает `runNativeHeadless` в Node по `workspace/extracted/<game>/core/exact-core.json` + `remake/pack.json`; сверяет counters/final/audio и возвращает `mismatches` |
 | `screenshot` | `path?`, `selector?` | PNG элемента (`#screen` по умолчанию) в `workspace/` (по умолчанию `workspace/extracted/mcp-screenshots/…png`); только относительный путь внутри workspace, без symlink-побега |
 | `input` | `buttons[]`, `frames?`, `source?` (`keyboard`/`gamepad`) | Удерживает логические кнопки (`up/down/left/right/a/b/c/start/x/y/z/mode`) N фиксированных кадров клавиатурой или виртуальным стандартным геймпадом; возвращает снимок/статус на момент удержания |
-| `publish` | `game`, `edit` (схема `StudioEdit`), `probePixels?` | В Studio-сервере: снимок Canvas → `POST /studio/<game>/api/edit` → `POST /studio/<game>/api/publish` → перезагрузка `/remake/<game>/` → проверка изменения (пробы пикселей или дайджест) и revision |
+| `publish` | `game`, `edit` (схема `StudioEdit`), `mode?` (`remake-project`/`own-rom-build`, по умолчанию `remake-project`), `probePixels?` | В Studio-сервере: снимок Canvas → `POST /studio/<game>/api/edit` → `POST /studio/<game>/api/publish` (с выбранным правовым `mode`) → перезагрузка `/remake/<game>/` → проверка изменения (пробы пикселей или дайджест), revision и `publish.legal` |
 
 ### Безопасность
 

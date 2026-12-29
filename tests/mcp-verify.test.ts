@@ -119,7 +119,7 @@ describe("15.0b: MCP-сервер верификации — тулы, схем�
       expect.arrayContaining(["buttons", "frames", "source"]),
     );
     expect(Object.keys(byName.get("publish")!.inputSchema?.properties ?? {})).toEqual(
-      expect.arrayContaining(["game", "edit", "probePixels"]),
+      expect.arrayContaining(["game", "edit", "mode", "probePixels"]),
     );
     expect(Object.keys(byName.get("screenshot")!.inputSchema?.properties ?? {})).toEqual(
       expect.arrayContaining(["path", "selector"]),
@@ -319,6 +319,8 @@ describe.skipIf(!browserInfo.available)("15.0b: MCP-сервер верифик�
 
     const published = await mcp.call("publish", {
       game: "dune",
+      // Фикстура содержит native-сцену/exact-core: публикация — только явная сборка из своего ROM.
+      mode: "own-rom-build",
       edit: {
         type: "sprite-frame",
         spriteId: "missile",
@@ -338,6 +340,10 @@ describe.skipIf(!browserInfo.available)("15.0b: MCP-сервер верифик�
     expect(payload.verified).toBe(true);
     expect(payload.digestChanged).toBe(true);
     expect(payload.publish.outputUrl).toBe("/remake/dune/");
+    expect(payload.publish.legal).toMatchObject({
+      publication: "own-rom-build",
+      scope: "publishable",
+    });
     expect(payload.revisionBefore).toBeTruthy();
     expect(payload.revisionAfter).not.toBe(payload.revisionBefore);
     expect(payload.edit.changeId).toBeTruthy();

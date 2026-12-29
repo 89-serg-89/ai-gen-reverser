@@ -12,6 +12,10 @@ import {
   GAME_USAGE_FORMAT,
 } from "./game-budgets.js";
 import { GENERATED_RULES_FORMAT, GENERATED_RULES_SCHEMA_VERSION } from "./generated-rules.js";
+import {
+  LEGAL_CONTOUR_FORMAT,
+  LEGAL_CONTOUR_SCHEMA_VERSION,
+} from "./legal-contour.js";
 import { LIFTED_PROGRAM_FORMAT, LIFTED_PROGRAM_SCHEMA_VERSION } from "./lifted-program.js";
 import { MUTABILITY_MARKUP_FORMAT, MUTABILITY_MARKUP_SCHEMA_VERSION } from "./mutability-markup.js";
 import { PROJECT_EXPORT_FORMAT, PROJECT_EXPORT_SCHEMA_VERSION } from "./project-export.js";
@@ -278,6 +282,16 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     supportedVersions: [1],
     pathHints: ["migrations.json", "contract-migrations.json"],
     description: "Отчёт о проверке/миграции версий контрактов (`contract-migrations` v1)",
+  },
+  {
+    id: "legal-contour",
+    kind: "report",
+    format: LEGAL_CONTOUR_FORMAT,
+    currentVersion: LEGAL_CONTOUR_SCHEMA_VERSION,
+    supportedVersions: [LEGAL_CONTOUR_SCHEMA_VERSION],
+    pathHints: ["legal-contour.json"],
+    pathContains: ["/legal/"],
+    description: "Отчёт правового контура (`legal-contour` v1)",
   },
   {
     id: "vdp-state",

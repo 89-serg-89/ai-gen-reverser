@@ -11,6 +11,7 @@ export * from "./core/quality-passport-artifacts.js";
 export * from "./core/quality-passport-sanitize.js";
 export * from "./core/game-budgets.js";
 export * from "./core/contract-migrations.js";
+export * from "./core/legal-contour.js";
 export * from "./core/data-map.js";
 export * from "./core/sound-map.js";
 export * from "./core/vdp-assets.js";

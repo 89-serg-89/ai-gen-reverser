@@ -13,7 +13,17 @@ import { exportRemakePack } from "./remake-export.js";
 import { createRemakeModsVitePlugin } from "./remake-mods-bundle.js";
 import type { RemakeAsset, RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
 import type { BasePack } from "@ai-gen-reverser/contracts/base-pack.js";
-import { parseExactCoreArtifactJson } from "@ai-gen-reverser/contracts/exact-core.js";
+import {
+  EXACT_CORE_ROM_FILE,
+  parseExactCoreArtifactJson,
+} from "@ai-gen-reverser/contracts/exact-core.js";
+import {
+  LEGAL_BUILD_PUBLICATIONS,
+  evaluateLegalBuildDeclaration,
+  validateLegalBuildDeclaration,
+  type LegalBuildDeclaration,
+  type LegalBuildPublication,
+} from "@ai-gen-reverser/contracts/legal-contour.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 /** Этап 12.5: бюджеты размера статической web-сборки (например, `remake/web/`). */
@@ -126,6 +136,8 @@ export interface RemakeWebBuildManifest {
   runtime: RemakeWebBuildFile;
   /** Этап 12.5: бюджеты размера сборки (лимиты/фактические значения/нарушения). */
   budgets: RemakeWebBudgetReport;
+  /** Этап 15.4: правовой контур сборки (local-only / remake-project / own-rom-build). */
+  legal: LegalBuildDeclaration;
   warnings: string[];
 }
 
@@ -142,6 +154,13 @@ export interface RemakeBuildOptions {
   warnings?: string[];
   /** Этап 12.5: переопределение бюджетов размера сборки. */
   budgets?: Partial<RemakeWebBudgets>;
+  /**
+   * Этап 15.4: правовой режим сборки.
+   * `local-build` (по умолчанию) — только локально (может встраивать exact-core/ROM-образ);
+   * `remake-project` — публикуемый проект-ремейк без native-сцен/ROM-образа/ядра;
+   * `own-rom-build` — публикуемая пользовательская сборка из своего ROM (явная декларация).
+   */
+  publication?: LegalBuildPublication;
 }
 
 export interface RemakeBuildResult {
@@ -330,6 +349,10 @@ export function buildRemakeIndexHtml(template: string): string {
  * ROM, r2 и LLM не требуются.
  */
 export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<RemakeBuildResult> {
+  const publication = options.publication ?? "local-build";
+  if (!(LEGAL_BUILD_PUBLICATIONS as readonly string[]).includes(publication)) {
+    throw new Error(`Unknown remake web publication mode: ${String(publication)}`);
+  }
   const workspaceRoot = path.resolve(options.workspaceRoot ?? getWorkspaceRoot());
   const exported = await exportRemakePack({
     ...(options.game !== undefined ? { game: options.game } : {}),
@@ -356,9 +379,25 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
   const collected = collectRemakeBundleAssets(pack, remakeDirAbs);
   // Этап 12.4: base-only ядро/ROM встраиваются только если в паке есть native-сцена.
   const hasNativeScene = pack.scenes.some((scene) => scene.kind === "native");
-  const baseCore = hasNativeScene
-    ? collectBaseCoreBundleAssets(exported.basePack, exported.absoluteBaseDir)
-    : { assets: {} as Record<string, string>, assetBytes: 0, dataUrlBytes: 0 };
+  // Этап 15.4: публикуемый проект-ремейк не встраивает производное ядро/ROM-образ.
+  const baseCore =
+    hasNativeScene && publication !== "remake-project"
+      ? collectBaseCoreBundleAssets(exported.basePack, exported.absoluteBaseDir)
+      : { assets: {} as Record<string, string>, assetBytes: 0, dataUrlBytes: 0 };
+  const embeddedBaseCoreAssets = Object.keys(baseCore.assets).length;
+  const containsRomImage = Object.keys(baseCore.assets).some(
+    (assetPath) => assetPath === EXACT_CORE_ROM_FILE || assetPath.endsWith(`/${EXACT_CORE_ROM_FILE}`),
+  );
+  const legalEvaluation = evaluateLegalBuildDeclaration({
+    publication,
+    hasNativeScene,
+    baseCoreAssets: embeddedBaseCoreAssets,
+    containsRomImage,
+  });
+  if (legalEvaluation.violations.length > 0) {
+    throw new Error(`Legal contour violation: ${legalEvaluation.violations.join("; ")}`);
+  }
+  const legal = validateLegalBuildDeclaration(legalEvaluation.declaration);
   const bundle = { pack, assets: { ...collected.assets, ...baseCore.assets } };
   const runtimeCode = await bundleRemakeRuntime(bundle);
 
@@ -428,6 +467,7 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
       sha256: sha256(runtimeBuffer),
     },
     budgets: budgetReport,
+    legal,
     warnings,
   };
   const manifestBuffer = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");

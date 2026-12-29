@@ -383,6 +383,7 @@ export async function createDefaultPublishService() {
       const result = await buildRemakeWeb({
         game: request.game,
         workspaceRoot: request.workspaceRoot,
+        publication: request.mode ?? "remake-project",
       });
       return {
         game: result.game,
@@ -394,6 +395,7 @@ export async function createDefaultPublishService() {
         runtimePath: rel(request.workspaceRoot, result.absoluteRuntimePath),
         manifestPath: rel(request.workspaceRoot, result.absoluteManifestPath),
         manifest: result.manifest,
+        legal: result.manifest.legal,
         warnings: result.warnings,
       };
     },

@@ -117,17 +117,37 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
   },
   {
     name: "build-remake",
-    usage: "build-remake [game] [--project <path>] [--serve] [--port <port>] [--host <host>]",
+    usage:
+      "build-remake [game] [--project <path>] [--local | --publish | --own-rom] [--serve] [--port <port>] [--host <host>]",
     summary: "Экспорт пака + статическая сборка браузерного ремейка в extracted/<game>/remake/web/",
     group: "start",
     details: [
       "Собирает «Base + Project», встраивает пак и ассеты (data URL) в самодостаточные `remake/web/{index.html, runtime.js, build.json}` — запускается без Node, сервера, ROM и сети. `--project <path>` — явный файл проекта (по умолчанию `remake/project.json`). `--serve` поднимает локальный предпросмотр через web-сервер (URL `/remake/<game>/`).",
-      "`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` (для native-сцены `embedded.baseCore` без тяжёлых IR/TS исходников ядра), `runtime`/`index` и `budgets` (лимиты/факт/`withinBudget`/нарушения; превышение — warning `Web build budget exceeded`).",
+      "Правовой контур (`--local` по умолчанию, `--publish`, `--own-rom` — взаимоисключающие): `--local` — локальная сборка (`local-build`/`local-only`), при native-сцене встраивает exact-core/ROM-образ и не предназначена для публикации; `--publish` — публикуемый проект-ремейк (`remake-project`/`publishable`) без ROM-образа, точного ядра и native-сцен (при native-сцене или встраивании base-core сборка отклоняется); `--own-rom` — явная пользовательская сборка из своего ROM (`own-rom-build`/`publishable`) с зафиксированной декларацией `ownRomAttestation`, может встраивать exact-core/ROM-образ. ROM и производные (Base Pack, точное ядро, ROM-образ, рекомпилированный код) хранятся только локально в `workspace/extracted/`; публикуется только проект-ремейк или сборка из своего ROM. Подробности — `knowledge/legal-contour.md`.",
+      "`build.json` содержит `packSha256`, секции `base`/`project`, `embedded` (для native-сцены `embedded.baseCore` без тяжёлых IR/TS исходников ядра), `runtime`/`index`, `budgets` (лимиты/факт/`withinBudget`/нарушения; превышение — warning `Web build budget exceeded`) и `legal` (декларация `publication`/`scope`/`containsRomImage`/`containsRecompiledCore`/`nativeScenes`/`notice`/`ownRomAttestation?`).",
     ],
     examples: [
       "build-remake dune",
       "build-remake dune --serve --port 3000 --host 127.0.0.1",
       "build-remake dune --project workspace/extracted/dune/remake/project.json",
+      "build-remake dune --publish",
+      "build-remake dune --own-rom",
+    ],
+  },
+  {
+    name: "legal-contour",
+    usage: "legal-contour [game]... [--output <path>]",
+    summary: "Аудит правового контура: классификация артефактов local-only/publishable и проверка деклараций web-сборок",
+    group: "start",
+    details: [
+      "Сканирует `workspace/extracted/<game>/` (явные slug'и или все игры) и `workspace/roms/` без обхода symlink'ов: ROM, извлечённые данные, Base Pack, точное ядро (`core/`), `remake-project`/`project-export` классифицируются как `local-only`; файлы `remake/web/**` относятся к `publishable` только при валидной декларации `build.json.legal` (`remake-project` без производных ROM или `own-rom-build` с `ownRomAttestation`).",
+      "Проверки публикаций: `remake-project` не может содержать native-сцены/exact-core/ROM-образ; `own-rom-build` требует явную `ownRomAttestation`; локальная сборка с встроенным `embedded.baseCore` без декларации или с противоречивой декларацией — нарушение (`ok:false`). Устаревший `build.json` без секции `legal` и без base-core считается publishable remake-project с предупреждением; с base-core — нарушение (нужна пересборка с `--own-rom`/`--publish`).",
+      "Пишет валидированный отчёт `legal-contour` v1 (`contentHash`) атомарно в `extracted/legal/report.json` (или `--output <path>`, только `.json` внутри `workspace/extracted/`): `roms`, `games[]` (`artifacts`, `categories[]`, `publications[]`, `violations`, `warnings`), `summary`, `ok`. Код 0 при `ok:true`, 1 при нарушениях/ошибках опций/путей. Подробности — `knowledge/legal-contour.md`.",
+    ],
+    examples: [
+      "legal-contour",
+      "legal-contour dune",
+      "legal-contour --output extracted/legal/dune.json",
     ],
   },
   {

@@ -110,8 +110,8 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 | Точное ядро (AOT) | `recompile <rom> [--link [--run <frames>]]` | IR/TS/WASM, `native-core.json`/`linked-core.json`, `exact-core.json`, `program.linked.rom` (локально, base-only в Base Pack) |
 | Авторазбор без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `* v1`, PNG сцен/спрайт-листа, черновик конфига с evidence/confidence, разметка изменяемости, метрики корпуса |
 | Подъём/миграция/правила | `lift-ir`, `migrate-subsystems`, `generate-rules`, `semantic-coverage` | `lifted/lifted-program.json` + TS, `lifted/subsystem-migration.json`, `gameplay/generated-rules.json`, `analysis/semantic-coverage.json` |
-| Ремейк и Studio | `build-remake [game] [--project] [--serve]`, `web [port] [host]`, `play` | `remake/{base,pack.json,assets,web}`, менеджер игр и Studio UI `/studio/<game>/` |
-| Очередь и качество | `process-all`, `quality-passport` | `extracted/queue/{report.json,cache.json}`, `extracted/corpus/passport.json` (грейды A/B/C/D, кластеры, очередь доработок) |
+| Ремейк и Studio | `build-remake [game] [--project] [--local\|--publish\|--own-rom] [--serve]`, `web [port] [host]`, `play` | `remake/{base,pack.json,assets,web}`, менеджер игр и Studio UI `/studio/<game>/` |
+| Очередь и качество | `process-all`, `quality-passport`, `legal-contour` | `extracted/queue/{report.json,cache.json}`, `extracted/corpus/passport.json` (грейды A/B/C/D, кластеры, очередь доработок), `extracted/legal/report.json` (правовой контур) |
 | Бюджеты и версии контрактов | `game-budgets [game]... [--config] [--usage] [--output] [--strict]`, `game-budgets record <game> ...`, `migrate-contracts [--game] [--write] [--check] [--output]` | `extracted/budgets/report.json` (время/размер/стоимость ИИ по играм), `extracted/telemetry/usage.json`, `extracted/contracts/migrations.json` (проверка/миграции версий контрактов) |
 | Валидация и dev-эталон | `emulate`, `render-vdp`, `render-audio`, `hardware-trace`; `oracle`, `diff-bench`, `equivalence`, `vdp-golden`, `corpus` | состояние эмулятора/PNG/WAV/трассы; сверка с Genesis Plus GX (dev-only, в продукт не входит) и корпусный прогон |
 
@@ -186,6 +186,8 @@ docker-compose run --rm --entrypoint npm ai-reverser test
 ### Правовые ограничения
 
 - ROM-файлы, извлечённые ассеты (`workspace/extracted/`), кэш трасс (`workspace/traces/`), оракул (`workspace/oracle/`) и тестовые векторы не коммитятся.
-- Для публикации копируйте собранный `remake/web/` (или пользовательскую сборку из своего ROM) во внешний дистрибутив; рекомпилированный код ROM — производная, только локально. `project-export.json` (особенно слои `patches`/`overrides`) может содержать фрагменты производного кода и хранится только локально в gitignored `workspace/extracted/`.
+- ROM и производные (Base Pack, точное ядро, ROM-образ `program.linked.rom`, рекомпилированный код, извлечённые данные) хранятся только локально в gitignored `workspace/` и не публикуются.
+- Публикуется **проект-ремейк** (`build-remake <game> --publish` или кнопка Studio с режимом «Проект-ремейк»: `build.json.legal.publication = "remake-project"`, без ROM-образа, точного ядра, native-сцен и рекомпилированного кода) либо **пользовательская сборка из своего ROM** (`build-remake <game> --own-rom` или явный режим Studio «Сборка из своего ROM»: `own-rom-build` с декларацией `ownRomAttestation`). Локальная сборка по умолчанию (`--local`/`local-build`) помечена `local-only` и для распространения не предназначена. Проверка — `legal-contour` (отчёт `extracted/legal/report.json`); подробности — [knowledge/legal-contour.md](knowledge/legal-contour.md).
+- `project-export.json` (особенно слои `patches`/`overrides`) может содержать фрагменты производного кода и хранится только локально в gitignored `workspace/extracted/`.
 
 Конвенции и команды для AI-агентов — в [AGENTS.md](AGENTS.md).

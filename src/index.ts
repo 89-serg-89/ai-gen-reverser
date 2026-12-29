@@ -139,6 +139,8 @@ import {
 import { addGameUsageRecord, runGameBudgets } from "@ai-gen-reverser/extractor/core/game-budgets.js";
 import { runContractMigrations } from "@ai-gen-reverser/extractor/core/contract-migrations.js";
 import { stringifyContractMigrationsReport } from "@ai-gen-reverser/contracts/contract-migrations.js";
+import { runLegalContour } from "@ai-gen-reverser/extractor/core/legal-contour.js";
+import { stringifyLegalContourReport } from "@ai-gen-reverser/contracts/legal-contour.js";
 import {
   loadGameConfigEntries,
   resolveGameIdentityForRom,
@@ -198,6 +200,7 @@ const KNOWN_COMMANDS = new Set([
   "quality-passport",
   "game-budgets",
   "migrate-contracts",
+  "legal-contour",
   "extract-palette",
   "analyze-function",
   "search-knowledge",
@@ -301,6 +304,7 @@ function createStudioPublishService(): StudioPublishService {
         const result = await buildRemakeWeb({
           game: request.game,
           workspaceRoot: request.workspaceRoot,
+          publication: request.mode ?? "remake-project",
         });
         const relative = (abs: string): string =>
           path.relative(request.workspaceRoot, abs).split(path.sep).join("/");
@@ -314,6 +318,7 @@ function createStudioPublishService(): StudioPublishService {
           runtimePath: relative(result.absoluteRuntimePath),
           manifestPath: relative(result.absoluteManifestPath),
           manifest: result.manifest as unknown as Record<string, unknown>,
+          legal: result.manifest.legal,
           warnings: result.warnings,
         };
       });
@@ -1629,6 +1634,70 @@ async function runMigrateContractsCommand(): Promise<void> {
   }
 }
 
+async function runLegalContourCommand(): Promise<void> {
+  try {
+    const args = process.argv.slice(3);
+    const games: string[] = [];
+    let outputPath: string | undefined;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--output") {
+        const value = args[++index];
+        if (value === undefined || value.trim().length === 0) {
+          throw new Error("--output requires a non-empty value");
+        }
+        if (outputPath !== undefined) throw new Error("--output specified more than once");
+        outputPath = value.trim();
+      } else if (arg.startsWith("--")) {
+        throw new Error(`unknown option ${arg}`);
+      } else {
+        games.push(arg.trim());
+      }
+    }
+    const workspaceRoot = getWorkspaceRoot();
+    const outputAbs = await resolveQueueJsonPath(
+      outputPath ?? "extracted/legal/report.json",
+      "output path",
+    );
+    const result = await runLegalContour({
+      workspaceRoot,
+      ...(games.length > 0 ? { games } : {}),
+    });
+    const report = result.report;
+    await writeFileAtomic(outputAbs, stringifyLegalContourReport(report));
+    console.log(
+      `Legal contour: ${report.games.length} game(s), ${report.summary.files} file(s) — local-only ${report.summary.localOnlyFiles}, publishable ${report.summary.publishableFiles}, publications ${report.summary.publications} (publishable ${report.summary.publishablePublications}), violations ${report.summary.violations}`,
+    );
+    for (const game of report.games) {
+      console.log(
+        `  ${game.game}: ${game.artifacts.total} file(s) (local-only ${game.artifacts.localOnlyFiles}, publishable ${game.artifacts.publishableFiles}), publications ${game.publications.length}, violations ${game.violations.length}`,
+      );
+      for (const publication of game.publications) {
+        console.log(
+          `    [${publication.publication}] ${publication.path} — ${publication.scope}${publication.ownRomAttestation ? " (own ROM attestation)" : ""}${publication.violations.length > 0 ? `, ${publication.violations.length} violation(s)` : ""}`,
+        );
+      }
+      for (const violation of game.violations) {
+        console.log(`    Violation: ${violation}`);
+      }
+    }
+    for (const warning of report.warnings) console.log(`Warning: ${warning}`);
+    console.log(`Legal contour report: workspace/${formatWorkspacePath(outputAbs)}`);
+    if (!report.ok) {
+      console.error(`Legal contour check failed: ${report.summary.violations} violation(s)`);
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    console.error(
+      `Legal contour failed: ${sanitizeQueueMessage(
+        error instanceof Error ? error.message : String(error),
+        getWorkspaceRoot(),
+      )}`,
+    );
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   messageBus.log("Main", "info", `AI Genesis Reverser started. Command: ${command}`);
 
@@ -1660,6 +1729,11 @@ async function main(): Promise<void> {
 
   if (command === "migrate-contracts") {
     await runMigrateContractsCommand();
+    return;
+  }
+
+  if (command === "legal-contour") {
+    await runLegalContourCommand();
     return;
   }
 
@@ -4481,10 +4555,28 @@ async function main(): Promise<void> {
     let serve = false;
     let port = 3000;
     let host = "127.0.0.1";
+    let publication: "local-build" | "remake-project" | "own-rom-build" = "local-build";
+    let publicationFlag: string | undefined;
+    const setPublication = (flag: string, value: typeof publication): void => {
+      if (publicationFlag !== undefined) {
+        throw new Error(`${publicationFlag} cannot be combined with ${flag}`);
+      }
+      publicationFlag = flag;
+      publication = value;
+    };
     for (let index = 0; index < args.length; index++) {
       const arg = args[index];
       if (arg === "--serve") {
         serve = true;
+      } else if (arg === "--local" || arg === "--publish" || arg === "--own-rom") {
+        try {
+          if (arg === "--local") setPublication(arg, "local-build");
+          else if (arg === "--publish") setPublication(arg, "remake-project");
+          else setPublication(arg, "own-rom-build");
+        } catch (error) {
+          console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+          process.exit(1);
+        }
       } else if (arg === "--project") {
         const value = args[++index];
         if (value === undefined || value.trim().length === 0) {
@@ -4520,6 +4612,7 @@ async function main(): Promise<void> {
       const result = await buildRemakeWeb({
         ...(gameArg ? { game: gameArg } : {}),
         ...(projectPath ? { projectPath } : {}),
+        publication,
       });
       console.log(`Remake pack: workspace/${formatWorkspacePath(result.packPath)}`);
       console.log(`Base pack: workspace/${formatWorkspacePath(result.basePath)}`);
@@ -4528,6 +4621,9 @@ async function main(): Promise<void> {
         `Remake runtime: workspace/${formatWorkspacePath(result.absoluteRuntimePath)} (${result.manifest.runtime.bytes} bytes, ${result.manifest.embedded.assets} embedded asset(s))`,
       );
       console.log(`Remake build manifest: workspace/${formatWorkspacePath(result.absoluteManifestPath)}`);
+      console.log(
+        `Legal contour: ${result.manifest.legal.publication} (${result.manifest.legal.scope}) — ${result.manifest.legal.notice}`,
+      );
       for (const warning of result.warnings) console.log(`Warning: ${warning}`);
       console.log("Remake web build completed");
 

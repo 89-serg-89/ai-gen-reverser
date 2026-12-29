@@ -475,11 +475,12 @@ function renderPublishPanel(snapshot: StudioWorkspaceSnapshot): string {
   const game = encodeURIComponent(snapshot.game);
   const web = snapshot.preview.web;
   return `<section class="panel" id="panel-publish" data-panel="publish"><h2>Публикация</h2>
-<p class="muted">Сборка модифицированной игры одной кнопкой: «Base Pack + Project» → <code>remake/web/{{index.html, runtime.js, build.json}}</code> без ROM, Node и сети в готовой сборке. Экспорт проекта сохраняет только JSON-слои (<code>remake/project-export.json</code>) отдельно от базы — без байтов базовых ассетов и ROM-образа.</p>
+<p class="muted">Сборка модифицированной игры одной кнопкой: «Base Pack + Project» → <code>remake/web/{{index.html, runtime.js, build.json}}</code> без Node и сети в готовой сборке. Правовой контур: ROM и производные (Base Pack, точное ядро, ROM-образ, рекомпилированный код) — только локально; публикуется проект-ремейк без производных ROM либо пользовательская сборка из своего ROM (явный выбор ниже). Экспорт проекта сохраняет только JSON-слои (<code>remake/project-export.json</code>) отдельно от базы — без байтов базовых ассетов и ROM-образа.</p>
 <div class="two-col">
 <article class="card">
 <h3>Собрать и опубликовать</h3>
 <form data-publish-form action="/studio/${attr(game)}/api/publish" method="post">
+<label class="field" style="display:block;margin-bottom:8px">Правовой режим<br><select name="mode" style="width:100%"><option value="remake-project">Проект-ремейк (без ROM-образа и точного ядра)</option><option value="own-rom-build">Сборка из своего ROM (точная копия; подтверждаю свой ROM)</option></select></label>
 <button class="button" type="submit">Опубликовать игру</button>
 </form>
 <p class="muted" style="margin-top:8px">${web.present ? `Текущая сборка: <a href="${attr(web.url)}" target="_blank" rel="noopener">${escapeHtml(web.url)}</a>${web.withinBudget === false ? " — <strong>вне бюджета</strong>" : ""}` : "Сборка ещё не создана."}</p>

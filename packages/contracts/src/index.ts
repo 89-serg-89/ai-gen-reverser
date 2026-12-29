@@ -48,6 +48,7 @@ export * from "./quality-passport.js";
 export * from "./game-budgets.js";
 export * from "./contract-versions.js";
 export * from "./contract-migrations.js";
+export * from "./legal-contour.js";
 export * from "./exact-core.js";
 export * from "./function-contracts.js";
 export * from "./project.js";

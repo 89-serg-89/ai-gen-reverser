@@ -195,6 +195,13 @@
 | TD-116 | hardening | `services/extractor/src/core/contract-migrations.ts`, `src/index.ts` | Остаточные TOCTOU-окна локального злоумышленника: чтение файла до `realpath`, проверка цели/родителя перед `rename` (частично закрыто `wx` и повторным `realpath`), `writeFileAtomic` без повторной проверки realpath предков; скан всё ещё держит в памяти до 128 МиБ JSON (есть общий бюджет байт). Условие активации: параллельная подмена файла/каталога локальным процессом. | [security-121037](process/security-opencode-20261229-121037.md) P2-1/P2-5 |
 | TD-117 | тесты | `tests/game-budgets.test.ts`, `tests/contract-migrations.test.ts` | Нет тестов безопасности: общий лимит объёма скана и memory-бюджет, управляющие символы в `entry.path`/`format`/`contractId`, round-trip максимального журнала (100 000 записей) через CLI, prototype-ключи (`__proto__`/`toString`/`constructor`) в поиске валидатора, symlink-гонки и symlink-конфиг. | [security-121037](process/security-opencode-20261229-121037.md) (пробелы тестов) |
 
+## Правовой контур (15.4)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-118 | hardening | `services/extractor/src/core/legal-contour.ts` | Остаточные TOCTOU-окна локального сканера: `lstat`→`readdir`/`readFile` в `scanTree` и `inspectWebBuild` (подмена каталога/`build.json` на symlink между проверкой и чтением). Условие активации: параллельная подмена файла/каталога локальным процессом; лимит записей учитывает и каталоги. | [security-131108](process/security-opencode-20261229-131108.md) P2-2 |
+| TD-119 | тесты | `tests/legal-contour.test.ts` | Не покрыты: лимиты движка (глубина/число записей и каталогов `scanTree`, `build.json` >1 МиБ, битый JSON, symlink `remake/web`/`build.json`, усечение `categories`), лимит размера `parseLegalContourReportJson`, control chars в сообщениях, CLI `--output` не-`.json`/дубль/отсутствующий id, Studio 413/415/422-сквозной. | [audit-130829](process/audit-opencode-20261229-130829.md), [security-131108](process/security-opencode-20261229-131108.md), ревью 15.4 (пробелы тестов) |
+
 ## Закрытые записи (архив)
 
 | ID | Источник | Итог |

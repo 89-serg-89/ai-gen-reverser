@@ -379,6 +379,9 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
             response.request().method() === "POST",
           { timeout: 90000 },
         );
+        const modeSelect = session.page.locator('form[data-publish-form] select[name="mode"]');
+        expect(await modeSelect.locator("option").count()).toBe(2);
+        await modeSelect.selectOption("own-rom-build");
         await session.page.locator('form[data-publish-form] button[type="submit"]').click();
         const publishResponse = await publishResponsePromise;
         expect(publishResponse.status()).toBe(200);
@@ -386,6 +389,10 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         expect(publishBody.ok).toBe(true);
         expect(publishBody.published).toBe(true);
         expect(publishBody.output?.url).toBe("/remake/dune/");
+        expect(publishBody.output?.legal).toMatchObject({
+          publication: "own-rom-build",
+          scope: "publishable",
+        });
         await session.page.waitForFunction(
           () => {
             const node = document.querySelector("[data-publish-result]");
