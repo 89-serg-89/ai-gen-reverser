@@ -732,7 +732,7 @@ function runSingle(params: {
       : null;
 
   const runtime = new GameRuntime(slice, { hooks: hookHandle?.dispatcher ?? null });
-  const script = createGameDemoScript(params.game);
+  const script = createGameDemoScript(params.game, params.pack);
   const frameDigests: string[] = [];
   let framesRun = 0;
   let eventCount = 0;

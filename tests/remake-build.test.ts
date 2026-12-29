@@ -119,7 +119,9 @@ describe("Этап 7.8: статическая сборка Remake Pack (buildRe
     // Этап 12.5: отчёт о бюджетах размера в build.json (лимиты/факт/в пределах).
     expect(buildManifest.budgets.withinBudget).toBe(true);
     expect(buildManifest.budgets.violations).toEqual([]);
-    expect(buildManifest.budgets.limits.maxRuntimeBytes).toBe(8 * 1024 * 1024);
+    expect(buildManifest.budgets.limits.maxRuntimeBytes).toBe(12 * 1024 * 1024);
+    expect(buildManifest.budgets.limits.maxEmbeddedDataUrlBytes).toBe(10 * 1024 * 1024);
+    expect(buildManifest.budgets.limits.maxBaseCoreDataUrlBytes).toBe(8 * 1024 * 1024);
     expect(buildManifest.budgets.actual.runtimeBytes).toBe(buildManifest.runtime.bytes);
     expect(buildManifest.budgets.actual.indexBytes).toBe(buildManifest.index.bytes);
     expect(buildManifest.budgets.actual.embeddedDataUrlBytes).toBe(

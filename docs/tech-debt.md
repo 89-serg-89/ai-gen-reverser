@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 33 |
-| тесты | 20 |
+| hardening | 37 |
+| тесты | 21 |
 | улучшение | 17 |
 | доки | 12 |
-| **Всего** | **116** |
+| **Всего** | **121** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -115,7 +115,6 @@
 | TD-61 | тесты | `tests/browser-e2e.test.ts` | Ветка `exportProject`/`/api/export-project` не покрыта E2E; нет негативных тестов коллекторов отчёта (`securityPolicyViolations`/`unhandledRejections`/`failedRequests`), negative-путей `startStaticServer`, `saveState`/`loadState`, `detectBrowser` без браузера; нет E2E против реального CLI-сервера (`web`/`build-remake --serve`), `dist/web` в `?mode=fidelity`/`?headless=1`, `REMAKE_OUT_DIR`, аудио-PCM, других движков и автоматизированного Dune. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-2 + пробелы тестов |
 | TD-62 | тесты | `scripts/browser-harness.mjs`, `tests/browser-e2e.test.ts` | Обвязка/тесты привязаны к русским строкам UI (`"Загрузка пака"`, `"Phase: title"`, `"Mode: fidelity"`, `"Режим: …"`, `"Сохранено:"`, `"Input: right"`) — изменение формулировки статуса сломает E2E. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-8 |
 | TD-63 | тесты | `vitest.config.ts`, `tests/boundaries.test.ts` | Исключение браузерных файлов проверяется `toContain` подстроки, а не фактическим поведением/glob; смена пути/`include` не будет поймана. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-9 |
-| TD-64 | тесты | `vitest.config.ts`, `tests/m68k-equivalence.test.ts`, `tests/subsystem-migration.test.ts` | Spawn-heavy CLI-тесты без увеличенного `testTimeout` (30 с по умолчанию) флакают под параллельной нагрузкой (`TestTimeoutError` в `m68k-equivalence.test.ts:951`/`subsystem-migration.test.ts:447`, серия из ~14 `spawnSync` в CLI-тесте); нет `maxWorkers`/повышенного таймаута для CLI-спавнов. | [audit-172050](process/audit-opencode-20261228-172050.md) P2-10, [audit-121626](process/audit-opencode-20261228-121626.md) P2-7, [audit-1608](process/audit-opencode-20261224-1608.md) P2-5, [review-1812](process/review-opencode-20261221-1812.md) P2-4 |
 | TD-65 | тесты | `tests/boundaries.test.ts` | Проверка дрейфа `studioEditSchema` в MCP сверяет только набор `z.literal(...)`-дискриминаторов, поля/границы значений и `strict` не свергаются; проверки границ MCP слабые (`toContain("WORKSPACE_PATH")`, `not.toMatch(/from\s+["']playwright/)` не ловят динамический импорт/обход allowlist). | [audit-175753](process/audit-opencode-20261228-175753.md) P2-2/P2-8 |
 | TD-66 | тесты | `tests/mcp-verify.test.ts` | Нет тестов symlink/junction-побега для `serve_build.path`, `screenshot.path` и `ref.file` в `exact-core.json` (кейс `../escape.png` падает раньше на «No open page»); нет негативов `open.url` query, `serve_build`, `frame_digest` (`audio:true`/непустые `mismatches`/нет `native`/нет `dist`), `input`, частичного сбоя `publish`, `close` по частям/идемпотентности, запуска без SDK/битого `dist`, формата ошибок `safeHandler`; нет тестов `screenshot` на перезапись/`MAX_SCREENSHOT_BYTES`/несуществующий селектор/границы `frames`/`probePixels`. | [audit-175753](process/audit-opencode-20261228-175753.md) P2-3 + пробелы тестов, [security-180356](process/security-opencode-20261228-180356.md) (пробелы тестов) |
 
@@ -208,11 +207,21 @@
 | TD-120 | hardening | `tests/boundaries.test.ts` | Статический страж 15.5 («отдельные сервисы/HTTP и Registry отложены») обходится не-литеральными формами: динамический `import(expr)`/`createRequire`, склейка имени модуля, глобальные `fetch`/`WebSocket`, файлы `.js/.mjs/.cjs` вне `walkTypeScriptFiles`, scoped-префиксы зависимостей (сейчас перечислены точечно) и транзитивные/лок-зависимости; проверка документа — по подстрокам. Достижимого вектора сейчас нет; условие активации — появление сетевого кода в обход литеральных импортов или новых зависимостей, тогда страж расширить/заменить AST-проверкой. | [security-133630](process/security-opencode-20261229-133630.md) P2-2, [audit-133429](process/audit-opencode-20261229-133429.md) (пробелы тестов) |
 | TD-121 | hardening | `services/extractor/src/core/ir-lift.ts` | Аннотации `port`/`memory`/`data`/`branch` из CFG-блоков вне `[entryAddress, endAddress)` всё ещё эмитятся в `annotations[]` (контракт `lifted-program` этого не запрещает, вектора нет); привести к тому же отбору по диапазону, что и `calls[]`, если понадобится строгая инвариантность. | [security-141628](process/security-opencode-20261229-141628.md) P2-3 |
 
+## Поток экранов (16.1)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-122 | тесты | `tests/cli-extract-all.test.ts`, `tests/screen-flow.test.ts`, `tests/remake-build.test.ts` | Нет CLI-интеграции `extract-all` с `remake.screens` (строка `Screen flow saved`, проброс `failed=true` при ошибке захвата), рендера сцен `select/briefing/victory/defeat` в `main.ts` в `npm test` (только E2E/ручной Dune-прогон), теста ранней остановки эмулятора (`stopReason !== "frame-limit"`/неотрендеренный capture frame) и негативов traversal/symlink/лимитов `screens.json`/конфига. | ревью 16.1, аудит 150210, security 150555 (P2) |
+| TD-123 | hardening | `packages/contracts/src/remake-pack.ts` | `screenFlow` не требует покрытия всех сцен пака и достижимости фаз (ручной пак может иметь висячие сцены/недостижимые шаги); для генератора Builder поток строится по цепочке. | ревью 16.1 (P2) |
+| TD-124 | hardening | `services/extractor/src/core/screen-flow.ts` | `extractScreenFlow` (API) не проверяет `outputDir` внутри `workspace/extracted` (держится на CLI `resolveExtractedOutputPath`) и не имеет отдельного бюджета времени/шагов эмуляции кроме `frames ≤ 60 000`/`maxSteps=1e9` для локального/недоверенного конфига. Условие активации: вызов API с произвольным `outputDir`/конфигом. | security-150555 (P2) |
+| TD-125 | hardening | `services/builder/src/remake-export.ts`, `packages/contracts/src/remake-pack.ts` | `capture.sha256` из `screens.json` переносится в пак без пересчёта/сверки с фактическим PNG (хеш — RGBA-кадра, не PNG-байтов); подменённый манифест может указать произвольный `sha256`/кадр/`reference`, на рендер и правовой контур не влияет. | security-150555 (P2) |
+
 ## Закрытые записи (архив)
 
 | ID | Источник | Итог |
 | --- | --- | --- |
 | TD-34 | [audit-094736](process/audit-opencode-20261228-094736.md) P2-6 | Закрыто в 15.1: `rebase-project` пишет `project.json` через `writeFileAtomic` (temp с `randomUUID` + `rename`, отказ перезаписывать symlink/не-файл). |
+| TD-64 | [audit-172050](process/audit-opencode-20261228-172050.md) P2-10, [audit-121626](process/audit-opencode-20261228-121626.md) P2-7, [audit-1608](process/audit-opencode-20261224-1608.md) P2-5, [review-1812](process/review-opencode-20261221-1812.md) P2-4 | Закрыто в 16.1: `vitest.config.ts` — `testTimeout: 60000` для spawn-heavy CLI-тестов; тяжёлый Dune-тест `tests/screen-flow.test.ts` включается явно `RUN_DUNE_SCREEN_FLOW=1`. |
 | TD-74 | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 | Закрыто в 15.1: обход `workspace/roms` в CLI (`corpus`, `corpus-metrics`) сортируется по кодовым точкам вместо `localeCompare`; новая очередь `process-queue` использует тот же детерминированный порядок. |
 | TD-47 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 | Закрыто в 16.0: критерий «Dune от начала до финала в режиме ремейка с правкой графики/текстов/логики» перенесён в этапы 16–20 ROADMAP и контрольные точки T9–T13. |
 | — | — | P2 из отчётов, которые к HEAD `2ab6386` уже исправлены последующими шагами или потеряли смысл после смены архитектуры (например, P2 шагов 13.6 и 13.7, P1 15.0b про MCP-тесты в `npm test`), в реестр не заносятся — их история остаётся в `docs/process/` и `docs/history.md`. При закрытии записи из таблиц выше переносить сюда одной строкой: `ID`, источник, итог. |

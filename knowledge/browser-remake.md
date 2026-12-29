@@ -431,6 +431,42 @@ node scripts/build-web.mjs sonic
   скриншот title и `modsState` (`hookCount`, `invocations`, `errors: []`), повтор
   детерминирован, сетевых запросов нет. Debug API рантайма получил `getModsState()`.
 
+## Поток экранов (Этап 16.1)
+
+- **Контракт:** `packages/contracts/src/screen-flow.ts` (`screen-flow` v1) — конфиг захвата
+  (`frames` 1..60 000, `region`, `events[{frame, buttons[]}]`, `captures[{id, kind, frame,
+  title?, options?, reference?}]`) и манифест `extracted/<game>/graphics/screens/screens.json`
+  (`captures[].asset = graphics/screens/<id>.png`, `sha256` RGBA-кадра, `width/height`,
+  `reference { frame, minMatchRatio }` для dev-сверки с оракулом). Фазы сцен:
+  `title`, `menu`, `select`, `briefing`, `hud`, `victory`, `defeat`.
+- **Extractor:** `services/extractor/src/core/screen-flow.ts` (`extractScreenFlow`) прогоняет
+  ROM встроенным `runM68kEmulator` с `inputFrames` (`InputState`-маска кнопок, NTSC 128006/PAL
+  152923 тактов/кадр, `exceptionMode: "vector"`) до `frames`, снимает `captureVdpFrames` и
+  пишет PNG + манифест детерминированно (устаревшие PNG в каталоге не удаляются; Builder читает только манифест). `extract-all` вызывает захват при наличии
+  `remake.screens` в конфиге игры.
+- **Builder:** `exportRemakePack` читает `screens.json`, копирует PNG в `assets/graphics/<id>.png`
+  (`kind: "screen"`), создаёт/обновляет сцены с `capture` (кадр, sha256, `reference`) и
+  `options`, строит `pack.screenFlow` (`start` + шаги `title → menu → select → briefing → hud`,
+  финалы `victory/defeat` ведут `accept → hud`, `back → title`). Валидация пака проверяет
+  уникальность шагов/фаз, совпадение `scene.kind` с фазой, существование `accept/back`-целей.
+- **Runtime:** `GameRuntime` получил фазы `select`/`briefing`; `GameSliceDefinition` —
+  поля `selectSceneId`/`briefingSceneId`/`hudSceneId`/`victorySceneId`/`defeatSceneId`,
+  `screenFlow` и `screenOptions`. Переходы идут по `screenFlow` (`accept`/`back`), выбор
+  опций — `left/up` и `right/down` (сброс в 0 при входе в `select`, `selectedOptionIndex`
+  сохраняется в `remake-save-state`). `main.ts` рисует фазу соответствующей сценой пака
+  (HUD-фон используется как fallback, если нет `level`-ассета; финалы — сцены `victory`/`defeat`).
+  Generic-адаптер выводит id сцен/flow/options из пака, demo-скрипт добавляет `Start` для
+  дополнительных экранов.
+- **Dune и сверка:** `workspace/games-configs/dune.json` → `remake.screens`: 6 сцен
+  (`menu` кадр 2000, `select` 2400, `briefing` 3000, `hud` 5900, `victory` 5300, `defeat` 400;
+  существующий `title` — `title_screen.png`). Локальная dev-сверка `tests/screen-flow.test.ts`
+  сравнивает PNG с кадрами оракула (`compareVdpFrames`, 3-битные RGB/alpha, порог 0.99):
+  Dune — `select/briefing/victory` 1.0, `menu` 0.9998, `hud` 0.9982, `defeat` 0.993 (различия —
+  курсор/счётчик spice/звёзды из-за сдвига тайминга загрузки; без байтов ROM/кадров в git).
+- **Бюджеты web-сборки (16.1):** дефолты `DEFAULT_REMAKE_WEB_BUDGETS` подняты под local-build
+  с native-ядром и экранами Dune (значения и обоснование — канон в
+  `knowledge/runtime-performance.md`); публикуемая `remake-project`-сборка остаётся ~1–2 МБ.
+
 ### Итог: формат Remake Pack и архитектура рантайма
 
 - **Remake Pack** (`packages/contracts/src/remake-pack.ts`, `schemaVersion: 1`, zod-валидация):

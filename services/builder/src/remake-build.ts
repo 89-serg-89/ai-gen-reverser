@@ -35,10 +35,13 @@ export interface RemakeWebBudgets {
 }
 
 export const DEFAULT_REMAKE_WEB_BUDGETS: RemakeWebBudgets = {
-  maxRuntimeBytes: 8 * 1024 * 1024,
+  // 12 МиБ: оболочка рантайма + встроенные base-only WASM/ROM-образ для local-build
+  // (публикуемая remake-project-сборка без ядра остаётся ~1–2 МБ).
+  maxRuntimeBytes: 12 * 1024 * 1024,
   maxIndexBytes: 64 * 1024,
-  maxEmbeddedDataUrlBytes: 8 * 1024 * 1024,
-  maxBaseCoreDataUrlBytes: 7 * 1024 * 1024,
+  // Оболочка + экраны/ассеты + base-core (WASM 4.13 МБ + ROM 1 МБ + JSON) в base64.
+  maxEmbeddedDataUrlBytes: 10 * 1024 * 1024,
+  maxBaseCoreDataUrlBytes: 8 * 1024 * 1024,
 };
 
 export function resolveRemakeWebBudgets(overrides: Partial<RemakeWebBudgets> = {}): RemakeWebBudgets {

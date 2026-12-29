@@ -29,7 +29,7 @@ builder   → { contracts, runtime, sdk, studio }
 
 | Пакет / сервис | Назначение | Ключевые модули |
 | --- | --- | --- |
-| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash`, `vdp-state` |
+| `packages/contracts` (`@ai-gen-reverser/contracts`) | браузерно-безопасные zod-схемы и типы; единственный Node-хелпер — `node/path-guard.ts` (подпуть `@ai-gen-reverser/contracts/node/path-guard.js`) | `types`, `remake-pack`, `screen-flow`, `sound-bank`, `gameplay`, `call-graph`, `full-report`, `base-pack`, `exact-core`, `project`, `mods`, `content-hash`, `vdp-state` |
 | `packages/runtime` (`@ai-gen-reverser/runtime`) | браузерный движок (без Node-builtins): Canvas 2D-рендер, уровень/спрайты, `GameRuntime`, звук, ввод, `FixedStepLoop`, VDP- и звуковое железо/рендерер/AudioWorklet | `core/{audio-synth,vdp,genesis-audio-core,genesis-audio-hardware,audio-worklet,sound-driver-hle}`, `remake/{pack-loader,renderer,level-renderer,level-runtime,sprite-runtime,game-runtime,entity-renderer,overlay,audio-runtime,game-hooks,game-adapter,input,game-loop,main}` |
 | `packages/sdk` (`@ai-gen-reverser/sdk`) | SDK модификаций v0 | `mod-host` |
 | `services/extractor` (`@ai-gen-reverser/extractor`) | ROM/r2/LLM/эмулятор (CPU/HLE/звук): агенты, инструменты, декодеры, VDP реэкспорт, оракул | `agents/*`, `tools/*`, `core/*`, `oracle/*` (`vdp-golden`) |

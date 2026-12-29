@@ -3,7 +3,7 @@
 // Модуль браузерно-безопасен и детерминирован: состояние зависит только от definition,
 // начального состояния и последовательности (deltaSeconds, inputMask).
 
-import type { LevelAsset } from "@ai-gen-reverser/contracts/remake-pack.js";
+import type { LevelAsset, RemakeScreenFlow } from "@ai-gen-reverser/contracts/remake-pack.js";
 import {
   INPUT_A,
   INPUT_B,
@@ -45,7 +45,16 @@ export interface GameRuntimeOptions {
   hooks?: GameHookDispatcher | null;
 }
 
-export type GamePhase = "boot" | "title" | "menu" | "level" | "pause" | "gameOver" | "victory";
+export type GamePhase =
+  | "boot"
+  | "title"
+  | "menu"
+  | "select"
+  | "briefing"
+  | "level"
+  | "pause"
+  | "gameOver"
+  | "victory";
 export type GameFaction = "player" | "enemy" | "neutral";
 export type GameVictoryCondition = "defeatEnemies" | "collectAll" | "reachGoal" | "surviveMs";
 export type GameDefeatCondition = "playerDead" | "timeout";
@@ -104,6 +113,16 @@ export interface GameSliceDefinition {
   titleSceneId?: string;
   /** Сцена меню (если нет — используется title-сцена/фон). */
   menuSceneId?: string;
+  /** Этап 16.1: экран выбора (дом/миссия), брифинг, HUD и финальные экраны пака. */
+  selectSceneId?: string;
+  briefingSceneId?: string;
+  hudSceneId?: string;
+  victorySceneId?: string;
+  defeatSceneId?: string;
+  /** Этап 16.1: поток экранов из пака (шаги и переходы accept/back). */
+  screenFlow?: RemakeScreenFlow;
+  /** Этап 16.1: варианты выбора на экране select. */
+  screenOptions?: Array<{ id: string; label: string }>;
   /** Сцена-фон для level, если level-ассет отсутствует. */
   backgroundSceneId?: string;
   /** Сцена/уровень миссии. */
@@ -290,6 +309,7 @@ export class GameRuntime {
   private totalEnemiesAtStart = 0;
   private totalCollectiblesAtStart = 0;
   private defeatReason: GameDefeatCondition | null = null;
+  private selectedOptionIndex = 0;
   private readonly hooks: GameHookDispatcher | null;
 
   constructor(definition: GameSliceDefinition, options: GameRuntimeOptions = {}) {
@@ -310,6 +330,15 @@ export class GameRuntime {
   get player(): GameEntityState | undefined {
     if (!this.playerId) return undefined;
     return this.entities.find((entity) => entity.id === this.playerId);
+  }
+
+  /** Этап 16.1: индекс и id выбранного варианта на экране select. */
+  get selectedOption(): number {
+    return this.selectedOptionIndex;
+  }
+
+  get selectedOptionId(): string | undefined {
+    return this.definition.screenOptions?.[this.selectedOptionIndex]?.id;
   }
 
   getEnemyCount(): number {
@@ -496,14 +525,89 @@ export class GameRuntime {
     if (id !== undefined && id.length > 0) events.push({ type: "music", id });
   }
 
-  private enterTitle(events: GameEvent[]): void {
-    this.transition("title", events);
-    this.pushMusic(events, this.definition.audio?.titleMusic);
+  private screenPhaseToGamePhase(
+    phase: NonNullable<GameSliceDefinition["screenFlow"]>["steps"][number]["phase"],
+  ): GamePhase {
+    switch (phase) {
+      case "title":
+        return "title";
+      case "menu":
+        return "menu";
+      case "select":
+        return "select";
+      case "briefing":
+        return "briefing";
+      case "hud":
+        return "level";
+      case "victory":
+        return "victory";
+      case "defeat":
+        return "gameOver";
+    }
   }
 
-  private enterMenu(events: GameEvent[]): void {
-    this.transition("menu", events);
-    this.pushMusic(events, this.definition.audio?.menuMusic ?? this.definition.audio?.titleMusic);
+  private flowTarget(from: GamePhase, edge: "accept" | "back"): GamePhase | null {
+    const flow = this.definition.screenFlow;
+    if (!flow) return null;
+    let screenPhase: string;
+    switch (from) {
+      case "title":
+        screenPhase = "title";
+        break;
+      case "menu":
+        screenPhase = "menu";
+        break;
+      case "select":
+        screenPhase = "select";
+        break;
+      case "briefing":
+        screenPhase = "briefing";
+        break;
+      case "level":
+        screenPhase = "hud";
+        break;
+      case "victory":
+        screenPhase = "victory";
+        break;
+      case "gameOver":
+        screenPhase = "defeat";
+        break;
+      default:
+        return null;
+    }
+    const step = flow.steps.find((candidate) => candidate.phase === screenPhase);
+    const targetSceneId = edge === "accept" ? step?.accept : step?.back;
+    if (targetSceneId === undefined) return null;
+    const target = flow.steps.find((candidate) => candidate.sceneId === targetSceneId);
+    return target ? this.screenPhaseToGamePhase(target.phase) : null;
+  }
+
+  private enterFlowPhase(next: GamePhase, events: GameEvent[]): void {
+    if (next === "level") {
+      this.beginMission(events);
+      return;
+    }
+    if (next === "title") {
+      this.enterTitle(events);
+      return;
+    }
+    if (next === "select") this.selectedOptionIndex = 0;
+    this.transition(next, events);
+    if (next === "menu" || next === "select" || next === "briefing") {
+      this.pushMusic(events, this.definition.audio?.menuMusic ?? this.definition.audio?.titleMusic);
+    }
+  }
+
+  private moveSelection(delta: number): void {
+    const count = this.definition.screenOptions?.length ?? 0;
+    if (count <= 0) return;
+    this.selectedOptionIndex = (this.selectedOptionIndex + delta + count) % count;
+  }
+
+  private enterTitle(events: GameEvent[]): void {
+    this.selectedOptionIndex = 0;
+    this.transition("title", events);
+    this.pushMusic(events, this.definition.audio?.titleMusic);
   }
 
   /** Переход из boot в title (возвращает события, включая запуск музыки). */
@@ -1000,11 +1104,39 @@ export class GameRuntime {
         this.enterTitle(events);
         break;
       case "title":
-        if (accept(INPUT_START | INPUT_A)) this.enterMenu(events);
+        if (accept(INPUT_START | INPUT_A)) {
+          const target = this.flowTarget("title", "accept") ?? "menu";
+          this.enterFlowPhase(target, events);
+        }
         break;
       case "menu":
-        if (accept(INPUT_START | INPUT_A)) this.beginMission(events);
-        else if (accept(INPUT_B)) this.enterTitle(events);
+        if (accept(INPUT_START | INPUT_A)) {
+          const target = this.flowTarget("menu", "accept") ?? "level";
+          this.enterFlowPhase(target, events);
+        } else if (accept(INPUT_B)) {
+          const target = this.flowTarget("menu", "back") ?? "title";
+          this.enterFlowPhase(target, events);
+        }
+        break;
+      case "select":
+        if (accept(INPUT_LEFT | INPUT_UP)) this.moveSelection(-1);
+        if (accept(INPUT_RIGHT | INPUT_DOWN)) this.moveSelection(1);
+        if (accept(INPUT_START | INPUT_A)) {
+          const target = this.flowTarget("select", "accept") ?? "level";
+          this.enterFlowPhase(target, events);
+        } else if (accept(INPUT_B)) {
+          const target = this.flowTarget("select", "back") ?? "menu";
+          this.enterFlowPhase(target, events);
+        }
+        break;
+      case "briefing":
+        if (accept(INPUT_START | INPUT_A)) {
+          const target = this.flowTarget("briefing", "accept") ?? "level";
+          this.enterFlowPhase(target, events);
+        } else if (accept(INPUT_B)) {
+          const target = this.flowTarget("briefing", "back") ?? "menu";
+          this.enterFlowPhase(target, events);
+        }
         break;
       case "level":
         if (accept(INPUT_START)) {
@@ -1029,8 +1161,13 @@ export class GameRuntime {
         break;
       case "gameOver":
       case "victory":
-        if (accept(INPUT_START | INPUT_A)) this.beginMission(events);
-        else if (accept(INPUT_B)) this.enterTitle(events);
+        if (accept(INPUT_START | INPUT_A)) {
+          const target = this.flowTarget(this.phase, "accept") ?? "level";
+          this.enterFlowPhase(target, events);
+        } else if (accept(INPUT_B)) {
+          const target = this.flowTarget(this.phase, "back") ?? "title";
+          this.enterFlowPhase(target, events);
+        }
         break;
     }
 
@@ -1069,6 +1206,20 @@ export class GameRuntime {
         lines.push(`Mission: ${missionName}`);
         lines.push(`Targets: ${this.countInitialEnemiesOrCollectibles(rules.victory)}`);
         prompt = "A / Start — начать миссию · B — заглавный экран";
+        break;
+      }
+      case "select": {
+        lines.push(this.definition.level?.title ?? this.definition.title);
+        const options = this.definition.screenOptions ?? [];
+        for (const [index, option] of options.entries()) {
+          lines.push(`${index === this.selectedOptionIndex ? "▶ " : "  "}${option.label}`);
+        }
+        prompt = "Стрелки — выбор · A / Start — подтвердить · B — назад";
+        break;
+      }
+      case "briefing": {
+        lines.push(missionName);
+        prompt = "A / Start — начать миссию · B — назад";
         break;
       }
       case "level": {
@@ -1143,6 +1294,7 @@ export class GameRuntime {
     this.totalEnemiesAtStart = 0;
     this.totalCollectiblesAtStart = 0;
     this.defeatReason = null;
+    this.selectedOptionIndex = 0;
     return this.boot();
   }
 
@@ -1162,6 +1314,7 @@ export class GameRuntime {
       totalEnemiesAtStart: this.totalEnemiesAtStart,
       totalCollectiblesAtStart: this.totalCollectiblesAtStart,
       defeatReason: this.defeatReason,
+      selectedOptionIndex: this.selectedOptionIndex,
       camera: { x: this.camera.x, y: this.camera.y },
       playerId: this.playerId,
       variables: { ...this.variables },
@@ -1232,6 +1385,7 @@ export class GameRuntime {
     this.totalEnemiesAtStart = state.totalEnemiesAtStart;
     this.totalCollectiblesAtStart = state.totalCollectiblesAtStart;
     this.defeatReason = state.defeatReason;
+    this.selectedOptionIndex = state.selectedOptionIndex ?? 0;
     this.camera = { x: state.camera.x, y: state.camera.y };
     this.playerId = state.playerId;
     this.variables = { ...state.variables };

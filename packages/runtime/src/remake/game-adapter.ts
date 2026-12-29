@@ -13,5 +13,5 @@ export interface GameAdapterContext {
 
 export interface RemakeGameModule {
   createGameSlice(context: GameAdapterContext): GameSliceDefinition;
-  createGameDemoScript(game: string): readonly GameReplaySegment[];
+  createGameDemoScript(game: string, pack?: RemakePack): readonly GameReplaySegment[];
 }

@@ -11,7 +11,17 @@ const nonNegativeInt = z.number().int().min(0);
 const finiteNumber = z.number().finite();
 const nonNegativeNumber = z.number().finite().min(0);
 
-const gamePhaseSchema = z.enum(["boot", "title", "menu", "level", "pause", "gameOver", "victory"]);
+const gamePhaseSchema = z.enum([
+  "boot",
+  "title",
+  "menu",
+  "select",
+  "briefing",
+  "level",
+  "pause",
+  "gameOver",
+  "victory",
+]);
 const factionSchema = z.enum(["player", "enemy", "neutral"]);
 const defeatReasonSchema = z.enum(["playerDead", "timeout"]);
 const reservedFieldKeys = new Set(["__proto__", "constructor", "prototype"]);
@@ -84,6 +94,7 @@ export const remakeSaveStateSchema = z
     totalEnemiesAtStart: nonNegativeInt,
     totalCollectiblesAtStart: nonNegativeInt,
     defeatReason: defeatReasonSchema.nullable(),
+    selectedOptionIndex: z.number().int().min(0).max(15).optional(),
     camera: z.object({ x: finiteNumber, y: finiteNumber }).strict(),
     playerId: z.string().min(1).nullable(),
     variables: statsSchema,

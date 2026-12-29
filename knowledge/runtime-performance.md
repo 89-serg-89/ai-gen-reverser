@@ -99,7 +99,7 @@ Canvas, RAF, звукового вывода и сети) и завершает 
 
 - `RemakeWebBudgets { maxRuntimeBytes, maxIndexBytes, maxEmbeddedDataUrlBytes,
   maxBaseCoreDataUrlBytes }`, значения по умолчанию `DEFAULT_REMAKE_WEB_BUDGETS`:
-  8 МиБ / 64 КиБ / 8 МиБ / 7 МиБ. Переопределение — `buildRemakeWeb({ budgets })` /
+  12 МиБ / 64 КиБ / 10 МиБ / 8 МиБ. Переопределение — `buildRemakeWeb({ budgets })` /
   `resolveRemakeWebBudgets` (положительные целые, иначе ошибка).
 - `collectBaseCoreBundleAssets` встраивает в `runtime.js` только файлы, реально нужные
   рантайму: `assets/core/exact-core.json`, `linked-core.json`, WASM-ядро и ROM-образ
@@ -222,7 +222,7 @@ failed`, пороги, `failure`); `stopReason` ядра `out-of-range`/`indirec
   используется `runNativeHeadless({ inputMasks })`/`corpus --browser`.
 - Батч-исполнение включено только в `exceptionMode: "halt"` и при отсутствии ожидающих
   прерываний; `exceptionMode: "vector"` остаётся пошаговым (точная трассировка).
-- Бюджеты — эвристические пороги (8/64 КиБ/8/7 МиБ; startup 2000 ms; кадр 16.67 ms),
+- Бюджеты — эвристические пороги (12/64 КиБ/10/8 МиБ; startup 2000 ms; кадр 16.67 ms),
   а не гарантия на любом устройстве; превышение размера даёт предупреждение и
   `withinBudget: false`, а не блокирует сборку.
 - `corpus --browser` компилирует linked-ядро для каждой записи при каждом запуске (без

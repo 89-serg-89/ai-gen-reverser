@@ -535,7 +535,25 @@ async function boot(): Promise<void> {
     game.definition.menuSceneId !== undefined
       ? resolveDisplayScene(game.definition.menuSceneId)
       : titleDisplayScene;
-  const levelBackgroundScene = resolveDisplayScene(game.definition.backgroundSceneId);
+  const selectDisplayScene =
+    game.definition.selectSceneId !== undefined
+      ? resolveDisplayScene(game.definition.selectSceneId)
+      : menuDisplayScene;
+  const briefingDisplayScene =
+    game.definition.briefingSceneId !== undefined
+      ? resolveDisplayScene(game.definition.briefingSceneId)
+      : menuDisplayScene;
+  const hudBackgroundScene = resolveDisplayScene(
+    game.definition.hudSceneId ?? game.definition.backgroundSceneId,
+  );
+  const victoryDisplayScene =
+    game.definition.victorySceneId !== undefined
+      ? resolveDisplayScene(game.definition.victorySceneId)
+      : null;
+  const defeatDisplayScene =
+    game.definition.defeatSceneId !== undefined
+      ? resolveDisplayScene(game.definition.defeatSceneId)
+      : null;
   const levelSceneId = game.definition.levelSceneId;
   const levelAsset = game.definition.level ?? null;
 
@@ -556,7 +574,7 @@ async function boot(): Promise<void> {
   applyGameEvents(game.boot());
   void resumeAudio();
 
-  const demoScript = createGameDemoScript(pack.game);
+  const demoScript = createGameDemoScript(pack.game, pack);
   const demoLength = replayLength(demoScript);
   let demoStep = 0;
   let nativeDemoStep = 0;
@@ -643,7 +661,7 @@ async function boot(): Promise<void> {
         context.fillRect(0, 0, pack.viewport.width, pack.viewport.height);
       }
     } else {
-      drawScene(drawContext, pack, levelBackgroundScene, (assetPath) => images.get(assetPath));
+      drawScene(drawContext, pack, hudBackgroundScene, (assetPath) => images.get(assetPath));
     }
     const entitySources = {
       resolveAtlas: (spriteId: string) => spriteAtlases.get(spriteId),
@@ -659,14 +677,37 @@ async function boot(): Promise<void> {
 
   const render = () => {
     const phase = game.phase;
-    if (phase === "title" || phase === "menu" || phase === "boot") {
-      const scene = phase === "menu" ? menuDisplayScene : titleDisplayScene;
+    if (phase === "title" || phase === "menu" || phase === "select" || phase === "briefing" || phase === "boot") {
+      const scene =
+        phase === "menu"
+          ? menuDisplayScene
+          : phase === "select"
+            ? selectDisplayScene
+            : phase === "briefing"
+              ? briefingDisplayScene
+              : titleDisplayScene;
       drawSceneWithSprites(
         drawContext,
         pack,
         scene,
         (assetPath) => images.get(assetPath),
         spriteRuntimeFor(scene).handles,
+      );
+    } else if (phase === "victory" && victoryDisplayScene) {
+      drawSceneWithSprites(
+        drawContext,
+        pack,
+        victoryDisplayScene,
+        (assetPath) => images.get(assetPath),
+        spriteRuntimeFor(victoryDisplayScene).handles,
+      );
+    } else if (phase === "gameOver" && defeatDisplayScene) {
+      drawSceneWithSprites(
+        drawContext,
+        pack,
+        defeatDisplayScene,
+        (assetPath) => images.get(assetPath),
+        spriteRuntimeFor(defeatDisplayScene).handles,
       );
     } else {
       drawLevelScene(phase);

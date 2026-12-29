@@ -4,6 +4,7 @@
 
 import type { GameReplaySegment, GameSliceDefinition } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 import type { GameAdapterContext } from "@ai-gen-reverser/runtime/remake/game-adapter.js";
+import type { RemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { createGenericSlice } from "./generic.js";
 
 export type { GameAdapterContext };
@@ -22,7 +23,22 @@ export function createGameSlice(context: GameAdapterContext): GameSliceDefinitio
   return createGenericSlice(context);
 }
 
-/** Детерминированный demo-скрипт (boot/title → menu → mission → игра) без привязки к игре. */
-export function createGameDemoScript(_game: string): readonly GameReplaySegment[] {
-  return GENERIC_DEMO_SCRIPT;
+/** Этап 16.1: demo-скрипт проходит дополнительные экраны выбора/брифинга, если они есть в потоке пака. */
+export function createGameDemoScript(_game: string, pack?: RemakePack): readonly GameReplaySegment[] {
+  const extraSteps = pack?.screenFlow
+    ? pack.screenFlow.steps.filter((step) => step.phase === "select" || step.phase === "briefing").length
+    : 0;
+  if (extraSteps === 0) return GENERIC_DEMO_SCRIPT;
+  const segments: GameReplaySegment[] = [
+    { frames: 2, input: 0 },
+    { frames: 1, input: 0x80 },
+    { frames: 1, input: 0 },
+    { frames: 1, input: 0x80 },
+    { frames: 2, input: 0 },
+  ];
+  for (let index = 0; index < extraSteps; index++) {
+    segments.push({ frames: 1, input: 0x80 }, { frames: 2, input: 0 });
+  }
+  segments.push({ frames: 300, input: 0x38 });
+  return segments;
 }

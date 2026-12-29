@@ -19,6 +19,7 @@ import {
   parseExactCoreArtifactJson,
   type ExactCoreFileRef,
 } from "@ai-gen-reverser/contracts/exact-core.js";
+import { parseScreenFlowManifestJson, type ScreenFlowCaptureManifest } from "@ai-gen-reverser/contracts/screen-flow.js";
 import {
   checkProjectBase,
   createProjectForBase,
@@ -100,6 +101,7 @@ export interface RemakeExportResult {
 }
 
 const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+type RemakeScreenFlow = NonNullable<RemakePack["screenFlow"]>;
 
 const manifestSchema = z
   .object({
@@ -541,6 +543,122 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   } else {
     warnings.push("graphics.titleScreen: title screen asset is missing; scenes[] is empty");
+  }
+
+  // 2.5. Этап 16.1: поток экранов (screens.json) — реальные кадры-сцены пака с переходами.
+  let screenFlow: RemakeScreenFlow | undefined;
+  const screensManifestRel = `extracted/${game}/graphics/screens/screens.json`;
+  if (fs.existsSync(path.join(gameDirAbs, "graphics", "screens", "screens.json"))) {
+    const screensBuffer = await readExtractedSource(screensManifestRel, "graphics.screens");
+    if (screensBuffer) {
+      try {
+        const screenManifest = parseScreenFlowManifestJson(screensBuffer.toString("utf-8"));
+        if (screenManifest.game !== game) {
+          warnings.push(
+            `graphics.screens: manifest game '${screenManifest.game}' does not match '${game}'; skipped`,
+          );
+        } else {
+          const screenById = new Map<string, ScreenFlowCaptureManifest>();
+          for (const capture of screenManifest.captures) {
+            if (screenById.has(capture.id)) {
+              warnings.push(`graphics.screens: duplicate capture '${capture.id}' skipped`);
+              continue;
+            }
+            const existing = scenes.find((scene) => scene.id === capture.id);
+            if (existing && existing.kind !== capture.kind) {
+              warnings.push(
+                `graphics.screens: scene '${capture.id}' already exists with kind '${existing.kind}' (expected '${capture.kind}'); capture skipped`,
+              );
+              continue;
+            }
+            const copied = await copyAsset(
+              `extracted/${game}/${capture.asset}`,
+              "graphics",
+              "screen",
+              "image/png",
+              `screen.${capture.id}`,
+              `${capture.id}.png`,
+            );
+            if (!copied) continue;
+            screenById.set(capture.id, capture);
+            const sceneBackground = {
+              type: "image" as const,
+              asset: copied.path,
+              width: capture.width,
+              height: capture.height,
+            };
+            const captureMeta = {
+              source: "emulator" as const,
+              frame: capture.frame,
+              width: capture.width,
+              height: capture.height,
+              sha256: capture.sha256,
+              ...(capture.reference !== undefined
+                ? {
+                    reference: {
+                      frame: capture.reference.frame,
+                      minMatchRatio: capture.reference.minMatchRatio,
+                    },
+                  }
+                : {}),
+            };
+            if (existing) {
+              existing.background = sceneBackground;
+              existing.capture = captureMeta;
+              if (capture.title !== undefined) existing.title = capture.title;
+              if (capture.options !== undefined) existing.options = capture.options;
+              if (existing.paletteId === undefined && palettes.length > 0) existing.paletteId = palettes[0].id;
+            } else {
+              scenes.push({
+                id: capture.id,
+                kind: capture.kind,
+                title: capture.title ?? capture.id,
+                background: sceneBackground,
+                ...(palettes.length > 0 ? { paletteId: palettes[0].id } : {}),
+                ...(capture.options !== undefined ? { options: capture.options } : {}),
+                capture: captureMeta,
+                sprites: [],
+              });
+            }
+          }
+          // Канонический поток: title → menu → select → briefing → hud; финалы ведут обратно.
+          const phaseOrder = ["title", "menu", "select", "briefing", "hud"] as const;
+          const sceneByPhase = new Map<string, RemakeScene>();
+          for (const phase of [...phaseOrder, "victory", "defeat"] as const) {
+            const scene = scenes.find((candidate) => candidate.kind === phase);
+            if (scene) sceneByPhase.set(phase, scene);
+          }
+          const chain = phaseOrder
+            .map((phase) => sceneByPhase.get(phase))
+            .filter((scene): scene is RemakeScene => scene !== undefined);
+          const titleScene = sceneByPhase.get("title");
+          const hudScene = sceneByPhase.get("hud");
+          if (titleScene && screenById.size > 0) {
+            const steps: RemakeScreenFlow["steps"] = chain.map((scene, index) => ({
+              phase: scene.kind as RemakeScreenFlow["steps"][number]["phase"],
+              sceneId: scene.id,
+              ...(index + 1 < chain.length ? { accept: chain[index + 1]!.id } : {}),
+              ...(index > 0 ? { back: chain[index - 1]!.id } : {}),
+            }));
+            for (const finalPhase of ["victory", "defeat"] as const) {
+              const finalScene = sceneByPhase.get(finalPhase);
+              if (!finalScene) continue;
+              steps.push({
+                phase: finalPhase,
+                sceneId: finalScene.id,
+                ...(hudScene ? { accept: hudScene.id } : {}),
+                back: titleScene.id,
+              });
+            }
+            screenFlow = { start: titleScene.id, steps };
+          }
+        }
+      } catch (error) {
+        warnings.push(
+          `graphics.screens: invalid screen-flow manifest (${error instanceof Error ? error.message : String(error)}); skipped`,
+        );
+      }
+    }
   }
 
   // 3. Музыкальные треки (MIDI).
@@ -1213,6 +1331,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     tilesets: [],
     sprites,
     scenes,
+    ...(screenFlow !== undefined ? { screenFlow } : {}),
     levels,
     audio,
     logic,

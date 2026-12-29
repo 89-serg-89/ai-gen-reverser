@@ -648,7 +648,7 @@ function buildRuntimeTimeline(
       gameplay,
       levelAssets,
     });
-    const scriptInput = createGameDemoScript(game);
+    const scriptInput = createGameDemoScript(game, pack);
     const { segments, totalFrames } = buildSegments(scriptInput);
     const runtime = new GameRuntime(slice);
     const milestones: Array<{ frame: number; kind: "event" | "phase"; label: string }> = [];

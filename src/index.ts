@@ -85,6 +85,7 @@ import { analyzeRomMutabilityMarkup } from "@ai-gen-reverser/extractor/core/muta
 import { liftM68kProgram } from "@ai-gen-reverser/extractor/core/ir-lift.js";
 import { migrateSubsystems } from "@ai-gen-reverser/extractor/core/subsystem-migration.js";
 import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extractor/core/generated-rules.js";
+import { extractScreenFlow } from "@ai-gen-reverser/extractor/core/screen-flow.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -6147,6 +6148,32 @@ async function main(): Promise<void> {
         } catch (error) {
           failed = true;
           console.error(`Generate rules failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+
+        // Этап 16.1: поток экранов (титул → меню → выбор → брифинг → HUD → победа/поражение)
+        // из скрипта ввода и кадров-сцен конфига; PNG и манифест идут в Builder для сцен пака.
+        const screensConfig = context.gameConfig?.remake?.screens;
+        if (screensConfig) {
+          try {
+            const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            const screensDir = await resolveExtractedOutputPath(
+              path.join("extracted", game, "graphics", "screens"),
+            );
+            const screenResult = extractScreenFlow(rom, {
+              game,
+              config: screensConfig,
+              outputDir: screensDir,
+            });
+            console.log(
+              `Screen flow saved: workspace/${formatWorkspacePath(screenResult.manifestPath)} (${screenResult.manifest.captures.length} screen(s), ${screenResult.manifest.frames} frame(s))`,
+            );
+          } catch (error) {
+            failed = true;
+            console.error(`Screen flow failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Screen flow: remake.screens is not defined; skipped");
         }
 
         try {

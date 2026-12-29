@@ -80,6 +80,7 @@ export type RemakeOverride = z.output<typeof remakeOverrideSchema>;
 
 const assetKindSchema = z.enum([
   "title-screen",
+  "screen",
   "palette",
   "midi",
   "logic",
@@ -171,10 +172,61 @@ export const remakeNativeSceneSchema = z.object({
   captureAudio: z.boolean().default(true),
 });
 
+export const REMAKE_SCREEN_PHASES = [
+  "title",
+  "menu",
+  "select",
+  "briefing",
+  "hud",
+  "victory",
+  "defeat",
+] as const;
+export type RemakeScreenPhase = (typeof REMAKE_SCREEN_PHASES)[number];
+
+export const remakeScreenOptionSchema = z
+  .object({
+    id: identifierSchema,
+    label: z.string().min(1).max(120),
+  })
+  .strict();
+
+export const remakeScreenCaptureSchema = z
+  .object({
+    source: z.literal("emulator").default("emulator"),
+    frame: z.number().int().min(0).max(1_000_000),
+    width: z.number().int().min(8).max(1024),
+    height: z.number().int().min(8).max(1024),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/, "expected lowercase hex sha256"),
+    reference: z
+      .object({
+        frame: z.number().int().min(0).max(1_000_000),
+        minMatchRatio: z.number().min(0).max(1),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export const remakeScreenFlowStepSchema = z
+  .object({
+    phase: z.enum(REMAKE_SCREEN_PHASES),
+    sceneId: identifierSchema,
+    accept: identifierSchema.optional(),
+    back: identifierSchema.optional(),
+  })
+  .strict();
+
+export const remakeScreenFlowSchema = z
+  .object({
+    start: identifierSchema,
+    steps: z.array(remakeScreenFlowStepSchema).min(1).max(16),
+  })
+  .strict();
+
 export const remakeSceneSchema = z
   .object({
     id: identifierSchema,
-    kind: z.enum(["title", "menu", "level", "cutscene", "native"]),
+    kind: z.enum(["title", "menu", "select", "briefing", "hud", "victory", "defeat", "level", "cutscene", "native"]),
     title: z.string().min(1).optional(),
     /** Фоновая картинка сцены; у level-сцены может отсутствовать, если задан levelId. */
     background: remakeSceneBackgroundSchema.optional(),
@@ -183,6 +235,10 @@ export const remakeSceneSchema = z
     paletteId: identifierSchema.optional(),
     /** id трека из audio.tracks, который играет в сцене. */
     music: identifierSchema.optional(),
+    /** Этап 16.1: варианты выбора на экране select (подписи и стабильные id). */
+    options: z.array(remakeScreenOptionSchema).min(1).max(16).optional(),
+    /** Этап 16.1: кадр-источник и хеш, по которому сцена сверена с эталоном. */
+    capture: remakeScreenCaptureSchema.optional(),
     /** Этап 7.2: анимированные спрайты сцены. */
     sprites: z.array(remakeSceneSpriteSchema).default([]),
     /** Этап 12.4: сцена точной копии — исполнение скомпилированного ядра на HLE-железе. */
@@ -204,11 +260,25 @@ export const remakeSceneSchema = z
           message: "native scene cannot declare background, levelId or sprites",
         });
       }
+      if (scene.options || scene.capture) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["kind"],
+          message: "native scene cannot declare options or capture metadata",
+        });
+      }
     } else if (scene.native) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["native"],
         message: "only scenes with kind 'native' may declare a 'native' configuration",
+      });
+    }
+    if (scene.options && scene.kind !== "select") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["options"],
+        message: "options are only allowed on 'select' scenes",
       });
     }
   });
@@ -592,6 +662,8 @@ const remakePackBaseSchema = z.object({
   tilesets: z.array(remakeTilesetSchema).default([]),
   sprites: z.array(remakeSpriteSchema).default([]),
   scenes: z.array(remakeSceneSchema).default([]),
+  /** Этап 16.1: поток экранов пака (sceneId-переходы по accept/back). */
+  screenFlow: remakeScreenFlowSchema.optional(),
   levels: z.array(remakeLevelSchema).default([]),
   audio: remakeAudioSchema.default({}),
   logic: remakeLogicSchema.default({}),
@@ -670,6 +742,14 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
     if (scene.music !== undefined && !trackIds.has(scene.music)) {
       issues.push(`scenes[${index}].music: audio track '${scene.music}' is not declared in audio.tracks[]`);
     }
+    if (scene.options) {
+      assertUniqueIds(
+        scene.options.map((option) => option.id),
+        "option id",
+        issues,
+        `scenes[${index}].options`,
+      );
+    }
     scene.sprites.forEach((sceneSprite, spriteIndex) => {
       const sprite = spriteById.get(sceneSprite.spriteId);
       if (!sprite) {
@@ -688,6 +768,45 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
       }
     });
   });
+  if (pack.screenFlow) {
+    const sceneById = new Map(pack.scenes.map((scene) => [scene.id, scene]));
+    const flowSceneIds = new Set(pack.screenFlow.steps.map((step) => step.sceneId));
+    const flowPhases = new Set<string>();
+    assertUniqueIds(
+      pack.screenFlow.steps.map((step) => step.sceneId),
+      "screenFlow sceneId",
+      issues,
+      "screenFlow.steps",
+    );
+    if (!flowSceneIds.has(pack.screenFlow.start)) {
+      issues.push(`screenFlow.start: scene '${pack.screenFlow.start}' is not a step of screenFlow`);
+    }
+    pack.screenFlow.steps.forEach((step, index) => {
+      const label = `screenFlow.steps[${index}]`;
+      if (flowPhases.has(step.phase)) {
+        issues.push(`${label}.phase: duplicate phase '${step.phase}'`);
+      }
+      flowPhases.add(step.phase);
+      const scene = sceneById.get(step.sceneId);
+      if (!scene) {
+        issues.push(`${label}.sceneId: scene '${step.sceneId}' is not declared in scenes[]`);
+      } else if (scene.kind !== step.phase) {
+        issues.push(
+          `${label}.sceneId: scene '${step.sceneId}' has kind '${scene.kind}', expected '${step.phase}'`,
+        );
+      }
+      if (step.accept !== undefined && !flowSceneIds.has(step.accept)) {
+        issues.push(`${label}.accept: scene '${step.accept}' is not a step of screenFlow`);
+      }
+      if (step.back !== undefined && !flowSceneIds.has(step.back)) {
+        issues.push(`${label}.back: scene '${step.back}' is not a step of screenFlow`);
+      }
+    });
+    const startStep = pack.screenFlow.steps.find((step) => step.sceneId === pack.screenFlow!.start);
+    if (startStep && startStep.phase !== "title") {
+      issues.push(`screenFlow.start: flow must start at a 'title' scene, got '${startStep.phase}'`);
+    }
+  }
   pack.tilesets.forEach((tileset, index) => {
     requireAsset(tileset.asset, `tilesets[${index}].asset`);
     requirePalette(tileset.paletteId, `tilesets[${index}].paletteId`);
@@ -831,6 +950,10 @@ export type RemakeAsset = z.infer<typeof remakeAssetSchema>;
 export type RemakePalette = z.infer<typeof remakePaletteSchema>;
 export type RemakeViewport = z.infer<typeof remakeViewportSchema>;
 export type RemakeScene = z.infer<typeof remakeSceneSchema>;
+export type RemakeScreenOption = z.infer<typeof remakeScreenOptionSchema>;
+export type RemakeScreenCapture = z.infer<typeof remakeScreenCaptureSchema>;
+export type RemakeScreenFlowStep = z.infer<typeof remakeScreenFlowStepSchema>;
+export type RemakeScreenFlow = z.infer<typeof remakeScreenFlowSchema>;
 export type RemakeNativeScene = z.infer<typeof remakeNativeSceneSchema>;
 export type RemakeTileset = z.infer<typeof remakeTilesetSchema>;
 export type RemakeSprite = z.infer<typeof remakeSpriteSchema>;

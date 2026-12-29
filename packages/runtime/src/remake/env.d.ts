@@ -14,6 +14,7 @@ declare module "virtual:remake-game" {
   ): import("./game-runtime.js").GameSliceDefinition;
   export function createGameDemoScript(
     game: string,
+    pack?: import("@ai-gen-reverser/contracts/remake-pack.js").RemakePack,
   ): readonly import("./game-runtime.js").GameReplaySegment[];
 }
 

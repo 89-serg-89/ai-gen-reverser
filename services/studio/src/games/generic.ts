@@ -176,6 +176,19 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
   const gameplay = input.gameplay ?? null;
   const titleScene = findTitleScene(pack);
   const levelEntry = findLevelScene(pack, input.levelAssets ?? new Map());
+  const flowStepFor = (phase: string) => pack.screenFlow?.steps.find((step) => step.phase === phase);
+  const sceneIdForPhase = (phase: string): string | undefined =>
+    flowStepFor(phase)?.sceneId ?? pack.scenes.find((scene) => scene.kind === phase)?.id;
+  const titleSceneId = sceneIdForPhase("title") ?? titleScene?.id;
+  const menuSceneId = sceneIdForPhase("menu") ?? titleSceneId;
+  const selectSceneId = sceneIdForPhase("select");
+  const briefingSceneId = sceneIdForPhase("briefing");
+  const hudSceneId = sceneIdForPhase("hud");
+  const victorySceneId = sceneIdForPhase("victory");
+  const defeatSceneId = sceneIdForPhase("defeat");
+  const selectScene = selectSceneId ? pack.scenes.find((scene) => scene.id === selectSceneId) : undefined;
+  const screenOptions = selectScene?.options?.map((option) => ({ id: option.id, label: option.label })) ?? [];
+  const hudScene = hudSceneId ? pack.scenes.find((scene) => scene.id === hudSceneId) : undefined;
   const entities: Record<string, GameEntityDefinition> = {};
   for (const [id, entity] of Object.entries(gameplay?.entities ?? {})) {
     entities[id] = entityDefinitionFromGameplay(id, entity, pack);
@@ -197,9 +210,16 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
     game: pack.game,
     title: pack.title ?? pack.game,
     viewport: { width: pack.viewport.width, height: pack.viewport.height },
-    ...(titleScene ? { titleSceneId: titleScene.id } : {}),
-    ...(titleScene ? { menuSceneId: titleScene.id } : {}),
-    ...(titleScene ? { backgroundSceneId: titleScene.id } : {}),
+    ...(titleSceneId ? { titleSceneId } : {}),
+    ...(menuSceneId ? { menuSceneId } : {}),
+    ...(selectSceneId ? { selectSceneId } : {}),
+    ...(briefingSceneId ? { briefingSceneId } : {}),
+    ...(hudSceneId ? { hudSceneId } : {}),
+    ...(victorySceneId ? { victorySceneId } : {}),
+    ...(defeatSceneId ? { defeatSceneId } : {}),
+    ...(pack.screenFlow ? { screenFlow: pack.screenFlow } : {}),
+    ...(screenOptions.length > 0 ? { screenOptions } : {}),
+    ...(hudSceneId ?? titleSceneId ? { backgroundSceneId: hudSceneId ?? titleSceneId } : {}),
     ...(levelEntry
       ? { levelSceneId: levelEntry.scene.id, levelId: levelEntry.level.id, level: levelEntry.level }
       : {}),
@@ -210,7 +230,9 @@ export function createGenericSlice(input: CreateGameSliceInput): GameSliceDefini
     rules,
     audio: {
       ...(titleScene?.music ? { titleMusic: titleScene.music } : {}),
-      ...(levelEntry?.scene.music ? { levelMusic: levelEntry.scene.music } : {}),
+      ...((hudScene?.music ?? levelEntry?.scene.music)
+        ? { levelMusic: hudScene?.music ?? levelEntry?.scene.music }
+        : {}),
     },
   };
 }

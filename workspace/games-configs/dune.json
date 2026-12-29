@@ -233,6 +233,61 @@
   "remake": {
     "title": "Dune: The Battle for Arrakis — Remake",
     "titleMusic": "mainTheme",
+    "screens": {
+      "frames": 6000,
+      "region": "ntsc",
+      "events": [
+        { "frame": 2300, "buttons": ["start"] },
+        { "frame": 2305, "buttons": [] },
+        { "frame": 2500, "buttons": ["c"] },
+        { "frame": 2505, "buttons": [] },
+        { "frame": 4100, "buttons": ["c"] },
+        { "frame": 4105, "buttons": [] },
+        { "frame": 4250, "buttons": ["c"] },
+        { "frame": 4255, "buttons": [] },
+        { "frame": 4400, "buttons": ["c"] },
+        { "frame": 4405, "buttons": [] },
+        { "frame": 4550, "buttons": ["c"] },
+        { "frame": 4555, "buttons": [] },
+        { "frame": 4700, "buttons": ["c"] },
+        { "frame": 4705, "buttons": [] },
+        { "frame": 4850, "buttons": ["c"] },
+        { "frame": 4855, "buttons": [] },
+        { "frame": 5000, "buttons": ["c"] },
+        { "frame": 5005, "buttons": [] },
+        { "frame": 5150, "buttons": ["c"] },
+        { "frame": 5155, "buttons": [] },
+        { "frame": 5300, "buttons": ["c"] },
+        { "frame": 5305, "buttons": [] },
+        { "frame": 5450, "buttons": ["c"] },
+        { "frame": 5455, "buttons": [] },
+        { "frame": 5600, "buttons": ["c"] },
+        { "frame": 5605, "buttons": [] },
+        { "frame": 5750, "buttons": ["c"] },
+        { "frame": 5755, "buttons": [] },
+        { "frame": 5900, "buttons": ["c"] },
+        { "frame": 5905, "buttons": [] }
+      ],
+      "captures": [
+        { "id": "menu", "kind": "menu", "frame": 2000, "title": "Main menu", "reference": { "frame": 2200, "minMatchRatio": 0.99 } },
+        {
+          "id": "house-select",
+          "kind": "select",
+          "frame": 2400,
+          "title": "Select your House",
+          "options": [
+            { "id": "atreides", "label": "Atreides" },
+            { "id": "ordos", "label": "Ordos" },
+            { "id": "harkonnen", "label": "Harkonnen" }
+          ],
+          "reference": { "frame": 2400, "minMatchRatio": 0.99 }
+        },
+        { "id": "briefing", "kind": "briefing", "frame": 3000, "title": "Mentat briefing", "reference": { "frame": 3000, "minMatchRatio": 0.99 } },
+        { "id": "hud", "kind": "hud", "frame": 5900, "title": "Arrakis — Mission 1", "reference": { "frame": 5900, "minMatchRatio": 0.99 } },
+        { "id": "victory", "kind": "victory", "frame": 5300, "title": "Mission complete", "reference": { "frame": 5300, "minMatchRatio": 0.99 } },
+        { "id": "defeat", "kind": "defeat", "frame": 400, "title": "Mission failed", "reference": { "frame": 400, "minMatchRatio": 0.99 } }
+      ]
+    },
     "sceneSprites": [
       {
         "sprite": "explosion",

@@ -449,6 +449,32 @@ export interface GameRemakeConfig {
   sceneSprites?: RemakeSceneSpriteConfig[];
   /** Этап 12.4: сцена `native` (точная копия) в паке при наличии exact-core. */
   native?: GameNativeSceneConfig;
+  /** Этап 16.1: захват потока экранов встроенным эмулятором. */
+  screens?: GameRemakeScreensConfig;
+}
+
+/** Этап 16.1: событие ввода скрипта захвата экранов. */
+export interface GameRemakeScreenInputEvent {
+  frame: number;
+  buttons: Array<"up" | "down" | "left" | "right" | "a" | "b" | "c" | "start">;
+}
+
+/** Этап 16.1: описание одного экрана потока. */
+export interface GameRemakeScreenCaptureConfig {
+  id: string;
+  kind: "title" | "menu" | "select" | "briefing" | "hud" | "victory" | "defeat";
+  frame: number;
+  title?: string;
+  options?: Array<{ id: string; label: string }>;
+  reference?: { frame: number; minMatchRatio?: number };
+}
+
+/** Этап 16.1: конфиг захвата потока экранов (сцены-кадры + переходы). */
+export interface GameRemakeScreensConfig {
+  frames: number;
+  region?: "ntsc" | "pal";
+  events?: GameRemakeScreenInputEvent[];
+  captures: GameRemakeScreenCaptureConfig[];
 }
 
 /** Этап 12.4: настройки автосцены `native` (точная копия ROM в браузерном рантайме). */
