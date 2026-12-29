@@ -368,6 +368,23 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           );
           void status;
         }
+        // Этап 16.2: строка texts из редактора текстов Studio → publish → видна на Canvas.
+        await session.page.waitForSelector("#editor-texts form[data-edit-type='text-value']", {
+          state: "attached",
+        });
+        const textForm = session.page.locator(
+          "#editor-texts form[data-edit-type='text-value'][data-text-id='text_0x0e0000']",
+        );
+        await textForm.locator('textarea[name="text"]').fill("DUNE DUNE");
+        await textForm.locator('button[type="submit"]').click();
+        await session.page.waitForFunction(
+          () => {
+            const node = document.querySelector("[data-studio-status]");
+            return Boolean(node && String(node.textContent).includes("layer:studio-text"));
+          },
+          undefined,
+          { timeout: 15000 },
+        );
         const revisionResponse = await fetch(`${studioServer.url}/studio/dune/api/revision`);
         expect(revisionResponse.status).toBe(200);
         const revisionAfter = (await revisionResponse.json()) as { revision: string };
@@ -424,6 +441,13 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         ];
         expect(spriteColors).not.toContainEqual(pixels.oldTopLeft);
         expect(spriteColors).toContainEqual(pixels.newInner);
+        // Текст «DUNE DUNE» (9 символов × 8px advance) занимает x=16..87, y=100..107; пиксель (60,104) белый.
+        const textPixel = await session.page.evaluate(() => {
+          const canvas = document.getElementById("screen") as HTMLCanvasElement;
+          const context = canvas.getContext("2d")!;
+          return Array.from(context.getImageData(60, 104, 1, 1).data);
+        });
+        expect(textPixel).toEqual([255, 255, 255, 255]);
         expectCleanReport(session.snapshotReport());
       } finally {
         await session.close();

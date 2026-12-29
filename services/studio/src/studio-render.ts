@@ -153,6 +153,7 @@ ${assetHtml || '<p class="muted">Нет ассетов</p>'}
 <h3>Данные</h3>
 <ul>
 <li><a href="#editor-palettes">Палитры (${data.palettes.length})</a></li>
+<li><a href="#editor-texts">Тексты (${data.texts.length})</a></li>
 <li><a href="#editor-sprites">Спрайты (${data.sprites.length})</a></li>
 <li><a href="#editor-levels">Уровни (${data.levels.length})</a></li>
 <li><a href="#editor-sound">Звук (${data.sound.tracks.length} треков, ${data.sound.sfx.length} SFX)</a></li>
@@ -191,6 +192,36 @@ ${lines}
     })
     .join("");
   return `<section class="panel" id="editor-palettes" data-editor="palette"><h2>Редактор палитр</h2><p class="muted">Цвета палитр меняются слоем Project data; Base Pack не изменяется.</p><div class="grid">${cards}</div></section>`;
+}
+
+function renderTextsEditor(snapshot: StudioWorkspaceSnapshot): string {
+  const { fonts, texts } = snapshot.tree.data;
+  if (texts.length === 0) {
+    return `<section class="panel" id="editor-texts" data-editor="text"><h2>Редактор текстов</h2><p class="muted">Таблица texts пуста (нужен <code>remake.texts</code> и повторный <code>extract-all</code>).</p></section>`;
+  }
+  const fontInfo = fonts
+    .map(
+      (font) =>
+        `<li><span class="mono">${escapeHtml(font.id)}</span> · ${font.width}×${font.height} · glyphs ${font.glyphCount} (firstChar ${font.firstChar}) · advance ${font.advance} · lineHeight ${font.lineHeight} · <span class="mono">${escapeHtml(font.asset)}</span></li>`,
+    )
+    .join("");
+  const cards = texts
+    .map(
+      (entry) => `<article class="card" id="text-${attr(entry.id)}">
+<h3 class="mono">${escapeHtml(entry.id)} <span class="muted">${escapeHtml(entry.address ?? "")}</span></h3>
+<img class="preview small" src="${attr(entry.previewUrl)}" data-hot-preview data-base-url="${attr(entry.previewUrl)}" alt="text ${attr(entry.id)}">
+<form class="inline-form" data-edit-type="text-value" data-text-id="${attr(entry.id)}">
+<label class="field">text <textarea name="text" rows="2" style="min-width:260px">${escapeHtml(entry.text)}</textarea></label>
+<button class="button small" type="submit">Сохранить текст</button>
+</form>
+</article>`,
+    )
+    .join("");
+  return `<section class="panel" id="editor-texts" data-editor="text"><h2>Редактор текстов</h2>
+<p class="muted">Строки таблицы <code>texts</code> (ID + исходный адрес ROM + текст) правятся слоем Project <code>data</code>; рендер — шрифтом игры (<code>fonts[]</code>), Base Pack не изменяется.</p>
+${fontInfo ? `<p class="muted">Шрифт игры:</p><ul>${fontInfo}</ul>` : '<p class="muted">Шрифт игры не задан.</p>'}
+<div class="grid">${cards}</div>
+</section>`;
 }
 
 function renderSpriteEditor(snapshot: StudioWorkspaceSnapshot): string {
@@ -646,6 +677,7 @@ export function renderStudioPage(params: StudioPageParams): string {
 <nav>
 <a href="#panel-preview">Предпросмотр</a>
 <a href="#editor-palettes">Палитры</a>
+<a href="#editor-texts">Тексты</a>
 <a href="#editor-sprites">Спрайты</a>
 <a href="#editor-levels">Уровни</a>
 <a href="#editor-sound">Звук</a>
@@ -665,6 +697,7 @@ ${renderTree(snapshot)}
 <main class="panels">
 ${renderPreviewPanel(snapshot)}
 ${renderPaletteEditor(snapshot)}
+${renderTextsEditor(snapshot)}
 ${renderSpriteEditor(snapshot)}
 ${renderLevelEditor(snapshot)}
 ${renderSoundEditor(snapshot)}

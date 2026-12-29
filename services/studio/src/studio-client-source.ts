@@ -167,6 +167,14 @@ export const STUDIO_CLIENT_JS = `(function () {
         durationSeconds: duration === undefined ? null : duration,
       };
     }
+    if (type === "text-value") {
+      var textValue = stringValue(form, "text");
+      return {
+        type: type,
+        textId: dataset.textId,
+        text: textValue === undefined ? "" : textValue,
+      };
+    }
     return null;
   }
 

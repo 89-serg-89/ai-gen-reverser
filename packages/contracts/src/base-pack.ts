@@ -514,6 +514,8 @@ const basePackBaseSchema = z
     for (const level of pack.remake.levels) knownIds.add(`level:${level.id}`);
     for (const sprite of pack.remake.sprites) knownIds.add(`sprite:${sprite.id}`);
     for (const palette of pack.remake.palettes) knownIds.add(`palette:${palette.id}`);
+    for (const font of pack.remake.fonts ?? []) knownIds.add(`font:${font.id}`);
+    for (const text of pack.remake.texts ?? []) knownIds.add(`text:${text.id}`);
     for (const tileset of pack.remake.tilesets) knownIds.add(`tileset:${tileset.id}`);
     for (const track of pack.remake.audio.tracks) knownIds.add(`track:${track.id}`);
     for (const sfx of pack.remake.audio.sfx) knownIds.add(`sfx:${sfx.id}`);

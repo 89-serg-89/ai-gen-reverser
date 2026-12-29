@@ -574,6 +574,15 @@ export function assembleRemakePack(options: AssembleRemakePackOptions): Assemble
         return makePackArrayAdapter(pack.sprites, value, targetId);
       case "palette":
         return makePackArrayAdapter(pack.palettes, value, targetId);
+      case "text": {
+        // Этап 16.2: строки таблицы texts редактируются слоем data (targetId text:<id>).
+        if (!pack.texts) throw new RemakeAssemblyError(`Unknown data target '${targetId}': texts[] is empty`);
+        return makePackArrayAdapter(pack.texts, value, targetId);
+      }
+      case "font": {
+        if (!pack.fonts) throw new RemakeAssemblyError(`Unknown data target '${targetId}': fonts[] is empty`);
+        return makePackArrayAdapter(pack.fonts, value, targetId);
+      }
       case "tileset":
         return makePackArrayAdapter(pack.tilesets, value, targetId);
       case "track":

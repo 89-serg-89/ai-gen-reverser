@@ -288,6 +288,47 @@
         { "id": "defeat", "kind": "defeat", "frame": 400, "title": "Mission failed", "reference": { "frame": 400, "minMatchRatio": 0.99 } }
       ]
     },
+    "texts": {
+      "font": {
+        "source": "vdp",
+        "frame": 2200,
+        "tileBase": "0x0480",
+        "firstChar": 32,
+        "glyphCount": 95,
+        "width": 8,
+        "height": 8,
+        "advance": 8,
+        "lineHeight": 8,
+        "paletteLine": 2
+      },
+      "strings": { "minLength": 4, "maxLength": 512, "maxStrings": 512 },
+      "overlays": [
+        {
+          "sceneId": "menu",
+          "textAddress": "0x0173FC",
+          "x": 112,
+          "y": 196,
+          "clear": { "x": 104, "y": 195, "width": 128, "height": 10, "color": "#000000" },
+          "description": "Main menu: START GAME"
+        },
+        {
+          "sceneId": "menu",
+          "textAddress": "0x017407",
+          "x": 112,
+          "y": 204,
+          "clear": { "x": 104, "y": 203, "width": 128, "height": 10, "color": "#000000" },
+          "description": "Main menu: OPTIONS"
+        },
+        {
+          "sceneId": "menu",
+          "textAddress": "0x01740F",
+          "x": 112,
+          "y": 212,
+          "clear": { "x": 104, "y": 211, "width": 128, "height": 10, "color": "#000000" },
+          "description": "Main menu: TUTORIAL"
+        }
+      ]
+    },
     "sceneSprites": [
       {
         "sprite": "explosion",

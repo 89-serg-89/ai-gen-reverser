@@ -448,6 +448,11 @@ const studioEditSchema = z.discriminatedUnion("type", [
     trackId: z.string().min(1).max(128),
     durationSeconds: z.number().nonnegative().max(86400).nullable(),
   }),
+  z.object({
+    type: z.literal("text-value"),
+    textId: z.string().min(1).max(128),
+    text: z.string().max(2048),
+  }),
 ]);
 
 const server = new McpServer(

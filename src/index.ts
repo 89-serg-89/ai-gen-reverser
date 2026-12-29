@@ -86,6 +86,7 @@ import { liftM68kProgram } from "@ai-gen-reverser/extractor/core/ir-lift.js";
 import { migrateSubsystems } from "@ai-gen-reverser/extractor/core/subsystem-migration.js";
 import { generateRules, isGeneratedGameplayAsset } from "@ai-gen-reverser/extractor/core/generated-rules.js";
 import { extractScreenFlow } from "@ai-gen-reverser/extractor/core/screen-flow.js";
+import { extractTexts } from "@ai-gen-reverser/extractor/core/texts.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -6174,6 +6175,33 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Screen flow: remake.screens is not defined; skipped");
+        }
+
+        // Этап 16.2: строки ROM + глифы шрифта игры в extracted/<game>/texts/
+        // (texts.json + font.json); Builder переносит их в pack.texts/fonts и сцены.
+        const textsConfig = context.gameConfig?.remake?.texts;
+        if (textsConfig) {
+          try {
+            const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            const textsDir = await resolveExtractedOutputPath(
+              path.join("extracted", game, "texts"),
+            );
+            const textsResult = extractTexts(rom, {
+              game,
+              config: textsConfig,
+              outputDir: textsDir,
+            });
+            console.log(
+              `Texts saved: workspace/${formatWorkspacePath(textsResult.manifestPath)} (${textsResult.manifest.strings.length} string(s), font '${textsResult.manifest.font.id}' ${textsResult.manifest.font.width}x${textsResult.manifest.font.height}, ${textsResult.manifest.overlays.length} overlay(s))`,
+            );
+            for (const warning of textsResult.manifest.warnings) console.log(`Warning: ${warning}`);
+          } catch (error) {
+            failed = true;
+            console.error(`Texts extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Texts: remake.texts is not defined; skipped");
         }
 
         try {

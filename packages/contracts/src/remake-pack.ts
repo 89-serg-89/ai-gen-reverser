@@ -4,6 +4,12 @@
 import { z } from "zod";
 import { remakeModsSchema } from "./mods.js";
 import {
+  remakeFontMetadataSchema,
+  textClearRectSchema,
+  TEXTS_MAX_STRINGS,
+  TEXTS_MAX_TEXT_LENGTH,
+} from "./texts.js";
+import {
   functionContractSchema,
   matchFunctionTarget,
 } from "./function-contracts.js";
@@ -81,6 +87,7 @@ export type RemakeOverride = z.output<typeof remakeOverrideSchema>;
 const assetKindSchema = z.enum([
   "title-screen",
   "screen",
+  "font",
   "palette",
   "midi",
   "logic",
@@ -223,6 +230,36 @@ export const remakeScreenFlowSchema = z
   })
   .strict();
 
+/** Этап 16.2: шрифт игры в паке — метаданные + JSON-ассет глифов. */
+export const remakeFontSchema = z
+  .object({
+    ...remakeFontMetadataSchema.shape,
+    asset: assetPathSchema,
+  })
+  .strict();
+
+/** Этап 16.2: строка текста (ID, исходный адрес ROM и редактируемый текст). */
+export const remakeTextSchema = z
+  .object({
+    id: identifierSchema,
+    address: hexAddressSchema.optional(),
+    text: z.string().max(TEXTS_MAX_TEXT_LENGTH),
+  })
+  .strict();
+
+/** Этап 16.2: размещение строки texts[] на сцене шрифтом игры. */
+export const remakeSceneTextSchema = z
+  .object({
+    textId: identifierSchema,
+    fontId: identifierSchema.optional(),
+    x: z.number().int().min(-4096).max(4096),
+    y: z.number().int().min(-4096).max(4096),
+    uppercase: z.boolean().default(false),
+    wrapWidth: z.number().int().min(8).max(4096).optional(),
+    clear: textClearRectSchema.optional(),
+  })
+  .strict();
+
 export const remakeSceneSchema = z
   .object({
     id: identifierSchema,
@@ -237,6 +274,8 @@ export const remakeSceneSchema = z
     music: identifierSchema.optional(),
     /** Этап 16.1: варианты выбора на экране select (подписи и стабильные id). */
     options: z.array(remakeScreenOptionSchema).min(1).max(16).optional(),
+    /** Этап 16.2: текстовые строки из texts[] поверх фона сцены шрифтом игры. */
+    texts: z.array(remakeSceneTextSchema).max(32).optional(),
     /** Этап 16.1: кадр-источник и хеш, по которому сцена сверена с эталоном. */
     capture: remakeScreenCaptureSchema.optional(),
     /** Этап 7.2: анимированные спрайты сцены. */
@@ -260,11 +299,11 @@ export const remakeSceneSchema = z
           message: "native scene cannot declare background, levelId or sprites",
         });
       }
-      if (scene.options || scene.capture) {
+      if (scene.options || scene.capture || (scene.texts && scene.texts.length > 0)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["kind"],
-          message: "native scene cannot declare options or capture metadata",
+          message: "native scene cannot declare options, capture metadata or text overlays",
         });
       }
     } else if (scene.native) {
@@ -659,6 +698,10 @@ const remakePackBaseSchema = z.object({
   title: z.string().min(1).optional(),
   viewport: remakeViewportSchema.default({ ...DEFAULT_REMAKE_VIEWPORT }),
   palettes: z.array(remakePaletteSchema).default([]),
+  /** Этап 16.2: шрифты игры (глифы в JSON-ассетах). */
+  fonts: z.array(remakeFontSchema).max(16).optional(),
+  /** Этап 16.2: редактируемая таблица строк (ID + исходный адрес + текст). */
+  texts: z.array(remakeTextSchema).max(TEXTS_MAX_STRINGS).optional(),
   tilesets: z.array(remakeTilesetSchema).default([]),
   sprites: z.array(remakeSpriteSchema).default([]),
   scenes: z.array(remakeSceneSchema).default([]),
@@ -695,6 +738,17 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   const issues: string[] = [];
   assertUniqueIds(pack.assets.map((asset) => asset.path), "asset path", issues, "assets");
   assertUniqueIds(pack.palettes.map((palette) => palette.id), "palette id", issues, "palettes");
+  if (pack.fonts) {
+    assertUniqueIds(pack.fonts.map((font) => font.id), "font id", issues, "fonts");
+    pack.fonts.forEach((font, index) => {
+      if (font.firstChar + font.glyphCount > 0x10000) {
+        issues.push(`fonts[${index}].glyphCount: firstChar + glyphCount exceeds Unicode BMP range`);
+      }
+    });
+  }
+  if (pack.texts) {
+    assertUniqueIds(pack.texts.map((text) => text.id), "text id", issues, "texts");
+  }
   assertUniqueIds(pack.scenes.map((scene) => scene.id), "scene id", issues, "scenes");
   assertUniqueIds(pack.tilesets.map((tileset) => tileset.id), "tileset id", issues, "tilesets");
   assertUniqueIds(pack.sprites.map((sprite) => sprite.id), "sprite id", issues, "sprites");
@@ -704,6 +758,8 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
   assertUniqueIds(pack.audio.patches.map((event) => event.id), "audio patch id", issues, "audio.patches");
 
   const assetPaths = new Set(pack.assets.map((asset) => asset.path));
+  const fontIds = new Set((pack.fonts ?? []).map((font) => font.id));
+  const textIds = new Set((pack.texts ?? []).map((text) => text.id));
   const paletteIds = new Set(pack.palettes.map((palette) => palette.id));
   const trackIds = new Set(pack.audio.tracks.map((track) => track.id));
   const sfxIds = new Set(pack.audio.sfx.map((event) => event.id));
@@ -741,6 +797,26 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
     requirePalette(scene.paletteId, `scenes[${index}].paletteId`);
     if (scene.music !== undefined && !trackIds.has(scene.music)) {
       issues.push(`scenes[${index}].music: audio track '${scene.music}' is not declared in audio.tracks[]`);
+    }
+    if (scene.texts) {
+      scene.texts.forEach((overlay, overlayIndex) => {
+        if (!textIds.has(overlay.textId)) {
+          issues.push(
+            `scenes[${index}].texts[${overlayIndex}].textId: text '${overlay.textId}' is not declared in texts[]`,
+          );
+        }
+        if (overlay.fontId !== undefined) {
+          if (!fontIds.has(overlay.fontId)) {
+            issues.push(
+              `scenes[${index}].texts[${overlayIndex}].fontId: font '${overlay.fontId}' is not declared in fonts[]`,
+            );
+          }
+        } else if ((pack.fonts ?? []).length === 0) {
+          issues.push(
+            `scenes[${index}].texts[${overlayIndex}].fontId: scene texts require a font in fonts[]`,
+          );
+        }
+      });
     }
     if (scene.options) {
       assertUniqueIds(
@@ -807,6 +883,9 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
       issues.push(`screenFlow.start: flow must start at a 'title' scene, got '${startStep.phase}'`);
     }
   }
+  (pack.fonts ?? []).forEach((font, index) => {
+    requireAsset(font.asset, `fonts[${index}].asset`);
+  });
   pack.tilesets.forEach((tileset, index) => {
     requireAsset(tileset.asset, `tilesets[${index}].asset`);
     requirePalette(tileset.paletteId, `tilesets[${index}].paletteId`);
@@ -948,6 +1027,9 @@ export const remakePackSchema = remakePackBaseSchema.superRefine((pack, ctx) => 
 
 export type RemakeAsset = z.infer<typeof remakeAssetSchema>;
 export type RemakePalette = z.infer<typeof remakePaletteSchema>;
+export type RemakeFont = z.infer<typeof remakeFontSchema>;
+export type RemakeText = z.infer<typeof remakeTextSchema>;
+export type RemakeSceneText = z.infer<typeof remakeSceneTextSchema>;
 export type RemakeViewport = z.infer<typeof remakeViewportSchema>;
 export type RemakeScene = z.infer<typeof remakeSceneSchema>;
 export type RemakeScreenOption = z.infer<typeof remakeScreenOptionSchema>;

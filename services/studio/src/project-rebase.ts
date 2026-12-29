@@ -368,6 +368,14 @@ function resolveDataTargetForRebase(
       return existsInList(pack.sprites) ? { resolvedId: targetId } : undefined;
     case "palette":
       return existsInList(pack.palettes) ? { resolvedId: targetId } : undefined;
+    case "text":
+      return (pack.texts ?? []).some((text) => text.id === value)
+        ? { resolvedId: targetId }
+        : undefined;
+    case "font":
+      return (pack.fonts ?? []).some((font) => font.id === value)
+        ? { resolvedId: targetId }
+        : undefined;
     case "tileset":
       return existsInList(pack.tilesets) ? { resolvedId: targetId } : undefined;
     case "track":

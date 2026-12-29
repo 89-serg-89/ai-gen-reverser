@@ -451,6 +451,46 @@ export interface GameRemakeConfig {
   native?: GameNativeSceneConfig;
   /** Этап 16.1: захват потока экранов встроенным эмулятором. */
   screens?: GameRemakeScreensConfig;
+  /** Этап 16.2: извлечение строк и шрифта игры (тексты + глифы + размещения на сценах). */
+  texts?: GameRemakeTextsConfig;
+}
+
+/** Этап 16.2: источник шрифта игры (ROM-тайлы или VRAM-тайлы из кадра эмулятора). */
+export interface GameRemakeTextsFontConfig {
+  source: "rom" | "vdp";
+  address?: string | number;
+  frame?: number;
+  region?: "ntsc" | "pal";
+  tileBase?: string | number;
+  firstChar?: number;
+  glyphCount?: number;
+  width?: number;
+  height?: number;
+  bitDepth?: 1 | 4;
+  advance?: number;
+  lineHeight?: number;
+  paletteLine?: number;
+  palette?: string[];
+}
+
+export interface GameRemakeTextsConfig {
+  font: GameRemakeTextsFontConfig;
+  strings?: {
+    minLength?: number;
+    maxLength?: number;
+    maxStrings?: number;
+    includeAddresses?: string[];
+  };
+  overlays?: Array<{
+    sceneId: string;
+    textAddress: string;
+    x: number;
+    y: number;
+    uppercase?: boolean;
+    wrapWidth?: number;
+    clear?: { x: number; y: number; width: number; height: number; color: string };
+    description?: string;
+  }>;
 }
 
 /** Этап 16.1: событие ввода скрипта захвата экранов. */

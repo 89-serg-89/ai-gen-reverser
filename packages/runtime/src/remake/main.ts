@@ -47,6 +47,8 @@ import {
 } from "./game-runtime.js";
 import { drawRuntimeEntities, drawRuntimeProjectiles } from "./entity-renderer.js";
 import { drawHudOverlay } from "./overlay.js";
+import { drawSceneTexts } from "./font-renderer.js";
+import { parseRemakeFontAssetJson, type RemakeFontAsset } from "@ai-gen-reverser/contracts/texts.js";
 import {
   createPresentationBindings,
   resolveLevelPaletteOverride,
@@ -252,6 +254,18 @@ async function boot(): Promise<void> {
     }
     spriteAtlases.set(sprite.id, atlas);
     spriteImages.set(sprite.id, await loadImage(imageUrl));
+  }
+
+  // Этап 16.2: шрифты текстов (JSON-ассеты из пака).
+  const fontAssets = new Map<string, RemakeFontAsset>();
+  for (const font of pack.fonts ?? []) {
+    const fontUrl = store.resolve(font.asset);
+    if (!fontUrl) throw new Error(`Не найден ассет шрифта '${font.id}'`);
+    const parsedFont = parseRemakeFontAssetJson(await loadTextAsset(fontUrl));
+    if (parsedFont.id !== font.id) {
+      throw new Error(`Ассет шрифта '${font.id}' содержит id '${parsedFont.id}'`);
+    }
+    fontAssets.set(font.id, parsedFont);
   }
 
   // Спрайты сцен (7.2 + 13.2): sprite bindings применяются к spriteId при отображении;
@@ -673,6 +687,10 @@ async function boot(): Promise<void> {
       drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
       drawRuntimeProjectiles(drawContext, game.projectiles, game.camera);
     }
+    if (levelSceneId !== undefined) {
+      const rawLevelScene = pack.scenes.find((scene) => scene.id === levelSceneId);
+      if (rawLevelScene) drawSceneTexts(drawContext, pack, rawLevelScene, fontAssets);
+    }
   };
 
   const render = () => {
@@ -693,6 +711,7 @@ async function boot(): Promise<void> {
         (assetPath) => images.get(assetPath),
         spriteRuntimeFor(scene).handles,
       );
+      drawSceneTexts(drawContext, pack, scene, fontAssets);
     } else if (phase === "victory" && victoryDisplayScene) {
       drawSceneWithSprites(
         drawContext,
@@ -701,6 +720,7 @@ async function boot(): Promise<void> {
         (assetPath) => images.get(assetPath),
         spriteRuntimeFor(victoryDisplayScene).handles,
       );
+      drawSceneTexts(drawContext, pack, victoryDisplayScene, fontAssets);
     } else if (phase === "gameOver" && defeatDisplayScene) {
       drawSceneWithSprites(
         drawContext,
@@ -709,6 +729,7 @@ async function boot(): Promise<void> {
         (assetPath) => images.get(assetPath),
         spriteRuntimeFor(defeatDisplayScene).handles,
       );
+      drawSceneTexts(drawContext, pack, defeatDisplayScene, fontAssets);
     } else {
       drawLevelScene(phase);
     }

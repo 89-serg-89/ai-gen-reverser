@@ -21,6 +21,11 @@ import {
 } from "@ai-gen-reverser/contracts/exact-core.js";
 import { parseScreenFlowManifestJson, type ScreenFlowCaptureManifest } from "@ai-gen-reverser/contracts/screen-flow.js";
 import {
+  parseRemakeFontAssetJson,
+  parseTextsManifestJson,
+  type TextsManifestOverlay,
+} from "@ai-gen-reverser/contracts/texts.js";
+import {
   checkProjectBase,
   createProjectForBase,
   parseProject,
@@ -43,11 +48,13 @@ import {
   type LevelAsset,
   type RemakeAsset,
   type RemakeAudio,
+  type RemakeFont,
   type RemakeLevel,
   type RemakeLogic,
   type RemakePack,
   type RemakePalette,
   type RemakeScene,
+  type RemakeText,
   type RemakeSceneSprite,
   type RemakeSprite,
   type SpriteAtlas,
@@ -424,7 +431,16 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
 
   const copyAsset = async (
     sourcePath: string,
-    category: "graphics" | "sounds" | "logic" | "levels" | "sprites" | "tilesets" | "gameplay" | "other",
+    category:
+      | "graphics"
+      | "sounds"
+      | "logic"
+      | "levels"
+      | "sprites"
+      | "tilesets"
+      | "gameplay"
+      | "texts"
+      | "other",
     kind: RemakeAsset["kind"],
     mediaType: RemakeAsset["mediaType"],
     label: string,
@@ -656,6 +672,87 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
       } catch (error) {
         warnings.push(
           `graphics.screens: invalid screen-flow manifest (${error instanceof Error ? error.message : String(error)}); skipped`,
+        );
+      }
+    }
+  }
+
+  // 2.6. Этап 16.2: тексты и шрифт игры (texts.json + font.json) → pack.texts/fonts и оверлеи сцен.
+  const fonts: RemakeFont[] = [];
+  const texts: RemakeText[] = [];
+  const pendingTextOverlays: TextsManifestOverlay[] = [];
+  const textsManifestRel = `extracted/${game}/texts/texts.json`;
+  if (fs.existsSync(path.join(gameDirAbs, "texts", "texts.json"))) {
+    const textsBuffer = await readExtractedSource(textsManifestRel, "texts.manifest");
+    if (textsBuffer) {
+      try {
+        const manifest = parseTextsManifestJson(textsBuffer.toString("utf-8"));
+        if (manifest.game !== game) {
+          warnings.push(
+            `texts: manifest game '${manifest.game}' does not match game '${game}'; skipped`,
+          );
+        } else {
+          const fontRel = `extracted/${game}/${manifest.font.asset}`;
+          const fontBuffer = await readExtractedSource(fontRel, "texts.font");
+          if (!fontBuffer) {
+            warnings.push(`texts: font asset '${manifest.font.asset}' is missing; skipped`);
+          } else {
+            const fontAsset = parseRemakeFontAssetJson(fontBuffer.toString("utf-8"));
+            if (fontAsset.id !== manifest.font.id) {
+              throw new Error(
+                `font asset id '${fontAsset.id}' does not match manifest font id '${manifest.font.id}'`,
+              );
+            }
+            for (const field of [
+              "width",
+              "height",
+              "firstChar",
+              "glyphCount",
+              "advance",
+              "lineHeight",
+            ] as const) {
+              if (fontAsset[field] !== manifest.font[field]) {
+                throw new Error(
+                  `font asset ${field} ${fontAsset[field]} does not match manifest ${manifest.font[field]}`,
+                );
+              }
+            }
+            const copied = await copyAsset(
+              fontRel,
+              "texts",
+              "font",
+              "application/json",
+              "texts.font",
+              "font.json",
+            );
+            if (copied) {
+              fonts.push({
+                id: manifest.font.id,
+                asset: copied.path,
+                width: manifest.font.width,
+                height: manifest.font.height,
+                firstChar: manifest.font.firstChar,
+                glyphCount: manifest.font.glyphCount,
+                advance: manifest.font.advance,
+                lineHeight: manifest.font.lineHeight,
+              });
+              for (const entry of manifest.strings) {
+                texts.push({
+                  id: entry.id,
+                  address: entry.address,
+                  text: entry.text,
+                });
+              }
+              for (const overlay of manifest.overlays) {
+                pendingTextOverlays.push(overlay);
+              }
+              for (const warning of manifest.warnings) warnings.push(`texts: ${warning}`);
+            }
+          }
+        }
+      } catch (error) {
+        warnings.push(
+          `texts: invalid texts manifest or font asset (${error instanceof Error ? error.message : String(error)}); skipped`,
         );
       }
     }
@@ -1318,6 +1415,32 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     }
   }
 
+  // Этап 16.2: оверлеи текста применяются после создания всех сцен (включая уровни/native).
+  for (const overlay of pendingTextOverlays) {
+    const scene = scenes.find((candidate) => candidate.id === overlay.sceneId);
+    if (!scene) {
+      warnings.push(
+        `texts: overlay scene '${overlay.sceneId}' not found in pack scenes; overlay skipped`,
+      );
+      continue;
+    }
+    if (scene.kind === "native") {
+      warnings.push(
+        `texts: overlay scene '${overlay.sceneId}' is a native scene; overlay skipped`,
+      );
+      continue;
+    }
+    scene.texts = scene.texts ?? [];
+    scene.texts.push({
+      textId: overlay.textId,
+      x: overlay.x,
+      y: overlay.y,
+      uppercase: overlay.uppercase,
+      ...(overlay.wrapWidth !== undefined ? { wrapWidth: overlay.wrapWidth } : {}),
+      ...(overlay.clear !== undefined ? { clear: { ...overlay.clear } } : {}),
+    });
+  }
+
   const packInput: RemakePack = {
     schemaVersion: REMAKE_PACK_SCHEMA_VERSION,
     game,
@@ -1328,6 +1451,8 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
         : {}),
     viewport: { width: viewportWidth, height: viewportHeight },
     palettes,
+    ...(fonts.length > 0 ? { fonts } : {}),
+    ...(texts.length > 0 ? { texts } : {}),
     tilesets: [],
     sprites,
     scenes,

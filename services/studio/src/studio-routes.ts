@@ -50,6 +50,7 @@ import {
   readStudioRevision,
   renderStudioLevelPreviewPng,
   renderStudioPalettePreviewPng,
+  renderStudioTextPreviewPng,
   resolveStudioGameDir,
   saveStudioProject,
 } from "./studio-workspace.js";
@@ -761,7 +762,7 @@ async function handleStudioPreview(
   rest: string[],
   url: URL,
 ): Promise<void> {
-  if (rest[0] !== "level" && rest[0] !== "palette") {
+  if (rest[0] !== "level" && rest[0] !== "palette" && rest[0] !== "text") {
     sendErrorHtml(req, res, 404, "Studio preview not found", STUDIO_CSP);
     return;
   }
@@ -779,6 +780,11 @@ async function handleStudioPreview(
       return;
     }
     const png = await renderStudioLevelPreviewPng(workspace, id, timeMs);
+    sendBuffer(req, res, 200, { "Content-Type": "image/png", "Cache-Control": "no-store" }, png);
+    return;
+  }
+  if (rest[0] === "text") {
+    const png = await renderStudioTextPreviewPng(workspace, id);
     sendBuffer(req, res, 200, { "Content-Type": "image/png", "Cache-Control": "no-store" }, png);
     return;
   }

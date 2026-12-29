@@ -36,6 +36,7 @@ node scripts/build-web.mjs sonic
 | `tilesets` | `[]` | тайлсеты/тайлмапы уровней (7.3) |
 | `sprites` | `[{ id, asset (PNG), metadata (JSON атласа), width, height, animations[], paletteId? }]` (7.2) | — |
 | `scenes` | заглавный экран `{ id: "title", kind: "title", background: { type: "image", asset, width, height }, paletteId?, music?, sprites: [...] }`; `sprites[]` — размещения анимированных спрайтов (7.2) | меню/уровни/катсцены |
+| `fonts`, `texts` | `fonts: [{ id, asset, width, height, firstChar, glyphCount, advance, lineHeight }]`, `texts: [{ id, address?, text }]`, `scenes[].texts: [{ textId, fontId?, x, y, uppercase, wrapWidth?, clear? }]` (16.2; подробности — [texts.md](texts.md)) | рендер текста шрифтом игры (`font-renderer.ts`) |
 | `levels` | `[{ id, sceneId?, title, width, height, asset }]` (7.3: JSON-ассет уровня: тайлы, слои, коллизии, палитровые циклы, HUD) | — |
 | `audio` | `{ tracks: [{ id, asset, format: "midi"\|"wav"\|"soundbank", ... }], sfx: [{ id, asset, format? }], patches: [{ id, asset, format? }], soundBank?: asset }`; `soundBank` — ассет `assets/sounds/sound_bank.json` (7.4), `sfx`/`patches` ссылаются на него | — |
 | `logic` | функции из `manifest.logic.functions` + `callGraph?`; 7.5: `program?` (JSON исполняемой модели), `gameplay?` (JSON данных игры) | игровой цикл (7.6) |
@@ -51,7 +52,8 @@ node scripts/build-web.mjs sonic
 - `sprite-runtime.ts` (7.2) — `createSceneSpriteRuntime` (атласы + изображения + состояния анимаций), `advanceSceneSprites`/`advanceSpriteAnimation` (детерминированный шаг: loop по модулю, non-loop держит последний кадр), `resolveSpriteAnimationFrame`, `sortSceneSprites` (слой → zIndex → порядок), `drawSceneWithSprites` (чёрный фон → слой `back` → фоновая картинка → слой `front`; frame-подпрямоугольник атласа, origin, hflip/vflip через Canvas-трансформации), `drawSceneSprites` (только спрайты поверх готового фона), `computeSpriteHitboxScreenRect`.
 - `level-renderer.ts` (7.3) — `renderLevelFrame` (детерминированный RGBA-рендер тайлового уровня: слои `background → foreground → hud`, камера/параллакс/автопрокрутка/wrap, flips/палитровые линии/прозрачный 0), `decodeLevelTiles`, `applyPaletteCycles`.
 - `level-runtime.ts` (7.3) — `createLevelRuntime`, `advanceLevelRuntime` (время + камера по маске ввода, clamp к границам уровня), `setLevelCamera`, `clampLevelCamera`, `renderLevelRuntime`, API коллизий `isSolidLevelTile`/`isSolidLevelPixel`/`levelRectCollides`/`moveLevelRect` (шаг ≤1 px, раздельные оси).
-- `main.ts` + `index.html` — загрузка встроенного пака, атласов и уровней (JSON/PNG из data URL), отрисовка сцены со спрайтами (или level-сцены через offscreen canvas), HUD-строка статуса (игра/сцена/уровень/камера/спрайты/шаги/ввод), ошибки показываются в `#error`.
+- `font-renderer.ts` (16.2) — рендер текста глифами шрифта игры (4bpp-тайлы + палитра): `drawRemakeText`/`drawSceneTexts` (пиксели через `fillRect`, `uppercase`, перенос `wrapWidth`, `clear`), `rasterizeRemakeText` (RGBA для Studio-превью/тестов).
+- `main.ts` + `index.html` — загрузка встроенного пака, атласов, уровней и шрифтов (JSON/PNG из data URL), отрисовка сцены со спрайтами и текстовыми оверлеями `scenes[].texts` (или level-сцены через offscreen canvas), HUD-строка статуса (игра/сцена/уровень/камера/спрайты/шаги/ввод), ошибки показываются в `#error`.
 
 ## Конфиг игры
 
@@ -61,7 +63,11 @@ node scripts/build-web.mjs sonic
 "remake": {
   "title": "Dune: The Battle for Arrakis — Remake",
   "titleMusic": "mainTheme",
-  "viewport": { "width": 320, "height": 224 }
+  "viewport": { "width": 320, "height": 224 },
+  "texts": {
+    "font": { "source": "vdp", "frame": 2200, "tileBase": "0x0480", "firstChar": 32, "glyphCount": 95 },
+    "overlays": [{ "sceneId": "menu", "textAddress": "0x0173FC", "x": 112, "y": 196 }]
+  }
 }
 ```
 

@@ -303,6 +303,25 @@ function applyDataChange(
       });
       return;
     }
+    case "text": {
+      // Этап 16.2: текст таблицы texts (targetId text:<id>).
+      const list = pack.texts;
+      const index = list ? list.findIndex((item) => item.id === value) : -1;
+      if (!list || index < 0) throw new StudioPreviewError(`Unknown text target '${change.targetId}'`);
+      applyToRoot(list[index], (next) => {
+        list[index] = next as NonNullable<RemakePack["texts"]>[number];
+      });
+      return;
+    }
+    case "font": {
+      const list = pack.fonts;
+      const index = list ? list.findIndex((item) => item.id === value) : -1;
+      if (!list || index < 0) throw new StudioPreviewError(`Unknown font target '${change.targetId}'`);
+      applyToRoot(list[index], (next) => {
+        list[index] = next as NonNullable<RemakePack["fonts"]>[number];
+      });
+      return;
+    }
     case "scene": {
       const index = pack.scenes.findIndex((item) => item.id === value);
       if (index < 0) throw new StudioPreviewError(`Unknown scene target '${change.targetId}'`);

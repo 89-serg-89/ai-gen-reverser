@@ -35,6 +35,8 @@ import {
 } from "@ai-gen-reverser/runtime/remake/input.js";
 import { GameRuntime } from "@ai-gen-reverser/runtime/remake/game-runtime.js";
 import { renderLevelFrame } from "@ai-gen-reverser/runtime/remake/level-renderer.js";
+import { rasterizeRemakeText } from "@ai-gen-reverser/runtime/remake/font-renderer.js";
+import { parseRemakeFontAssetJson } from "@ai-gen-reverser/contracts/texts.js";
 import { createGameSlice, createGameDemoScript } from "./games/index.js";
 import { auditRemakePack, formatGameEvent } from "./validation.js";
 import { applyStudioProjectPreview } from "./studio-preview.js";
@@ -75,6 +77,24 @@ export interface StudioAssetItem {
 export interface StudioPaletteItem {
   id: string;
   lines: string[][];
+  previewUrl: string;
+}
+
+export interface StudioFontItem {
+  id: string;
+  asset: string;
+  width: number;
+  height: number;
+  firstChar: number;
+  glyphCount: number;
+  advance: number;
+  lineHeight: number;
+}
+
+export interface StudioTextItem {
+  id: string;
+  address?: string;
+  text: string;
   previewUrl: string;
 }
 
@@ -402,6 +422,8 @@ export interface StudioWorkspaceSnapshot {
     assets: StudioAssetItem[];
     data: {
       palettes: StudioPaletteItem[];
+      fonts: StudioFontItem[];
+      texts: StudioTextItem[];
       sprites: StudioSpriteItem[];
       levels: StudioLevelItem[];
       sound: StudioSoundItem;
@@ -1318,6 +1340,23 @@ export async function loadStudioWorkspace(
     previewUrl: `/studio/${encodeURIComponent(game)}/preview/palette/${encodeURIComponent(palette.id)}.png?rev=${revision}`,
   }));
 
+  const fonts: StudioFontItem[] = (previewPack.fonts ?? []).map((font) => ({
+    id: font.id,
+    asset: font.asset,
+    width: font.width,
+    height: font.height,
+    firstChar: font.firstChar,
+    glyphCount: font.glyphCount,
+    advance: font.advance,
+    lineHeight: font.lineHeight,
+  }));
+  const texts: StudioTextItem[] = (previewPack.texts ?? []).map((entry) => ({
+    id: entry.id,
+    ...(entry.address !== undefined ? { address: entry.address } : {}),
+    text: entry.text,
+    previewUrl: `/studio/${encodeURIComponent(game)}/preview/text/${encodeURIComponent(entry.id)}.png?rev=${revision}`,
+  }));
+
   const sprites: StudioSpriteItem[] = previewPack.sprites.map((sprite) => {
     const spriteWarnings: string[] = [];
     let atlas: StudioSpriteItem["atlas"] = null;
@@ -1654,6 +1693,8 @@ export async function loadStudioWorkspace(
       assets,
       data: {
         palettes,
+        fonts,
+        texts,
         sprites,
         levels,
         sound,
@@ -1865,6 +1906,53 @@ export async function renderStudioLevelPreviewPng(
     throw new StudioWorkspaceError(
       422,
       `Level preview failed for '${levelId}': ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Рендерит PNG-превью строки texts[] шрифтом игры (для редактора текстов). */
+export async function renderStudioTextPreviewPng(
+  workspace: StudioWorkspace,
+  textId: string,
+): Promise<Buffer> {
+  const entry = (workspace.previewPack.texts ?? []).find((item) => item.id === textId);
+  if (!entry) throw new StudioWorkspaceError(404, `Text '${textId}' not found`);
+  const overlay = workspace.previewPack.scenes
+    .flatMap((scene) => scene.texts ?? [])
+    .find((candidate) => candidate.textId === textId);
+  const requestedFontId = overlay?.fontId;
+  const fontEntry =
+    (requestedFontId !== undefined
+      ? (workspace.previewPack.fonts ?? []).find((font) => font.id === requestedFontId)
+      : undefined) ?? (workspace.previewPack.fonts ?? [])[0];
+  if (!fontEntry) throw new StudioWorkspaceError(404, `Font for text '${textId}' not found`);
+  const buffer = workspace.previewAssets.get(fontEntry.asset);
+  if (!buffer) {
+    throw new StudioWorkspaceError(404, `Font asset '${fontEntry.asset}' not found`);
+  }
+  let fontAsset;
+  try {
+    fontAsset = parseRemakeFontAssetJson(buffer.toString("utf-8"));
+  } catch (error) {
+    throw new StudioWorkspaceError(
+      422,
+      `Font asset '${fontEntry.asset}' is invalid: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    // Ограничиваем размер PNG-превью: длинный текст обрезается и переносится по ширине.
+    const previewText = entry.text.length > 256 ? `${entry.text.slice(0, 255)}…` : entry.text;
+    const rendered = rasterizeRemakeText(fontAsset, previewText, {
+      background: overlay?.clear?.color ?? "#000000",
+      padding: 4,
+      wrapWidth: 512,
+      ...(overlay?.uppercase ? { uppercase: true } : {}),
+    });
+    return encodePngRgba(rendered.width, rendered.height, rendered.data);
+  } catch (error) {
+    throw new StudioWorkspaceError(
+      422,
+      `Text preview failed for '${textId}': ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }

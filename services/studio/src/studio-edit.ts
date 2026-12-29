@@ -110,6 +110,11 @@ export const studioEditSchema = z.discriminatedUnion("type", [
     trackId: identifierSchema,
     durationSeconds: z.number().nonnegative().max(86400).nullable(),
   }),
+  z.object({
+    type: z.literal("text-value"),
+    textId: identifierSchema,
+    text: z.string().max(2048),
+  }),
 ]);
 
 export type StudioEdit = z.infer<typeof studioEditSchema>;
@@ -169,6 +174,7 @@ const LAYER_NAMES: Record<string, string> = {
   sprite: "Studio sprites",
   level: "Studio levels",
   sound: "Studio sound",
+  text: "Studio texts",
   assets: "Studio assets",
 };
 
@@ -216,7 +222,7 @@ function makeAssetReplacementChange(
 }
 
 interface EditPlan {
-  area: "palette" | "sprite" | "level" | "sound" | "assets";
+  area: "palette" | "sprite" | "level" | "sound" | "text" | "assets";
   layerKind: "data" | "assets";
   changes: Array<ProjectDataChange | ProjectAssetChange>;
 }
@@ -523,6 +529,25 @@ function planEdit(input: ApplyStudioEditInput): EditPlan {
         ],
       };
     }
+    case "text-value": {
+      // Этап 16.2: правка строки texts[] слоем data (targetId text:<id>).
+      const entry = (pack.texts ?? []).find((item) => item.id === edit.textId);
+      if (!entry) throw new StudioEditError(`Unknown text '${edit.textId}'`);
+      const targetId = `text:${edit.textId}`;
+      return {
+        area: "text",
+        layerKind: "data",
+        changes: [
+          {
+            id: changeId("text", targetId, "text"),
+            targetId,
+            op: "set",
+            path: "text",
+            value: edit.text,
+          },
+        ],
+      };
+    }
     default: {
       const exhaustive: never = edit;
       throw new StudioEditError(`Unsupported edit: ${JSON.stringify(exhaustive)}`);
@@ -635,5 +660,7 @@ export function studioEditLayerId(edit: StudioEdit): string {
     case "track-loop":
     case "track-duration":
       return layerIdFor("data", "sound");
+    case "text-value":
+      return layerIdFor("data", "text");
   }
 }

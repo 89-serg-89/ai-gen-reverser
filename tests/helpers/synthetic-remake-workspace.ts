@@ -99,6 +99,56 @@ export async function setupSyntheticWorkspace(
     `${game}/gameplay/gameplay.json`,
     Buffer.from(fixture.assets.get("assets/gameplay/gameplay.json")!),
   );
+  // Этап 16.2: синтетические текст и шрифт игры (глифы A-Z как белые 8x8 блоки).
+  const fontPalette = ["#000000", "#ffffff", ...Array.from({ length: 14 }, () => "#ffffff")];
+  const glyphBytes = Buffer.alloc(26 * 32, 0xff);
+  writeExtracted(
+    ws.root,
+    `${game}/texts/font.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "font",
+      width: 8,
+      height: 8,
+      firstChar: 65,
+      glyphCount: 26,
+      advance: 8,
+      lineHeight: 8,
+      palette: fontPalette,
+      tilesBase64: glyphBytes.toString("base64"),
+    }),
+  );
+  writeExtracted(
+    ws.root,
+    `${game}/texts/texts.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      format: "texts",
+      game,
+      font: {
+        id: "font",
+        asset: "texts/font.json",
+        width: 8,
+        height: 8,
+        firstChar: 65,
+        glyphCount: 26,
+        advance: 8,
+        lineHeight: 8,
+      },
+      strings: [{ id: "text_0x0e0000", address: "0x0E0000", text: "DUNE" }],
+      overlays: [
+        {
+          sceneId: "title",
+          textId: "text_0x0e0000",
+          x: 16,
+          y: 100,
+          uppercase: false,
+          clear: { x: 14, y: 98, width: 140, height: 12, color: "#000000" },
+        },
+      ],
+      warnings: [],
+    }),
+  );
   writeExtracted(
     ws.root,
     `${game}/manifest.json`,

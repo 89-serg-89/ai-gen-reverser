@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 37 |
-| тесты | 21 |
+| hardening | 40 |
+| тесты | 22 |
 | улучшение | 17 |
 | доки | 12 |
-| **Всего** | **121** |
+| **Всего** | **125** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -215,6 +215,15 @@
 | TD-123 | hardening | `packages/contracts/src/remake-pack.ts` | `screenFlow` не требует покрытия всех сцен пака и достижимости фаз (ручной пак может иметь висячие сцены/недостижимые шаги); для генератора Builder поток строится по цепочке. | ревью 16.1 (P2) |
 | TD-124 | hardening | `services/extractor/src/core/screen-flow.ts` | `extractScreenFlow` (API) не проверяет `outputDir` внутри `workspace/extracted` (держится на CLI `resolveExtractedOutputPath`) и не имеет отдельного бюджета времени/шагов эмуляции кроме `frames ≤ 60 000`/`maxSteps=1e9` для локального/недоверенного конфига. Условие активации: вызов API с произвольным `outputDir`/конфигом. | security-150555 (P2) |
 | TD-125 | hardening | `services/builder/src/remake-export.ts`, `packages/contracts/src/remake-pack.ts` | `capture.sha256` из `screens.json` переносится в пак без пересчёта/сверки с фактическим PNG (хеш — RGBA-кадра, не PNG-байтов); подменённый манифест может указать произвольный `sha256`/кадр/`reference`, на рендер и правовой контур не влияет. | security-150555 (P2) |
+
+## Тексты и шрифт (16.2)
+
+| ID | Тип | Файл(ы) | Суть | Источник |
+| --- | --- | --- | --- | --- |
+| TD-126 | hardening | `services/extractor/src/core/texts.ts` | Публичный API `extractTexts` пишет `font.json`/`texts.json` в переданный `outputDir` без проверки границ `workspace/extracted` и без lstat/`O_NOFOLLOW` на целевых файлах (CLI проверяет только realpath каталога `texts`): symlink `texts/font.json` → файл вне `workspace/` даст запись outside/TOCTOU; повторяет паттерн TD-124. Условие активации: вызов API с произвольным `outputDir`/подменённый symlink. | ревью 16.2 P2-6, [security-155620](process/security-opencode-20261229-155620.md) P2-1 |
+| TD-127 | тесты | `tests/texts.test.ts`, `tests/studio-ui.test.ts`, `tests/patches-rebase.test.ts`, `tests/remake-build.test.ts` | Не покрыты: `bitDepth: 4` ROM-ветка, VDP `paletteLine≠0`/override-палитра, ранняя остановка эмулятора, warning-ветки Builder (несовпадение `game`/метаданных шрифта, нет шрифта, битый манифест, сцена оверлея отсутствует/`native`/level-сцена), выбор `fontId` при нескольких шрифтах, `text-value` с неизвестным id, обрезка превью >256, `project-rebase` для `data`-целей `text:`/`font:`, негативные статусы `/preview/text/<id>.png` (404/422), security-регрессии (symlink/`outputDir`, лимиты `fonts[]`/`texts[]`, >32 оверлеев на сцену, XSS `</textarea>`, битый шрифт/многострочный PNG). | ревью 16.2 (пробелы тестов), [audit-155233](process/audit-opencode-20261229-155233.md) P2-5, [security-155620](process/security-opencode-20261229-155620.md) (пробелы тестов) |
+| TD-128 | hardening | `packages/runtime/src/remake/font-renderer.ts`, `packages/runtime/src/remake/main.ts` | `drawRemakeText`/`drawSceneTexts` рисуют каждый пиксель через `fillRect` на каждом кадре без кэша/бюджета: пак с 32 оверлеями × строкой 2048 символов × глифом до 32×32 px даёт десятки миллионов `fillRect`/кадр (клиентский DoS/просадка fps). Кэш глифов/атласа или ограничение длины/площади строк. | [audit-155233](process/audit-opencode-20261229-155233.md) P2-4, [security-155620](process/security-opencode-20261229-155620.md) P2-3 |
+| TD-129 | hardening | `services/extractor/src/core/texts.ts` | `source: "vdp"` с `frame` до 60 000 и синхронным `runM68kEmulator` (`maxSteps: 1e9`, без отдельного таймаута/бюджета): ошибочный или вредоносный локальный конфиг даёт долгую блокировку CLI; аналогично TD-124 для `screen-flow`. Условие активации: недоверенный/подменённый `remake.texts`. | [security-155620](process/security-opencode-20261229-155620.md) P2-4 |
 
 ## Закрытые записи (архив)
 

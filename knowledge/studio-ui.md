@@ -19,6 +19,7 @@
 | `GET /studio/<game>/api/diff?left=&right=` | diff двух PNG-кадров (JSON + data URL) |
 | `GET /studio/<game>/preview/level/<id>.png` | PNG предпросмотра уровня из текущего Project |
 | `GET /studio/<game>/preview/palette/<id>.png` | PNG-полоса свотчей палитры |
+| `GET /studio/<game>/preview/text/<id>.png` | PNG-превью строки `texts[]` шрифтом игры (16.2) |
 
 Все страницы Studio получают CSP
 `default-src 'self'; script-src 'self'; connect-src 'self'; frame-src 'self';
@@ -34,9 +35,11 @@ img-src 'self' data:; style-src 'self' 'unsafe-inline'` (без `unsafe-eval`/`u
 - `tree.scenes`: сцены Remake Pack (`id`, `kind`, `title`, `levelId`, `paletteId`, `music`,
   `spriteCount`, `backgroundAsset`).
 - `tree.assets`: ассеты Remake Pack (`path`, `kind`, `mediaType`, `bytes`, `sha256`, `url`).
-- `tree.data`: `palettes` (линии цветов + `previewUrl`), `sprites` (поля и разобранный
-  атлас: кадры/анимации), `levels` (метаданные JSON-уровня, слои со словами при
-  сумме ≤ 50000 слов, палитра/циклы/spawn/collision, `previewUrl`), `sound`
+- `tree.data`: `palettes` (линии цветов + `previewUrl`), `fonts` (шрифты игры:
+  метаданные и ассет), `texts` (`id`, `address?`, `text`, `previewUrl`),
+  `sprites` (поля и разобранный атлас: кадры/анимации), `levels` (метаданные
+  JSON-уровня, слои со словами при сумме ≤ 50000 слов, палитра/циклы/spawn/
+  collision, `previewUrl`), `sound`
   (`tracks`/`sfx`/`patches`/`soundBank`), `gameplay` (сущности, размещения, правила,
   таблицы, entryPoints, переменные), `logic` (функции разметки/open/program).
 - `entities`: инспектор сущностей — разметка `markup.entities`, при её отсутствии
@@ -75,6 +78,7 @@ Base Pack и его `assets/` не изменяются.
 | Уровень (палитра) | `level-palette-color` | `data`: `level:<id>`, path `paletteLines.<line>.<index>` |
 | Уровень (spawn) | `level-spawn` | `data`: `level:<id>`, `patch` `{spawn:{x,y}}` |
 | Звук (трек) | `track-title` / `track-loop` / `track-duration` | `data`: `track:<id>`, поля `title`/`loop`/`durationSeconds` (пусто → delete) |
+| Текст (16.2) | `text-value` | `data`: `text:<id>`, path `text` (строка таблицы `texts[]`) |
 
 `change.id` детерминирован от типа/цели/пути; повторная правка того же поля
 заменяет change, разные поля накапливаются. `sprite-frame`/`sprite-animation-duration`
