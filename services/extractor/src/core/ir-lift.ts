@@ -815,48 +815,55 @@ export function liftM68kProgram(
         }
       }
 
+      // CFG-блоки вне диапазона [entryAddress, endAddress) (например, общий хвост,
+      // достижимый переходом назад) не входят в контракт calls — их адреса
+      // инструкций валидатор lifted-program требует внутри диапазона функции.
+      const inFunctionRange = inst.address >= fn.entryAddress && inst.address < fn.endAddress;
       if (inst.kind === "branch" && inst.condition === 1) {
-        const target = resolveFunction(inst.target);
-        const call: LiftedCall = {
-          instructionAddress: inst.address,
-          targetAddress: inst.target & 0xffffff,
-          targetId: target ? `function:${hexAddress6(target.entryAddress)}` : null,
-          targetName: target ? displayNames.get(target.entryAddress)?.name ?? null : null,
-          kind: "call",
-        };
-        calls.push(call);
-        addAnnotation(
-          inst.address,
-          "call",
-          target
-            ? `calls ${call.targetName} (${hexAddress6(inst.target)})`
-            : `calls ${hexAddress6(inst.target)} (unresolved)`,
-        );
-      } else if (inst.kind === "jump") {
-        const staticTarget = resolveIrStaticJumpTarget(inst);
-        const target = staticTarget !== null ? resolveFunction(staticTarget) : null;
-        const kind: LiftedCall["kind"] = inst.isCall
-          ? staticTarget === null
-            ? "indirect"
-            : "call"
-          : "tail";
-        const targetAddress = staticTarget === null ? null : staticTarget & 0xffffff;
-        const call: LiftedCall = {
-          instructionAddress: inst.address,
-          targetAddress,
-          targetId: target ? `function:${hexAddress6(target.entryAddress)}` : null,
-          targetName: target ? displayNames.get(target.entryAddress)?.name ?? null : null,
-          kind,
-        };
-        calls.push(call);
-        if (kind === "indirect") {
-          addAnnotation(inst.address, "call", `${inst.isCall ? "calls" : "jumps"} indirectly (${inst.text})`);
-        } else if (target && target.entryAddress !== fn.entryAddress) {
+        if (inFunctionRange) {
+          const target = resolveFunction(inst.target);
+          const call: LiftedCall = {
+            instructionAddress: inst.address,
+            targetAddress: inst.target & 0xffffff,
+            targetId: target ? `function:${hexAddress6(target.entryAddress)}` : null,
+            targetName: target ? displayNames.get(target.entryAddress)?.name ?? null : null,
+            kind: "call",
+          };
+          calls.push(call);
           addAnnotation(
             inst.address,
             "call",
-            `${inst.isCall ? "calls" : "tail-jumps"} ${call.targetName} (${hexAddress6(staticTarget!)})`,
+            target
+              ? `calls ${call.targetName} (${hexAddress6(inst.target)})`
+              : `calls ${hexAddress6(inst.target)} (unresolved)`,
           );
+        }
+      } else if (inst.kind === "jump") {
+        const staticTarget = resolveIrStaticJumpTarget(inst);
+        // Динамический переход (jmp (a4), jmp nn(pc) без статической цели) — indirect,
+        // независимо от isCall: контракт indirect требует null targetAddress.
+        const kind: LiftedCall["kind"] =
+          staticTarget === null ? "indirect" : inst.isCall ? "call" : "tail";
+        if (inFunctionRange) {
+          const target = staticTarget !== null ? resolveFunction(staticTarget) : null;
+          const targetAddress = staticTarget === null ? null : staticTarget & 0xffffff;
+          const call: LiftedCall = {
+            instructionAddress: inst.address,
+            targetAddress,
+            targetId: target ? `function:${hexAddress6(target.entryAddress)}` : null,
+            targetName: target ? displayNames.get(target.entryAddress)?.name ?? null : null,
+            kind,
+          };
+          calls.push(call);
+          if (kind === "indirect") {
+            addAnnotation(inst.address, "call", `${inst.isCall ? "calls" : "jumps"} indirectly (${inst.text})`);
+          } else if (target && target.entryAddress !== fn.entryAddress) {
+            addAnnotation(
+              inst.address,
+              "call",
+              `${inst.isCall ? "calls" : "tail-jumps"} ${call.targetName} (${hexAddress6(staticTarget!)})`,
+            );
+          }
         }
       } else if (inst.kind === "branch" && inst.condition !== 1 && inst.condition !== 0) {
         const target = resolveFunction(inst.target);

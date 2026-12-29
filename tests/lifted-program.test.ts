@@ -435,6 +435,40 @@ describe("lifted-program (этап 14.1)", () => {
     expect(parseLiftedProgram(report).contentHash).toBe(report.contentHash);
   });
 
+  it("динамический jmp (a0) помечается indirect с null targetAddress и проходит контракт", () => {
+    const rom = makeRom(({ put }) => {
+      put(0x200, [0x4ed0]); // jmp (a0) — динамическая цель
+    });
+    const report = liftM68kProgram(rom, { linkOptions: { discoverRamCode: false } });
+    const fn = report.functions.find((item) => item.entryAddress === 0x200)!;
+    expect(fn.calls).toHaveLength(1);
+    expect(fn.calls[0]).toMatchObject({
+      kind: "indirect",
+      targetAddress: null,
+      targetId: null,
+      targetName: null,
+    });
+    expect(validateLiftedProgram(report).valid).toBe(true);
+  });
+
+  it("не включает в calls вызовы из CFG-блоков вне [entryAddress, endAddress)", () => {
+    const rom = makeRom(({ put }) => {
+      // reset: jsr 0x300; rts
+      put(0x200, [0x4eb9, 0x0000, 0x0300, 0x4e75]);
+      // 0x2F0: jsr 0x400; rts — общий блок до точки входа 0x300
+      put(0x2f0, [0x4eb9, 0x0000, 0x0400, 0x4e75]);
+      // 0x300: bra.w 0x2F0 (PC после слова опкода = 0x302; disp = 0x2F0 - 0x302)
+      put(0x300, [0x6000, 0xffee]);
+      put(0x400, [0x4e75]);
+    });
+    const report = liftM68kProgram(rom, { linkOptions: { discoverRamCode: false } });
+    const fn = report.functions.find((item) => item.entryAddress === 0x300)!;
+    expect(fn.instructionCount).toBeGreaterThan(1); // блок 0x2F0 достижим из 0x300
+    expect(fn.source).toContain("0x000400"); // jsr 0x400 действительно в теле функции
+    expect(fn.calls).toEqual([]); // вызов 0x2F0: jsr 0x400 отброшен как вне диапазона
+    expect(validateLiftedProgram(report).valid).toBe(true);
+  });
+
   it("валидирует контракт: пути, дубли, сортировку, хеши, подсистемы и summary", () => {
     const report = liftM68kProgram(syntheticRom(), {
       game: "synthetic",

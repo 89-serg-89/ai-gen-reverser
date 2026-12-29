@@ -17,10 +17,10 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 32 |
+| hardening | 33 |
 | тесты | 20 |
 | улучшение | 17 |
-| доки | 13 |
+| доки | 12 |
 | **Всего** | **116** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
@@ -94,7 +94,6 @@
 | TD-44 | улучшение | `services/extractor/src/core/semantic-coverage.ts`, `src/index.ts` | Двусмысленный текст ошибки `no function selector for '<game>'` и дублирующая проверка дубля пересказа (`has('retellings:...')` + цикл по `startsWith("retellings:")`); `resolveInputPath` при провале второй попытки перебрасывает первую (`cwdError`), маскируя более информативную причину. | [audit-143131](process/audit-opencode-20261228-143131.md) P2-2/P2-3 |
 | TD-45 | доки | `knowledge/generated-rules.md` | Опечатка в имени команды: «как в `lift-ir`/`mutate-subsystems`» вместо `migrate-subsystems`. | [audit-140500](process/audit-opencode-20261228-140500.md) P2-5 |
 | TD-46 | доки | `src/cli-commands.ts` → `docs/cli.md` | Пример `semantic-coverage ... --retellings workspace/games-configs/dune-retellings.json` ссылается на несуществующий файл и путь, зависящий от cwd. | [audit-143131](process/audit-opencode-20261228-143131.md) P2-4 |
-| TD-47 | доки | `ROADMAP.md` | Критерий T7 сведён к метрике `semantic-coverage` (100% по пересказу); исходный критерий «Dune как семантический ремейк, все миссии» явно не перенесён в следующий шаг/риски. | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 |
 | TD-48 | тесты | `tests/lifted-program.test.ts` | Не покрыты CLI-опции `lift-ir` (`--markup`, `--gameplay`, `--code-map`, невалидный `--id`), негативные контрактные кейсы (`targetName`/`targetAddress`, `lineCount`/`sourceSha256`, дубликаты `files[].path`, лимиты `description`) и классификация подсистем распространением по графу. | [audit-121626](process/audit-opencode-20261228-121626.md) P2-2/P2-7, [audit-122045](process/audit-opencode-20261228-122045.md) P2-2 |
 
 ## Dev-инфраструктура и E2E/MCP (15.0a/15.0b)
@@ -207,6 +206,7 @@
 | ID | Тип | Файл(ы) | Суть | Источник |
 | --- | --- | --- | --- | --- |
 | TD-120 | hardening | `tests/boundaries.test.ts` | Статический страж 15.5 («отдельные сервисы/HTTP и Registry отложены») обходится не-литеральными формами: динамический `import(expr)`/`createRequire`, склейка имени модуля, глобальные `fetch`/`WebSocket`, файлы `.js/.mjs/.cjs` вне `walkTypeScriptFiles`, scoped-префиксы зависимостей (сейчас перечислены точечно) и транзитивные/лок-зависимости; проверка документа — по подстрокам. Достижимого вектора сейчас нет; условие активации — появление сетевого кода в обход литеральных импортов или новых зависимостей, тогда страж расширить/заменить AST-проверкой. | [security-133630](process/security-opencode-20261229-133630.md) P2-2, [audit-133429](process/audit-opencode-20261229-133429.md) (пробелы тестов) |
+| TD-121 | hardening | `services/extractor/src/core/ir-lift.ts` | Аннотации `port`/`memory`/`data`/`branch` из CFG-блоков вне `[entryAddress, endAddress)` всё ещё эмитятся в `annotations[]` (контракт `lifted-program` этого не запрещает, вектора нет); привести к тому же отбору по диапазону, что и `calls[]`, если понадобится строгая инвариантность. | [security-141628](process/security-opencode-20261229-141628.md) P2-3 |
 
 ## Закрытые записи (архив)
 
@@ -214,4 +214,5 @@
 | --- | --- | --- |
 | TD-34 | [audit-094736](process/audit-opencode-20261228-094736.md) P2-6 | Закрыто в 15.1: `rebase-project` пишет `project.json` через `writeFileAtomic` (temp с `randomUUID` + `rename`, отказ перезаписывать symlink/не-файл). |
 | TD-74 | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 | Закрыто в 15.1: обход `workspace/roms` в CLI (`corpus`, `corpus-metrics`) сортируется по кодовым точкам вместо `localeCompare`; новая очередь `process-queue` использует тот же детерминированный порядок. |
+| TD-47 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 | Закрыто в 16.0: критерий «Dune от начала до финала в режиме ремейка с правкой графики/текстов/логики» перенесён в этапы 16–20 ROADMAP и контрольные точки T9–T13. |
 | — | — | P2 из отчётов, которые к HEAD `2ab6386` уже исправлены последующими шагами или потеряли смысл после смены архитектуры (например, P2 шагов 13.6 и 13.7, P1 15.0b про MCP-тесты в `npm test`), в реестр не заносятся — их история остаётся в `docs/process/` и `docs/history.md`. При закрытии записи из таблиц выше переносить сюда одной строкой: `ID`, источник, итог. |
