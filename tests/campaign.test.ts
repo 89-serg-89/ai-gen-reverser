@@ -578,6 +578,93 @@ describe("Этап 18.1: save/load кампании (remake-save-state)", () => 
     expect(fromFinale.progressView.houses.solo?.finaleReached).toBe(true);
   });
 
+  it("сверяет finaleHouseId/last mission с сессией и не помечает finale при реплее ранней миссии", () => {
+    const model = makeCampaignModel({
+      houses: [
+        { id: "alpha", label: "House Alpha", missions: 2 },
+        { id: "beta", label: "House Beta", missions: 1 },
+      ],
+    });
+    const campaign = new OpenLogicCampaign(model);
+    tap(campaign, INPUT_START);
+    tap(campaign, INPUT_C); // menu -> select
+    tap(campaign, INPUT_C); // select -> briefing mission 1
+    tap(campaign, INPUT_C); // briefing -> level -> (release) victory
+    expect(campaign.phase).toBe("victory");
+    tap(campaign, INPUT_C); // victory -> briefing mission 2
+    expect(campaign.missionId).toBe("alpha_mission2");
+    tap(campaign, INPUT_C); // briefing -> level -> victory
+    expect(campaign.phase).toBe("victory");
+    const toFinale = tap(campaign, INPUT_C);
+    expect(toFinale.press.phase).toBe("finale");
+    const finaleSave = campaign.saveState();
+    expect(finaleSave.finale).toBe(true);
+    expect(finaleSave.finaleHouseId).toBe("alpha");
+
+    // finaleHouseId чужого дома (даже с finaleReached в прогрессе) не совпадает с сессией alpha.
+    const progress = campaign.progressView;
+    progress.houses.beta = {
+      houseId: "beta",
+      completedMissions: ["beta_mission1"],
+      unlockedMissionIndex: 0,
+      finaleReached: true,
+    };
+    const mismatchedHouse = { ...finaleSave, finaleHouseId: "beta", progress };
+    expect(() => new OpenLogicCampaign(model).loadState(mismatchedHouse)).toThrow(
+      /does not match session house/,
+    );
+
+    // Финальный сейв на не-последней миссии дома отклоняется.
+    const tamperedSession = {
+      ...finaleSave,
+      session: {
+        ...finaleSave.session,
+        state: {
+          ...finaleSave.session.state,
+          missionId: "alpha_mission1",
+          missionIndex: 0,
+        },
+      },
+    };
+    expect(() => new OpenLogicCampaign(model).loadState(tamperedSession)).toThrow(
+      /requires the last mission/,
+    );
+
+    // Fallback HUD финала: optionIndex вне диапазона групп (сворачивается в alpha)
+    // даёт currentSelection() === null, но label/total берутся из дома финала.
+    const wrappedIndex = {
+      ...finaleSave,
+      session: {
+        ...finaleSave.session,
+        state: { ...finaleSave.session.state, optionIndex: 2 },
+      },
+    };
+    const loadedWrapped = new OpenLogicCampaign(model);
+    loadedWrapped.loadState(wrappedIndex);
+    expect(loadedWrapped.phase).toBe("finale");
+    expect(loadedWrapped.hud().lines).toEqual([
+      "Campaign complete: House Alpha",
+      "Missions: 2/2",
+    ]);
+
+    // Реплей ранней миссии уже завершённого дома не помечается finale в событии.
+    const replay = new OpenLogicCampaign(model, { progress: campaign.progressView });
+    tap(replay, INPUT_START);
+    tap(replay, INPUT_C);
+    tap(replay, INPUT_C);
+    expect(replay.snapshot().missionId).toBe("alpha_mission1");
+    expect(replay.phase).toBe("briefing");
+    expect(replay.step(INPUT_C).phase).toBe("level");
+    const replayVictory = replay.step(0);
+    expect(replayVictory.phase).toBe("victory");
+    expect(
+      replayVictory.events.find((event) => event.type === "missionComplete"),
+    ).toMatchObject({
+      missionId: "alpha_mission1",
+      finale: false,
+    });
+  });
+
   it("сохраняет фронт нажатия кампании в victory/finale, даже если сессия не шагала на отпускании", () => {
     const model = makeCampaignModel({
       houses: [{ id: "solo", label: "Solo", missions: 1 }],

@@ -355,8 +355,11 @@ export class OpenLogicCampaign {
     }
     const groups = listOpenMissionGroups(this.model);
     const group = groups.find((entry) => entry.id === info.groupId);
+    const isFinalMission = group
+      ? info.missionIndex + 1 >= group.missions.length
+      : info.missionIndex + 1 >= info.total;
     let unlockedMissionId: string | null = null;
-    if (group && info.missionIndex + 1 < group.missions.length) {
+    if (group && !isFinalMission) {
       const nextIndex = info.missionIndex + 1;
       house.unlockedMissionIndex = Math.max(house.unlockedMissionIndex, nextIndex);
       unlockedMissionId = group.missions[nextIndex]?.id ?? null;
@@ -365,9 +368,9 @@ export class OpenLogicCampaign {
         house.unlockedMissionIndex,
         Math.max(0, info.total - 1),
       );
-      house.finaleReached = true;
+      if (isFinalMission) house.finaleReached = true;
     }
-    return { unlockedMissionId, finale: house.finaleReached };
+    return { unlockedMissionId, finale: isFinalMission };
   }
 
   get phase(): CampaignPhase {
@@ -483,8 +486,12 @@ export class OpenLogicCampaign {
         house !== null && Object.hasOwn(this.progress.houses, house)
           ? this.progress.houses[house]
           : undefined;
-      const label = info?.groupLabel ?? house ?? this.model.game;
-      const total = info?.total ?? houseProgress?.completedMissions.length ?? 0;
+      const groups = listOpenMissionGroups(this.model);
+      const finaleGroup =
+        house !== null ? groups.find((entry) => entry.id === house) : undefined;
+      const label = info?.groupLabel ?? finaleGroup?.label ?? house ?? this.model.game;
+      const total =
+        info?.total ?? finaleGroup?.missions.length ?? houseProgress?.completedMissions.length ?? 0;
       const completed = houseProgress?.completedMissions.length ?? 0;
       return {
         phase: "finale",
@@ -743,6 +750,20 @@ export class OpenLogicCampaign {
           : undefined;
       if (!house || !house.finaleReached) {
         throw new Error(`Save state finale house '${save.finaleHouseId ?? ""}' is not valid`);
+      }
+      const groups = listOpenMissionGroups(this.model);
+      const finaleGroup =
+        groups.length > 0 ? groups[save.session.state.optionIndex % groups.length] : undefined;
+      if (!finaleGroup || finaleGroup.id !== houseId) {
+        throw new Error(
+          `Save state finale house '${houseId}' does not match session house '${finaleGroup?.id ?? ""}'`,
+        );
+      }
+      const lastMission = finaleGroup.missions[finaleGroup.missions.length - 1];
+      if (!lastMission || save.session.state.missionId !== lastMission.id) {
+        throw new Error(
+          `Save state finale requires the last mission '${lastMission?.id ?? ""}' of house '${houseId}'`,
+        );
       }
     }
     const savedState = save.session.state;
