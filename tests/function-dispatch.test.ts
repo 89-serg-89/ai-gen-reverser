@@ -545,3 +545,36 @@ describe("этап 17.5: сборка и диспетчер функций", () 
     ).rejects.toThrow(/Function dispatch violation/);
   }, 60000);
 });
+
+describe("этап 17.6: неоднозначное сопоставление override", () => {
+  it("не привязывает override по имени/адресу, если кандидатов несколько", () => {
+    const { pack } = buildSyntheticRemakeFixture();
+    const base = buildBasePackFromRemakePack(pack, {
+      markup: {
+        functions: [
+          {
+            id: "function:dupA",
+            key: "dupA",
+            name: "dupName",
+            address: "0x000400",
+            implementation: "unresolved",
+          },
+          {
+            id: "function:dupB",
+            key: "dupB",
+            name: "dupName",
+            address: "0x000400",
+            implementation: "unresolved",
+          },
+        ],
+      },
+    });
+    const plan = resolveFunctionDispatchPlan(base, {
+      mode: "local-oracle",
+      overrides: [overrideEntry("function:other", "function:other", "dupName", "0x000400", "assets/logic/open_one.ts")],
+    });
+    expect(plan.violations.some((message) => message.includes("ambiguous"))).toBe(true);
+    expect(plan.summary.override).toBe(0);
+    expect(plan.entries.every((entry) => entry.implementation === "unresolved")).toBe(true);
+  });
+});

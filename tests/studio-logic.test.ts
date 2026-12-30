@@ -1387,45 +1387,51 @@ describe("этап 17.6: Studio HTTP маршруты логики и регре
 });
 
 describe("этап 17.6: Dune-конфиг и первая миссия от меню до победы/поражения", () => {
-  it("сценарии dune-mission1 проходят на извлечённой модели Dune (если есть локально)", () => {
-    const config = JSON.parse(
-      fs.readFileSync(path.resolve("workspace/games-configs/dune.json"), "utf-8"),
-    ) as { remake: { openLogic?: unknown } };
-    const scenarios = validateOpenLogicConfig(config.remake.openLogic).scenarios;
+  const config = JSON.parse(
+    fs.readFileSync(path.resolve("workspace/games-configs/dune.json"), "utf-8"),
+  ) as { remake: { openLogic?: unknown } };
+  const scenarios = validateOpenLogicConfig(config.remake.openLogic).scenarios;
+  const modelPath = path.resolve("workspace/extracted/dune/game-model/game_model.json");
+
+  it("сценарии dune-mission1 структурно корректны (выполняется в CI без модели)", () => {
     for (const id of ["dune-mission1-victory", "dune-mission1-defeat"]) {
       expect(scenarios.some((scenario) => scenario.id === id)).toBe(true);
     }
-    // Структурная проверка сценариев выполняется в CI и без локальной модели Dune.
-    for (const scenario of scenarios.filter((entry) =>
+    const duneMissionScenarios = scenarios.filter((entry) =>
       entry.id.startsWith("dune-mission1-"),
-    )) {
+    );
+    expect(duneMissionScenarios).toHaveLength(2);
+    for (const scenario of duneMissionScenarios) {
       expect(scenario.rules).toBe("auto");
       expect(scenario.initialState?.phase).toBe("menu");
       expect(scenario.events.some((event) => event.buttons.includes("start"))).toBe(true);
-      expect(scenario.checkpoints.map((checkpoint) => checkpoint.expected.phase)).toEqual([
-        "level",
-        "victory",
-      ].map((phase) => (scenario.id.endsWith("defeat") ? (phase === "victory" ? "defeat" : phase) : phase)));
+      expect(scenario.checkpoints.map((checkpoint) => checkpoint.expected.phase)).toEqual(
+        scenario.id.endsWith("defeat") ? ["level", "defeat"] : ["level", "victory"],
+      );
       expect(scenario.checkpoints.at(-1)!.expected.missionId).toBe("atreides_mission1");
     }
-    const modelPath = path.resolve("workspace/extracted/dune/game-model/game_model.json");
-    if (!fs.existsSync(modelPath)) return;
-    const model = parseGameModelJson(fs.readFileSync(modelPath, "utf-8"));
-    const victory = scenarios.find((scenario) => scenario.id === "dune-mission1-victory")!;
-    const defeat = scenarios.find((scenario) => scenario.id === "dune-mission1-defeat")!;
-    const victoryReport = runOpenLogicScenario(model, victory);
-    expect(victoryReport.passed, JSON.stringify(victoryReport.checkpoints)).toBe(true);
-    expect(victoryReport.checkpoints.map((checkpoint) => checkpoint.state.phase)).toEqual([
-      "level",
-      "victory",
-    ]);
-    expect(victoryReport.checkpoints[1]!.state.missionId).toBe("atreides_mission1");
-    const defeatReport = runOpenLogicScenario(model, defeat);
-    expect(defeatReport.passed, JSON.stringify(defeatReport.checkpoints)).toBe(true);
-    expect(defeatReport.checkpoints.map((checkpoint) => checkpoint.state.phase)).toEqual([
-      "level",
-      "defeat",
-    ]);
-    expect(defeatReport.checkpoints[1]!.state.missionId).toBe("atreides_mission1");
   });
+
+  it.skipIf(!fs.existsSync(modelPath))(
+    "сценарии dune-mission1 проходят на извлечённой модели Dune",
+    () => {
+      const model = parseGameModelJson(fs.readFileSync(modelPath, "utf-8"));
+      const victory = scenarios.find((scenario) => scenario.id === "dune-mission1-victory")!;
+      const defeat = scenarios.find((scenario) => scenario.id === "dune-mission1-defeat")!;
+      const victoryReport = runOpenLogicScenario(model, victory);
+      expect(victoryReport.passed, JSON.stringify(victoryReport.checkpoints)).toBe(true);
+      expect(victoryReport.checkpoints.map((checkpoint) => checkpoint.state.phase)).toEqual([
+        "level",
+        "victory",
+      ]);
+      expect(victoryReport.checkpoints[1]!.state.missionId).toBe("atreides_mission1");
+      const defeatReport = runOpenLogicScenario(model, defeat);
+      expect(defeatReport.passed, JSON.stringify(defeatReport.checkpoints)).toBe(true);
+      expect(defeatReport.checkpoints.map((checkpoint) => checkpoint.state.phase)).toEqual([
+        "level",
+        "defeat",
+      ]);
+      expect(defeatReport.checkpoints[1]!.state.missionId).toBe("atreides_mission1");
+    },
+  );
 });

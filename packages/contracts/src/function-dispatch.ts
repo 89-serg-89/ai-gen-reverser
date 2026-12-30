@@ -138,15 +138,6 @@ export interface ResolveFunctionDispatchOptions {
   overrides?: readonly RemakeOverride[];
 }
 
-function matchesOverride(override: RemakeOverride, fn: BasePackFunction): boolean {
-  return (
-    override.id === fn.id ||
-    override.targetId === fn.id ||
-    override.name === fn.name ||
-    compareHexAddress(override.address, fn.address) === 0
-  );
-}
-
 function truncateViolation(message: string): string {
   return message.length > 512 ? `${message.slice(0, 511)}…` : message;
 }
@@ -173,8 +164,56 @@ export function resolveFunctionDispatchPlan(
   const sorted = [...pack.markup.functions].sort(
     (a, b) => compareHexAddress(a.address, b.address) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
+  // Override привязывается по точному id/targetId; сопоставление по имени/адресу
+  // допустимо только при единственном кандидате (иначе — нарушение, без привязки
+  // одной записи к нескольким функциям).
+  const overridesByFunction = new Map<string, RemakeOverride>();
+  for (const candidate of overrides) {
+    const identity = sorted.find((fn) => fn.id === candidate.id || fn.id === candidate.targetId);
+    if (identity !== undefined) {
+      const existing = overridesByFunction.get(identity.id);
+      if (existing !== undefined && existing.id !== candidate.id) {
+        violations.push(
+          truncateViolation(
+            `function '${identity.id}' has multiple project overrides ('${existing.id}', '${candidate.id}')`,
+          ),
+        );
+      } else {
+        overridesByFunction.set(identity.id, candidate);
+      }
+      continue;
+    }
+    // Приоритет fallback: уникальный адрес, затем уникальное имя.
+    const byAddress = sorted.filter(
+      (fn) => compareHexAddress(candidate.address, fn.address) === 0,
+    );
+    let fallback: BasePackFunction[] = [];
+    if (byAddress.length === 1) {
+      fallback = byAddress;
+    } else if (byAddress.length > 1) {
+      violations.push(
+        truncateViolation(
+          `override '${candidate.id}' is ambiguous: matches ${byAddress.length} functions by address`,
+        ),
+      );
+      continue;
+    } else {
+      const byName = sorted.filter((fn) => candidate.name === fn.name);
+      if (byName.length === 1) {
+        fallback = byName;
+      } else if (byName.length > 1) {
+        violations.push(
+          truncateViolation(
+            `override '${candidate.id}' is ambiguous: matches ${byName.length} functions by name`,
+          ),
+        );
+        continue;
+      }
+    }
+    if (fallback.length === 1) overridesByFunction.set(fallback[0]!.id, candidate);
+  }
   for (const fn of sorted) {
-    const override = overrides.find((candidate) => matchesOverride(candidate, fn));
+    const override = overridesByFunction.get(fn.id);
     const open = fn.openLogicId !== undefined ? openById.get(fn.openLogicId) : undefined;
     const core = coreById.get(fn.id);
     const requested = fn.implementation;
