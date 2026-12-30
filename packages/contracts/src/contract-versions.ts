@@ -33,6 +33,7 @@ import {
   GAME_MODEL_EXTRACTION_FORMAT,
   GAME_MODEL_EXTRACTION_SCHEMA_VERSION,
 } from "./game-model-extraction.js";
+import { OPEN_LOGIC_FORMAT, OPEN_LOGIC_SCHEMA_VERSION } from "./open-logic.js";
 import {
   SEMANTIC_COVERAGE_FORMAT,
   SEMANTIC_COVERAGE_SCHEMA_VERSION,
@@ -333,6 +334,15 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     supportedVersions: [GAME_MODEL_EXTRACTION_SCHEMA_VERSION],
     pathHints: ["game-model/extraction.json"],
     description: "Отчёт извлечения игровой модели с evidence/confidence (`game-model-extraction` v1)",
+  },
+  {
+    id: "open-logic",
+    kind: "report",
+    format: OPEN_LOGIC_FORMAT,
+    currentVersion: OPEN_LOGIC_SCHEMA_VERSION,
+    supportedVersions: [OPEN_LOGIC_SCHEMA_VERSION],
+    pathHints: ["open_logic.json", "open-logic.json"],
+    description: "Отчёт скриптовой сверки открытых функций 17.3 (состояние/кадры, `open-logic` v1)",
   },
   // Документы, объявленные в Extractor (диагностические/трассовые форматы).
   {

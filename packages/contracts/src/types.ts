@@ -459,6 +459,8 @@ export interface GameRemakeConfig {
   audio?: import("./remake-audio.js").RemakeAudioConfig;
   /** Этап 17.2: извлечение data-driven игровой модели (таблицы/миссии/скрипты/тексты). */
   gameModel?: import("./game-model-extraction.js").GameModelExtractionConfig;
+  /** Этап 17.3: скриптовые сценарии открытых функций (меню/миссии, ввод/выделение, камера, HUD). */
+  openLogic?: import("./open-logic.js").OpenLogicConfig;
 }
 
 /** Этап 16.2: источник шрифта игры (ROM-тайлы или VRAM-тайлы из кадра эмулятора). */
