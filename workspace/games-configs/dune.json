@@ -438,6 +438,61 @@
           "checkpoints": [
             { "id": "defeat", "frame": 1, "expected": { "phase": "defeat", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 }
           ]
+        },
+        {
+          "id": "dune-mission1-victory",
+          "frames": 4200,
+          "region": "ntsc",
+          "viewport": { "width": 320, "height": 224 },
+          "rules": "auto",
+          "initialState": {
+            "phase": "menu",
+            "resources": { "credits": 1000 },
+            "entities": [
+              { "id": "yard", "type": "const_yard", "cell": { "x": 4, "y": 4 } },
+              { "id": "inf1", "type": "infantry", "cell": { "x": 10, "y": 4 } }
+            ]
+          },
+          "events": [
+            { "frame": 2300, "buttons": ["start"] },
+            { "frame": 2305, "buttons": [] },
+            { "frame": 2500, "buttons": ["c"] },
+            { "frame": 2505, "buttons": [] },
+            { "frame": 4100, "buttons": ["c"] },
+            { "frame": 4105, "buttons": [] }
+          ],
+          "checkpoints": [
+            { "id": "level", "frame": 4100, "expected": { "phase": "level", "missionId": "atreides_mission1", "resources": { "credits": 1000 }, "entityCount": 2 }, "checkFrame": false, "minMatchRatio": 0.99 },
+            { "id": "victory", "frame": 4110, "expected": { "phase": "victory", "missionId": "atreides_mission1", "entities": [{ "id": "yard", "alive": true }, { "id": "inf1", "alive": true }] }, "checkFrame": false, "minMatchRatio": 0.99 }
+          ]
+        },
+        {
+          "id": "dune-mission1-defeat",
+          "frames": 5210,
+          "region": "ntsc",
+          "viewport": { "width": 320, "height": 224 },
+          "rules": "auto",
+          "initialState": {
+            "phase": "menu",
+            "resources": { "credits": 0 },
+            "entities": [
+              { "id": "yard", "type": "const_yard", "cell": { "x": 4, "y": 4 } },
+              { "id": "inf1", "type": "infantry", "cell": { "x": 10, "y": 4 }, "hp": 1 },
+              { "id": "raid1", "type": "raider_trike", "cell": { "x": 12, "y": 4 }, "faction": "enemy" }
+            ]
+          },
+          "events": [
+            { "frame": 2300, "buttons": ["start"] },
+            { "frame": 2305, "buttons": [] },
+            { "frame": 2500, "buttons": ["c"] },
+            { "frame": 2505, "buttons": [] },
+            { "frame": 4100, "buttons": ["c"] },
+            { "frame": 4105, "buttons": [] }
+          ],
+          "checkpoints": [
+            { "id": "level", "frame": 4100, "expected": { "phase": "level", "missionId": "atreides_mission1", "entityCount": 3 }, "checkFrame": false, "minMatchRatio": 0.99 },
+            { "id": "defeat", "frame": 5200, "expected": { "phase": "defeat", "missionId": "atreides_mission1", "entities": [{ "id": "yard", "alive": true }, { "id": "inf1", "alive": false }, { "id": "raid1", "alive": true }] }, "checkFrame": false, "minMatchRatio": 0.99 }
+          ]
         }
       ]
     },

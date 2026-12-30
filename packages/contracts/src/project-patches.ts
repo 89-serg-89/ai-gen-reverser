@@ -388,6 +388,55 @@ export function applyUnifiedDiff(
 }
 
 /**
+ * Строит простой unified diff (один хунк с общим префиксом/суффиксом) из исходного
+ * и нового текста. Используется Studio для структурированных правок JSON-логики:
+ * пользователь не редактирует сгенерированный код руками, а сборка применяет
+ * обычный `format: "diff"` патч. Возвращает пустую строку, если тексты совпадают.
+ */
+export function createUnifiedDiff(
+  original: string,
+  updated: string,
+  options: { context?: number } = {},
+): string {
+  if (original === updated) return "";
+  const context =
+    options.context !== undefined && Number.isFinite(options.context)
+      ? Math.max(0, Math.min(16, Math.trunc(options.context)))
+      : 3;
+  const oldLines = original.split("\n");
+  const newLines = updated.split("\n");
+  let prefix = 0;
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const start = Math.max(0, prefix - context);
+  const oldEnd = Math.min(oldLines.length, oldLines.length - suffix + context);
+  const newEnd = Math.min(newLines.length, newLines.length - suffix + context);
+  const oldChunk = oldLines.slice(start, oldEnd);
+  const newChunk = newLines.slice(start, newEnd);
+  const oldCount = oldChunk.length;
+  const newCount = newChunk.length;
+  const header = `@@ -${start + 1},${oldCount} +${start + 1},${newCount} @@`;
+  const body = [
+    ...oldChunk.map((line) => `-${line}`),
+    ...newChunk.map((line) => `+${line}`),
+  ];
+  return `${header}\n${body.join("\n")}\n`;
+}
+
+/**
  * Перебазирует unified diff на новый оригинал: ищет хунки в сдвинутом тексте и
  * переписывает их заголовки `@@ -a,b +c,d @@` под новые позиции, чтобы строгая
  * сборка на новой Base Pack применила патч без relocate.

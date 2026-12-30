@@ -19,6 +19,11 @@ import {
 } from "./http.js";
 import { STUDIO_CLIENT_JS, STUDIO_CLIENT_PATH } from "./studio-client-source.js";
 import { StudioEditError, parseStudioEdit, applyStudioEdit } from "./studio-edit.js";
+import {
+  STUDIO_LOGIC_REGRESSION_MAX_SCENARIOS,
+  StudioLogicRegressionError,
+  runStudioLogicRegression,
+} from "./logic-regression.js";
 import { StudioProjectError } from "./project-session.js";
 import { ProjectRebaseError, rebaseProjectToBaseDetailed } from "./project-rebase.js";
 import { checkProjectBase, resolveProjectPlan } from "@ai-gen-reverser/contracts/project.js";
@@ -581,7 +586,26 @@ async function handleStudioEdit(
     edit,
     pack: workspace.previewPack,
     assets: workspace.previewAssets,
+    baseAssets: workspace.baseAssets,
   });
+  let logicRegression: ReturnType<typeof runStudioLogicRegression> | undefined;
+  let logicRegressionError: string | undefined;
+  if (result.layerKind === "patches" || result.layerKind === "overrides") {
+    try {
+      logicRegression = runStudioLogicRegression({
+        base: workspace.base,
+        baseAssets: workspace.baseAssets,
+        before: workspace.project,
+        after: result.project,
+      });
+    } catch (error) {
+      if (error instanceof StudioLogicRegressionError) {
+        logicRegressionError = error.message;
+      } else {
+        throw error;
+      }
+    }
+  }
   await saveStudioProject(extractedRoot, game, result.project);
   const reloaded = await loadStudioWorkspace(extractedRoot, game);
   sendJson(req, res, 200, {
@@ -591,6 +615,8 @@ async function handleStudioEdit(
     changeId: result.changeId,
     createdProject: result.createdProject,
     createdLayer: result.createdLayer,
+    ...(logicRegression !== undefined ? { logicRegression } : {}),
+    ...(logicRegressionError !== undefined ? { logicRegressionError } : {}),
     projectContentHash: result.project.contentHash,
     revision: reloaded.snapshot.revision,
     state: reloaded.snapshot,
@@ -667,6 +693,62 @@ async function handleStudioRebase(
   });
 }
 
+async function handleStudioLogicRegression(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  extractedRoot: string,
+  game: string,
+): Promise<void> {
+  if (!checkSameOrigin(req, res)) return;
+  const body = await readJsonBody(req, 64 * 1024);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    sendJson(req, res, 400, { ok: false, error: "Logic regression body must be a JSON object" });
+    return;
+  }
+  const raw = body as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (key !== "scenarioIds") {
+      sendJson(req, res, 400, { ok: false, error: `Unknown logic regression option: ${key}` });
+      return;
+    }
+  }
+  let scenarioIds: string[] | undefined;
+  if (raw.scenarioIds !== undefined) {
+    if (!Array.isArray(raw.scenarioIds)) {
+      sendJson(req, res, 400, { ok: false, error: "scenarioIds must be an array of strings" });
+      return;
+    }
+    if (
+      raw.scenarioIds.length === 0 ||
+      raw.scenarioIds.length > STUDIO_LOGIC_REGRESSION_MAX_SCENARIOS ||
+      !raw.scenarioIds.every((id) => typeof id === "string")
+    ) {
+      sendJson(req, res, 400, {
+        ok: false,
+        error: `scenarioIds must contain 1..${STUDIO_LOGIC_REGRESSION_MAX_SCENARIOS} strings`,
+      });
+      return;
+    }
+    scenarioIds = raw.scenarioIds as string[];
+  }
+  const workspace = await loadStudioWorkspace(extractedRoot, game);
+  if (workspace.projectError) {
+    sendJson(req, res, 409, {
+      ok: false,
+      error: `Project is invalid: ${workspace.projectError}`,
+    });
+    return;
+  }
+  const report = runStudioLogicRegression({
+    base: workspace.base,
+    baseAssets: workspace.baseAssets,
+    before: null,
+    after: workspace.project,
+    ...(scenarioIds !== undefined ? { scenarioIds } : {}),
+  });
+  sendJson(req, res, 200, { ok: true, report });
+}
+
 async function handleStudioApi(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -697,6 +779,11 @@ async function handleStudioApi(
   if (endpoint === "rebase" && rest.length === 1) {
     if (!checkMethods(req, res, ["POST"])) return;
     await handleStudioRebase(req, res, extractedRoot, game);
+    return;
+  }
+  if (endpoint === "logic-regression" && rest.length === 1) {
+    if (!checkMethods(req, res, ["POST"])) return;
+    await handleStudioLogicRegression(req, res, extractedRoot, game);
     return;
   }
   if (endpoint === "publish" && rest.length === 1) {
@@ -862,6 +949,7 @@ export async function handleStudioRequest(
             ? error.status
             : error instanceof StudioEditError ||
                 error instanceof StudioProjectError ||
+                error instanceof StudioLogicRegressionError ||
                 error instanceof RemakePackValidationError
               ? 400
             : error instanceof PngCodecError

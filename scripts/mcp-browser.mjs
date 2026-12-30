@@ -376,6 +376,12 @@ async function loadNativeReference({ game, frames, audio }) {
   };
 }
 
+const studioIdentifierSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "invalid identifier");
+
 const studioEditSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("palette-color"),
@@ -472,6 +478,83 @@ const studioEditSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("binding-remove"),
     bindingId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+  }),
+  z.object({
+    type: z.literal("logic-mission-variable"),
+    missionId: studioIdentifierSchema,
+    name: studioIdentifierSchema,
+    value: z.number().finite().min(-1_000_000_000).max(1_000_000_000).nullable(),
+  }),
+  z.object({
+    type: z.literal("logic-objective-amount"),
+    missionId: studioIdentifierSchema,
+    objectiveId: studioIdentifierSchema,
+    amount: z.number().finite().min(0).max(1_000_000_000),
+  }),
+  z.object({
+    type: z.literal("logic-condition-number"),
+    missionId: studioIdentifierSchema,
+    outcome: z.enum(["victory", "defeat"]),
+    conditionKind: z.enum([
+      "entityDefeated",
+      "entityAlive",
+      "entityInZone",
+      "resourceAtLeast",
+      "resourceCollected",
+      "entitiesBuilt",
+      "timeElapsed",
+      "variable",
+    ]),
+    value: z.number().finite().min(-1_000_000_000).max(1_000_000_000),
+  }),
+  z.object({
+    type: z.literal("logic-resource"),
+    resourceId: studioIdentifierSchema,
+    field: z.enum(["initial", "max"]),
+    value: z.number().int().min(0).max(1_000_000_000).nullable(),
+  }),
+  z.object({
+    type: z.literal("logic-type-stat"),
+    kind: z.enum(["unit", "building"]),
+    typeId: studioIdentifierSchema,
+    field: z.enum([
+      "hp",
+      "speed",
+      "attackRange",
+      "buildTimeMs",
+      "damage",
+      "armor",
+      "reloadTicks",
+      "cost",
+      "incomePerSecond",
+      "storage",
+    ]),
+    resource: studioIdentifierSchema.optional(),
+    value: z.number().finite().min(-1_000_000_000).max(1_000_000_000).nullable(),
+  }),
+  z.object({
+    type: z.literal("logic-script-value"),
+    missionId: studioIdentifierSchema,
+    scriptId: studioIdentifierSchema,
+    actionIndex: z.number().int().min(0).max(15),
+    field: z.enum(["value", "amount", "text", "atMs", "everyMs", "maxRuns"]),
+    value: z.union([
+      z.number().finite().min(-1_000_000_000).max(1_000_000_000),
+      z.string().min(1).max(256),
+    ]),
+  }),
+  z.object({
+    type: z.literal("logic-override-set"),
+    targetId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
+    name: studioIdentifierSchema.optional(),
+    address: z.string().regex(/^0x[0-9a-fA-F]{1,8}$/).optional(),
+    code: z.string().min(1).max(20_000),
+    signature: z.string().min(1).max(256).optional(),
+    description: z.string().min(1).max(512).optional(),
+  }),
+  z.object({
+    type: z.literal("logic-override-remove"),
+    targetId: z.string().min(3).max(192).regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)+$/),
   }),
 ]);
 

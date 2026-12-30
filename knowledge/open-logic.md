@@ -1,10 +1,12 @@
-# Открытые функции 17.3–17.5: поток/ввод/камера/HUD, движение/бой/экономика/ИИ и скрипты миссий
+# Открытые функции 17.3–17.6: поток/ввод/камера/HUD, движение/бой/экономика/ИИ, скрипты миссий и правка в Studio
 
 Читаемые открытые функции поверх `game-model` (без ветвлений по id игры):
 - **17.3** — поток меню/миссий, ввод и выделение, камера/карта, HUD;
 - **17.4** — движение и приказы, бой, экономика и постройка, ИИ противника и волны спавна;
 - **17.5** — скрипты миссий, правила победы/поражения; диспетчер `native/open/override`
-  описан в [function-dispatch.md](function-dispatch.md).
+  описан в [function-dispatch.md](function-dispatch.md);
+- **17.6** — правка логики в Studio через `patches`/`overrides` и регрессия «до/после»
+  по сценарию описана в [studio-logic.md](studio-logic.md).
 
 Контракт — `packages/contracts/src/open-logic.ts` (браузерно-безопасен, только zod),
 реализация — `packages/runtime/src/remake/open-logic.ts` + чистые функции
@@ -210,9 +212,12 @@ alive/hp/maxHp/built/order/cooldownMs`), `production[]`, `spawns{}`,
 `passed` — все проверки состояния/кадра и согласованность отчёта. `warnings[]` —
 усечение `placements` до 256 сущностей и прочие предупреждения.
 
-Секция `remake.openLogic` — dev/верификационная конфигурация (скриптовые сценарии
-сверки), а не продуктовая настройка рантайма: она валидируется тестами и
-`verifyOpenLogicScenario`, продуктовый потребитель (17.6) появится позже.
+Секция `remake.openLogic` — конфигурация скриптовых сценариев сверки/регрессии.
+С 17.6 `exportRemakePack` валидирует её (`validateOpenLogicConfig`) и переносит
+сценарии в `BasePack.openLogic.scenarios[]` (ошибка — warning, секция пропускается);
+потребители — `verifyOpenLogicScenario` (dev-only оракул), `runOpenLogicScenario`
+и Studio-регрессия «до/после» (`POST /studio/<game>/api/logic-regression`,
+[studio-logic.md](studio-logic.md)).
 
 `verifyOpenLogicScenario({ rom, model, scenario })` (dev-only, Extractor/oracle)
 дополняет отчёт сверкой кадров: запускает встроенный `runM68kEmulator` и
@@ -256,13 +261,24 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
   переходит в `victory`, `dune-defeat` (старт `missionTimeMs=599990`) — в `defeat`
   (приоритет поражения при одновременно выполненных условиях). Локальная сверка с
   оракулом (`RUN_DUNE_OPEN_LOGIC=1`) даёт `passed: true`, кадр 1 совпадает (порог 0.99).
+- **`dune-mission1-victory` и `dune-mission1-defeat` (17.6)** — первая миссия Dune
+  от меню до победы/поражения на открытой логике: старт в `menu`, события
+  `start → select → c → briefing → c → level`, сценарные сущности из реальных таблиц
+  Dune (`const_yard`, `infantry`; для поражения — `raider_trike` `faction: "enemy"`
+  и `infantry` с `hp: 1`), `rules: "auto"` и реальная миссия `atreides_mission1`
+  извлечённой модели. `dune-mission1-victory` (4200 кадров) на кадре 4110
+  приходит к `victory` по цели `resourceAtLeast credits 1000`;
+  `dune-mission1-defeat` (5210 кадров) — к `defeat` по `entityDefeated` игрока.
+  Оба сценария проходят без оракула на локальной модели (`tests/studio-logic.test.ts`).
 
 ## Ограничения
 
 - `OpenLogicSession` пока не подключён к браузерному `main.ts`/`GameRuntime` как
-  замена рендера/ввода: это эталонная читаемая реализация для сверки и основа
-  17.6; `verifyOpenLogicScenario` и тесты — её потребители. Диспетчер функций
-  `native/open/override` и политика публикуемой сборки — `knowledge/function-dispatch.md`.
+  замена рендера/ввода: это эталонная читаемая реализация для сверки и регрессии
+  (17.6 — `knowledge/studio-logic.md`); потребители — `verifyOpenLogicScenario`,
+  `runOpenLogicScenario`, `runStudioLogicRegression` (Studio), тесты и сценарии
+  `dune-mission1-*`. Диспетчер функций `native/open/override` и политика
+  публикуемой сборки — `knowledge/function-dispatch.md`.
 - Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом
   (как в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой
   логики проверяется по checkpoint-ожиданиям.

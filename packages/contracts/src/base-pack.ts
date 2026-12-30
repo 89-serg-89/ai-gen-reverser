@@ -16,6 +16,10 @@ import {
   computeElementContentHash,
 } from "./content-hash.js";
 import { functionContractSchema } from "./function-contracts.js";
+import {
+  OPEN_LOGIC_MAX_SCENARIOS,
+  openLogicScenarioConfigSchema,
+} from "./open-logic.js";
 
 export const BASE_PACK_SCHEMA_VERSION = 2 as const;
 
@@ -163,6 +167,8 @@ export const basePackOpenLogicFunctionSchema = z.object({
 
 export const basePackOpenLogicSchema = z.object({
   functions: z.array(basePackOpenLogicFunctionSchema).default([]),
+  /** Этап 17.6: скриптовые сценарии сверки/регрессии открытой логики (из remake.openLogic). */
+  scenarios: z.array(openLogicScenarioConfigSchema).max(OPEN_LOGIC_MAX_SCENARIOS).default([]),
 });
 
 export const basePackEntityFieldSchema = z.object({
@@ -820,6 +826,8 @@ export function sealBasePackMarkup(input: unknown): BasePackMarkup {
 export interface BuildBasePackOptions {
   core?: unknown;
   openLogic?: unknown;
+  /** Этап 17.6: сценарии открытой логики из конфига игры (remake.openLogic). */
+  openLogicScenarios?: unknown;
   markup?: unknown;
   /** Дополнительная разметка Extractor (mutability-markup): сливается с функциями открытой логики/ядра. */
   markupExtras?: unknown;
@@ -1179,12 +1187,16 @@ export function buildBasePackFromRemakePack(
           hooks: markupHooks,
           events: markupEvents,
         };
-  const openLogic =
+  const openLogicBase =
     options.openLogic !== undefined
       ? options.openLogic
       : options.markup !== undefined
         ? { functions: [] }
         : { functions: openLogicFunctions };
+  const openLogic =
+    isRecord(openLogicBase) && options.openLogicScenarios !== undefined
+      ? { ...openLogicBase, scenarios: options.openLogicScenarios }
+      : openLogicBase;
 
   const input = {
     schemaVersion: BASE_PACK_SCHEMA_VERSION,

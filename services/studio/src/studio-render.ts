@@ -161,7 +161,8 @@ ${assetHtml || '<p class="muted">Нет ассетов</p>'}
 <li><a href="#panel-timeline">Timeline (${snapshot.timeline.traces.length} трасс)</a></li>
 <li><a href="#panel-frame-diff">Diff кадров (${snapshot.preview.frameFiles.length} PNG)</a></li>
 <li><a href="#panel-conflicts">Конфликты (${snapshot.conflicts.unresolved.length}) и регрессии (${snapshot.regressions.length})</a></li>
-<li><a href="#data-logic">Логика (${data.logic.length} функций)</a></li>
+<li><a href="#panel-logic">Логика и регрессия (${snapshot.logic.scenarios.length} сценариев)</a></li>
+<li><a href="#data-logic">Функции (${data.logic.length})</a></li>
 ${data.gameplay ? `<li><a href="#data-gameplay">Gameplay (${data.gameplay.entities.length} сущностей, ${data.gameplay.tables.length} таблиц)</a></li>` : ""}
 </ul>
 </aside>`;
@@ -616,6 +617,178 @@ ${hotLevels || hotPalettes ? `<h3>Живые превью (обновляютс�
 </section>`;
 }
 
+function renderLogicPanel(snapshot: StudioWorkspaceSnapshot): string {
+  const logic = snapshot.logic;
+  const scenarios =
+    logic.scenarios.length > 0
+      ? `<div class="grid">${logic.scenarios
+          .map(
+            (scenario) =>
+              `<article class="card" id="logic-scenario-${attr(scenario.id)}"><h3 class="mono">${escapeHtml(scenario.id)}</h3><p class="muted">кадров: ${scenario.frames} · rules: ${escapeHtml(scenario.rules)} · checkpoint: ${escapeHtml(scenario.checkpoints.join(", ") || "—")}</p></article>`,
+          )
+          .join("")}</div>`
+      : '<p class="muted">В Base Pack нет сценариев openLogic (переэкспортируйте базу с <code>remake.openLogic</code>).</p>';
+  const scenarioOptions = logic.scenarios
+    .map((scenario) => `<option value="${attr(scenario.id)}">${escapeHtml(scenario.id)}</option>`)
+    .join("");
+  const regression = `<article class="card" id="logic-regression">
+<h3>Регрессия открытой логики «до/после»</h3>
+<p class="muted">Прогон сценариев на Base Pack (или прежнем Project) и на текущем Project без оракула/ROM; отчёт показывает изменения состояний checkpoint и регрессии.</p>
+<form class="inline-form" data-logic-regression-form>
+<label class="field">сценарий <select name="scenarioId"><option value="">все сценарии</option>${scenarioOptions}</select></label>
+<button class="button small" type="submit">Прогнать регрессию</button>
+</form>
+<div data-logic-regression-result><p class="muted">Отчёт регрессии появится здесь.</p></div>
+</article>`;
+
+  const conditionForm = (
+    missionId: string,
+    outcome: "victory" | "defeat",
+    condition: { kind: string; value?: number },
+  ) =>
+    condition.value !== undefined
+      ? `<form class="inline-form" data-edit-type="logic-condition-number" data-mission-id="${attr(missionId)}" data-outcome="${outcome}" data-condition-kind="${attr(condition.kind)}"><span class="mono">${escapeHtml(condition.kind)}</span><input type="number" step="1" name="value" value="${condition.value}"><button class="button small" type="submit">OK</button></form>`
+      : `<span class="badge">${escapeHtml(condition.kind)}</span>`;
+
+  const missionCards = logic.missions
+    .map((mission) => {
+      const variables = Object.entries(mission.variables)
+        .map(
+          ([name, value]) =>
+            `<form class="inline-form" data-edit-type="logic-mission-variable" data-mission-id="${attr(mission.id)}" data-name="${attr(name)}"><span class="mono">${escapeHtml(name)}</span><input type="number" step="any" name="value" value="${value}"><button class="button small" type="submit">OK</button></form>`,
+        )
+        .join(" ");
+      const newVariable = `<form class="inline-form" data-edit-type="logic-mission-variable" data-mission-id="${attr(mission.id)}"><span class="muted">+ переменная</span><input type="text" name="name" placeholder="name" required><input type="number" step="any" name="value" placeholder="value"><button class="button small" type="submit">OK</button></form>`;
+      const objectives = mission.objectives
+        .map((objective) =>
+          objective.amount !== undefined
+            ? `<form class="inline-form" data-edit-type="logic-objective-amount" data-mission-id="${attr(mission.id)}" data-objective-id="${attr(objective.id)}"><span class="mono">${escapeHtml(objective.id)}</span> (${escapeHtml(objective.conditionKind)}) <input type="number" step="any" name="amount" value="${objective.amount}"><button class="button small" type="submit">OK</button></form>`
+            : `<span class="badge">${escapeHtml(objective.id)}: ${escapeHtml(objective.conditionKind)}</span>`,
+        )
+        .join(" ");
+      const victory = mission.victoryConditions
+        .map((condition) => conditionForm(mission.id, "victory", condition))
+        .join(" ");
+      const defeat = mission.defeatConditions
+        .map((condition) => conditionForm(mission.id, "defeat", condition))
+        .join(" ");
+      const scripts = mission.scripts
+        .map((script) => {
+          const triggerForm =
+            script.triggerKind === "time" && script.atMs !== undefined
+              ? `<form class="inline-form" data-edit-type="logic-script-value" data-mission-id="${attr(mission.id)}" data-script-id="${attr(script.id)}" data-action-index="0" data-field="atMs"><span class="muted">atMs</span><input type="number" step="1" name="value" value="${script.atMs}"><button class="button small" type="submit">OK</button></form>`
+              : `<span class="badge">trigger:${escapeHtml(script.triggerKind)}</span>`;
+          const repeatForms = script.repeat
+            ? `<form class="inline-form" data-edit-type="logic-script-value" data-mission-id="${attr(mission.id)}" data-script-id="${attr(script.id)}" data-action-index="0" data-field="everyMs"><span class="muted">everyMs</span><input type="number" step="1" name="value" value="${script.repeat.everyMs}"><button class="button small" type="submit">OK</button></form><form class="inline-form" data-edit-type="logic-script-value" data-mission-id="${attr(mission.id)}" data-script-id="${attr(script.id)}" data-action-index="0" data-field="maxRuns"><span class="muted">maxRuns</span><input type="number" step="1" name="value" value="${script.repeat.maxRuns}"><button class="button small" type="submit">OK</button></form>`
+            : "";
+          const actions = script.actions
+            .map((action) => {
+              const field =
+                action.kind === "setVariable"
+                  ? "value"
+                  : action.kind === "addResource" || action.kind === "collectResource"
+                    ? "amount"
+                    : action.kind === "message"
+                      ? "text"
+                      : undefined;
+              if (field === undefined || action.value === undefined) {
+                return `<li><span class="mono">${escapeHtml(action.summary)}</span></li>`;
+              }
+              const input =
+                field === "text"
+                  ? `<input class="wide" type="text" name="value" value="${attr(action.value)}">`
+                  : `<input type="number" step="any" name="value" value="${attr(action.value)}">`;
+              return `<li><form class="inline-form" data-edit-type="logic-script-value" data-mission-id="${attr(mission.id)}" data-script-id="${attr(script.id)}" data-action-index="${action.index}" data-field="${field}"><span class="muted">#${action.index} ${escapeHtml(action.kind)}</span>${input}<button class="button small" type="submit">OK</button></form></li>`;
+            })
+            .join("");
+          return `<li class="mono">${escapeHtml(script.id)} ${triggerForm} ${repeatForms}${actions ? `<ul>${actions}</ul>` : ""}</li>`;
+        })
+        .join("");
+      return `<article class="card" id="logic-mission-${attr(mission.id)}"><h3>${escapeHtml(mission.name ?? mission.id)} <span class="muted">${escapeHtml(mission.id)}</span></h3>
+<p class="muted">Переменные (пустое значение удаляет):</p>${variables} ${newVariable}
+<p class="muted">Цели:</p>${objectives || '<span class="muted">—</span>'}
+<p class="muted">Победа:</p>${victory || '<span class="muted">—</span>'}
+<p class="muted">Поражение:</p>${defeat || '<span class="muted">—</span>'}
+${scripts ? `<p class="muted">Скрипты:</p><ul>${scripts}</ul>` : ""}
+</article>`;
+    })
+    .join("");
+
+  const resources = logic.resources
+    .map(
+      (resource) =>
+        `<article class="card" id="logic-resource-${attr(resource.id)}"><h3 class="mono">${escapeHtml(resource.id)}</h3>
+<form class="inline-form" data-edit-type="logic-resource" data-resource-id="${attr(resource.id)}" data-field="initial"><span class="muted">initial</span><input type="number" step="1" name="value" value="${resource.initial}"><button class="button small" type="submit">OK</button></form>
+<form class="inline-form" data-edit-type="logic-resource" data-resource-id="${attr(resource.id)}" data-field="max"><span class="muted">max</span><input type="number" step="1" name="value" value="${resource.max ?? ""}"><button class="button small" type="submit">OK</button></form>
+</article>`,
+    )
+    .join("");
+
+  const typeCard = (
+    kind: "unit" | "building",
+    entry: {
+      id: string;
+      name?: string;
+      hp: number;
+      speed?: number;
+      attackRange?: number;
+      damage?: number;
+      armor?: number;
+      reloadTicks?: number;
+      buildTimeMs: number;
+      cost: Record<string, number>;
+    },
+  ) => {
+    const field = (
+      name: string,
+      value: number | undefined,
+      opts: { resource?: string } = {},
+    ) => {
+      if (value === undefined) return "";
+      return `<form class="inline-form" data-edit-type="logic-type-stat" data-kind="${kind}" data-type-id="${attr(entry.id)}" data-field="${name}"${opts.resource !== undefined ? ` data-resource="${attr(opts.resource)}"` : ""}><span class="muted">${escapeHtml(name)}</span><input type="number" step="any" name="value" value="${value}"><button class="button small" type="submit">OK</button></form>`;
+    };
+    const costs = Object.entries(entry.cost)
+      .map(([resource, value]) => field("cost", value, { resource }))
+      .join("");
+    return `<article class="card" id="logic-${kind}-${attr(entry.id)}"><h3>${escapeHtml(entry.name ?? entry.id)} <span class="muted">${escapeHtml(entry.id)}</span></h3>
+${field("hp", entry.hp)}
+${kind === "unit" ? field("speed", entry.speed) + field("attackRange", entry.attackRange) : ""}
+${field("damage", entry.damage)}${field("armor", entry.armor)}${field("reloadTicks", entry.reloadTicks)}
+${field("buildTimeMs", entry.buildTimeMs)}
+${costs ? `<p class="muted">cost:</p>${costs}` : ""}
+</article>`;
+  };
+  const units = logic.units.map((unit) => typeCard("unit", unit)).join("");
+  const buildings = logic.buildings.map((building) => typeCard("building", building)).join("");
+
+  const overrides = logic.openFunctions
+    .map((fn) => {
+      const existing = logic.overrides.find(
+        (entry) => entry.targetId === fn.id || entry.id === fn.id || entry.name === fn.name,
+      );
+      return `<article class="card" id="logic-fn-${attr(fn.id)}"><h3 class="mono">${escapeHtml(fn.id)}</h3>
+<p class="muted">${escapeHtml(fn.name)}${fn.address ? ` @ ${escapeHtml(fn.address)}` : ""}${existing ? ` · override: ${escapeHtml(existing.id)}` : ""}</p>
+<form data-edit-type="logic-override-set" data-target-id="${attr(fn.id)}">
+<label class="field" style="display:block">override (TS-функция, слой <code>overrides</code>)<textarea name="code" rows="5" style="width:100%;box-sizing:border-box" placeholder="export function ${escapeHtml(fn.name)}(...args: unknown[]) { return undefined; }"></textarea></label>
+<button class="button small" type="submit">Сохранить override</button>
+</form>
+<form class="inline-form" data-edit-type="logic-override-remove" data-target-id="${attr(fn.id)}"><button class="button small" type="submit">Удалить override</button></form>
+</article>`;
+    })
+    .join("");
+
+  return `<section class="panel" id="panel-logic" data-panel="logic"><h2>Логика и регрессия</h2>
+<p class="muted">Правки игровой модели (переменные миссий, цели, таймеры, ресурсы, характеристики, скрипты) сохраняются как автоматически сгенерированный unified diff в слое <code>patches</code> — без ручного редактирования сгенерированного кода. Замены функций сохраняются в слое <code>overrides</code>. Каждая правка логики проверяется регрессией «до/после» по сценариям.</p>
+<h3>Сценарии open-logic</h3>${scenarios}
+${regression}
+<h3>Миссии</h3><div class="grid">${missionCards || '<p class="muted">Игровая модель не загружена.</p>'}</div>
+<h3>Ресурсы</h3><div class="grid">${resources || '<p class="muted">Ресурсов нет.</p>'}</div>
+<h3>Юниты</h3><div class="grid">${units || '<p class="muted">Юнитов нет.</p>'}</div>
+<h3>Здания</h3><div class="grid">${buildings || '<p class="muted">Зданий нет.</p>'}</div>
+<h3>Открытые функции и overrides</h3><div class="grid">${overrides || '<p class="muted">Открытых функций нет.</p>'}</div>
+</section>`;
+}
+
 function renderDataPanels(snapshot: StudioWorkspaceSnapshot): string {
   const data = snapshot.tree.data;
   const scenes = data.palettes.length + data.sprites.length + data.levels.length + data.logic.length;
@@ -738,13 +911,14 @@ export function renderStudioPage(params: StudioPageParams): string {
 <a href="#panel-frame-diff">Diff</a>
 <a href="#panel-publish">Публикация</a>
 <a href="#panel-assistant">Ассистент</a>
+<a href="#panel-logic">Логика</a>
 <a href="#panel-conflicts">Конфликты</a>
 </nav>
 <span class="badge">revision <code data-revision-badge>${escapeHtml(snapshot.revision.slice(0, 12))}</code></span>
 <a class="button" href="/game/${encodeURIComponent(snapshot.game)}/">Просмотр ассетов</a>
 ${snapshot.preview.web.present ? `<a class="button" href="${attr(snapshot.preview.web.url)}" target="_blank" rel="noopener">Открыть ремейк</a>` : ""}
 </header>
-<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-assistant-url="/studio/${encodeURIComponent(snapshot.game)}/api/assistant" data-publish-url="/studio/${encodeURIComponent(snapshot.game)}/api/publish" data-export-project-url="/studio/${encodeURIComponent(snapshot.game)}/api/export-project" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-interval-ms="${hotReload.intervalMs}">
+<div class="studio-layout" data-studio-root data-game="${attr(snapshot.game)}" data-current-revision="${attr(snapshot.revision)}" data-poll-url="${attr(hotReload.pollUrl)}" data-state-url="${attr(hotReload.stateUrl)}" data-edit-url="${attr(hotReload.editUrl)}" data-assistant-url="/studio/${encodeURIComponent(snapshot.game)}/api/assistant" data-publish-url="/studio/${encodeURIComponent(snapshot.game)}/api/publish" data-export-project-url="/studio/${encodeURIComponent(snapshot.game)}/api/export-project" data-diff-url="/studio/${encodeURIComponent(snapshot.game)}/api/diff" data-logic-regression-url="/studio/${encodeURIComponent(snapshot.game)}/api/logic-regression" data-interval-ms="${hotReload.intervalMs}">
 ${renderTree(snapshot)}
 <main class="panels">
 ${renderPreviewPanel(snapshot)}
@@ -758,6 +932,7 @@ ${renderTimeline(snapshot)}
 ${renderFrameDiffPanel(params)}
 ${renderPublishPanel(snapshot)}
 ${renderAssistantPanel(snapshot)}
+${renderLogicPanel(snapshot)}
 ${renderDataPanels(snapshot)}
 ${renderConflictsPanel(snapshot)}
 </main>

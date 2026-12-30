@@ -49,10 +49,14 @@ Studio UI (POST /studio/<game>/api/assistant)
 
 | `kind` | Содержимое | Применение |
 | --- | --- | --- |
-| `edit` | `edit: StudioEdit` (те же типы, что у редакторов 13.4: палитра, спрайт/кадр/анимация, уровень/палитра/spawn, трек) | `applyStudioEdit` с `provenance { source: "llm", tool: "studio-assistant" }`; сухой прогон preview + `parseRemakePack` |
+| `edit` | `edit: StudioEdit` из явного allowlist `STUDIO_ASSISTANT_EDIT_TYPES` (типы редакторов 13.4/16.2/16.4: палитра, спрайт/кадр/анимация, уровень/палитра/spawn, трек, текст, bindings; **без** `logic-*`, включая `logic-override-set`/`logic-override-remove` с произвольным кодом) | `applyStudioEdit` с `provenance { source: "llm", tool: "studio-assistant" }`; сухой прогон preview + `parseRemakePack`; тип вне allowlist отклоняется `studioAssistantProposalSchema` (422) и повторно проверяется перед применением |
 | `hook-set` | `id?` (`hook:<name>`), `name`, `point`, `hookKind` (`before`/`after`), `handler` (JS-функция строкой ≤ 8192 байт), `targetId?`, `description?` | слой `layer:studio-hooks` (kind `hooks`), change `set`; замена одного и того же hook id |
 | `hook-remove` | `id` существующего хука | слой `layer:studio-hooks`, change `remove`; допускается для хука из `base.markup.hooks` или слоёв `hooks` |
 
+- Граница LLM-кода: ассистент не может создавать/менять `overrides` или патчи
+  логики (`logic-*`); произвольный исполняемый TS-код из LLM-ответа не попадает
+  в `project.json`/сборку через `edit`. Ручные правки logic-override доступны
+  только через Studio UI/`POST /api/edit` (доверенный ввод пользователя).
 - `hook-set` проверяет `point` по `MOD_HOOK_REGISTRY` и `(point, hookKind)` через
   `isAllowedModHookKind` (`replace` запрещён). `handler` должен быть одной
   JavaScript-функцией (`function`/стрелка/`export default ...`) без TS-аннотаций.

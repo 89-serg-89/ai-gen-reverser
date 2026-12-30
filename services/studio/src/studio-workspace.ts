@@ -267,6 +267,86 @@ export interface StudioLogicFunctionItem {
   contract?: unknown;
 }
 
+export interface StudioLogicScenarioItem {
+  id: string;
+  frames: number;
+  rules: string;
+  checkpointCount: number;
+  checkpoints: string[];
+}
+
+export interface StudioLogicConditionItem {
+  kind: string;
+  value?: number;
+}
+
+export interface StudioLogicScriptActionItem {
+  index: number;
+  kind: string;
+  summary: string;
+  value?: string | number;
+}
+
+export interface StudioLogicScriptItem {
+  id: string;
+  triggerKind: string;
+  atMs?: number;
+  repeat?: { everyMs: number; maxRuns: number };
+  actions: StudioLogicScriptActionItem[];
+}
+
+export interface StudioLogicMissionItem {
+  id: string;
+  name?: string;
+  variables: Record<string, number>;
+  objectives: Array<{
+    id: string;
+    title?: string;
+    kind: string;
+    conditionKind: string;
+    amount?: number;
+  }>;
+  victoryConditions: StudioLogicConditionItem[];
+  defeatConditions: StudioLogicConditionItem[];
+  scripts: StudioLogicScriptItem[];
+}
+
+export interface StudioLogicItem {
+  modelAsset?: string;
+  scenarios: StudioLogicScenarioItem[];
+  missions: StudioLogicMissionItem[];
+  resources: Array<{ id: string; initial: number; max?: number }>;
+  units: Array<{
+    id: string;
+    name?: string;
+    hp: number;
+    speed: number;
+    attackRange?: number;
+    damage?: number;
+    armor?: number;
+    reloadTicks?: number;
+    buildTimeMs: number;
+    cost: Record<string, number>;
+  }>;
+  buildings: Array<{
+    id: string;
+    name?: string;
+    hp: number;
+    buildTimeMs: number;
+    cost: Record<string, number>;
+    incomePerSecond?: Record<string, number>;
+    storage?: Record<string, number>;
+  }>;
+  openFunctions: Array<{
+    id: string;
+    name: string;
+    address?: string;
+    asset: string;
+    signature?: string;
+  }>;
+  overrides: Array<{ id: string; targetId: string; name: string; asset: string }>;
+}
+
 export interface StudioEntityView {
   id: string;
   name?: string;
@@ -442,6 +522,7 @@ export interface StudioWorkspaceSnapshot {
     };
   };
   entities: StudioEntityView[];
+  logic: StudioLogicItem;
   timeline: StudioTimeline;
   conflicts: StudioConflicts;
   regressions: StudioRegressionEntry[];
@@ -724,6 +805,155 @@ function buildRuntimeTimeline(
     );
     return null;
   }
+}
+
+function buildLogicItem(
+  base: BasePack,
+  pack: RemakePack,
+  model: GameModel | null,
+): StudioLogicItem {
+  const scenarios: StudioLogicScenarioItem[] = base.openLogic.scenarios.map((scenario) => ({
+    id: scenario.id,
+    frames: scenario.frames,
+    rules: scenario.rules,
+    checkpointCount: scenario.checkpoints.length,
+    checkpoints: scenario.checkpoints.map(
+      (checkpoint) => checkpoint.id ?? `frame:${checkpoint.frame}`,
+    ),
+  }));
+  const conditionValue = (condition: { kind: string }): number | undefined => {
+    const raw = condition as unknown as Record<string, unknown>;
+    switch (condition.kind) {
+      case "entityDefeated":
+      case "entitiesBuilt":
+        return typeof raw.count === "number" ? raw.count : undefined;
+      case "entityAlive":
+      case "entityInZone":
+        return typeof raw.atLeast === "number" ? raw.atLeast : undefined;
+      case "resourceAtLeast":
+      case "resourceCollected":
+        return typeof raw.amount === "number" ? raw.amount : undefined;
+      case "timeElapsed":
+        return typeof raw.ms === "number" ? raw.ms : undefined;
+      case "variable":
+        return typeof raw.value === "number" ? raw.value : undefined;
+      default:
+        return undefined;
+    }
+  };
+  const missions: StudioLogicMissionItem[] = model
+    ? Object.entries(model.missions).map(([id, mission]) => ({
+        id,
+        ...(mission.name !== undefined ? { name: mission.name } : {}),
+        variables: { ...mission.variables },
+        objectives: mission.objectives.map((objective) => ({
+          id: objective.id,
+          ...(objective.title !== undefined ? { title: objective.title } : {}),
+          kind: objective.kind,
+          conditionKind: objective.condition.kind,
+          ...(objective.condition.kind === "resourceAtLeast" ||
+          objective.condition.kind === "resourceCollected"
+            ? { amount: objective.condition.amount }
+            : {}),
+        })),
+        victoryConditions: mission.victory.conditions.map((condition) => ({
+          kind: condition.kind,
+          ...(conditionValue(condition) !== undefined
+            ? { value: conditionValue(condition) }
+            : {}),
+        })),
+        defeatConditions: mission.defeat.conditions.map((condition) => ({
+          kind: condition.kind,
+          ...(conditionValue(condition) !== undefined
+            ? { value: conditionValue(condition) }
+            : {}),
+        })),
+        scripts: mission.scripts.map((script) => {
+          const trigger = script.trigger;
+          return {
+            id: script.id,
+            triggerKind: trigger.kind,
+            ...(trigger.kind === "time" ? { atMs: trigger.atMs } : {}),
+            ...(script.repeat !== undefined
+              ? { repeat: { everyMs: script.repeat.everyMs, maxRuns: script.repeat.maxRuns } }
+              : {}),
+            actions: script.actions.map((action, index) => {
+              const raw = action as unknown as Record<string, unknown>;
+              const value =
+                action.kind === "setVariable"
+                  ? (raw.value as number)
+                  : action.kind === "addResource" || action.kind === "collectResource"
+                    ? (raw.amount as number)
+                    : action.kind === "message"
+                      ? (raw.text as string)
+                      : action.kind === "finishMission"
+                        ? (raw.outcome as string)
+                        : undefined;
+              return {
+                index,
+                kind: action.kind,
+                summary: JSON.stringify(action),
+                ...(value !== undefined ? { value } : {}),
+              };
+            }),
+          };
+        }),
+      }))
+    : [];
+  return {
+    ...(pack.gameModel !== undefined ? { modelAsset: pack.gameModel } : {}),
+    scenarios,
+    missions,
+    resources: model
+      ? Object.entries(model.resources).map(([id, resource]) => ({
+          id,
+          initial: resource.initial,
+          ...(resource.max !== undefined ? { max: resource.max } : {}),
+        }))
+      : [],
+    units: model
+      ? Object.entries(model.units).map(([id, unit]) => ({
+          id,
+          ...(unit.name !== undefined ? { name: unit.name } : {}),
+          hp: unit.hp,
+          speed: unit.speed,
+          ...(unit.attackRange !== undefined ? { attackRange: unit.attackRange } : {}),
+          ...(unit.stats.damage !== undefined ? { damage: unit.stats.damage } : {}),
+          ...(unit.stats.armor !== undefined ? { armor: unit.stats.armor } : {}),
+          ...(unit.stats.reloadTicks !== undefined
+            ? { reloadTicks: unit.stats.reloadTicks }
+            : {}),
+          buildTimeMs: unit.buildTimeMs,
+          cost: { ...unit.cost },
+        }))
+      : [],
+    buildings: model
+      ? Object.entries(model.buildings).map(([id, building]) => ({
+          id,
+          ...(building.name !== undefined ? { name: building.name } : {}),
+          hp: building.hp,
+          buildTimeMs: building.buildTimeMs,
+          cost: { ...building.cost },
+          ...(building.incomePerSecond !== undefined
+            ? { incomePerSecond: { ...building.incomePerSecond } }
+            : {}),
+          ...(building.storage !== undefined ? { storage: { ...building.storage } } : {}),
+        }))
+      : [],
+    openFunctions: base.openLogic.functions.map((fn) => ({
+      id: fn.id,
+      name: fn.name,
+      ...(fn.address !== undefined ? { address: fn.address } : {}),
+      asset: fn.asset,
+      ...(fn.signature !== undefined ? { signature: fn.signature } : {}),
+    })),
+    overrides: (pack.overrides ?? []).map((entry) => ({
+      id: entry.id,
+      targetId: entry.targetId,
+      name: entry.name,
+      asset: entry.asset,
+    })),
+  };
 }
 
 function summarizeGameplay(gameplay: unknown): StudioGameplaySummary | null {
@@ -1746,6 +1976,7 @@ export async function loadStudioWorkspace(
       },
     },
     entities,
+    logic: buildLogicItem(base, previewPack, gameModel),
     timeline,
     conflicts,
     regressions,

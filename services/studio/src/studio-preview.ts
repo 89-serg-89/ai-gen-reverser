@@ -17,6 +17,7 @@ import {
   type ProjectBindingChange,
   type ProjectDataChange,
   type ProjectLayer,
+  type ProjectOverrideChange,
   type ProjectPatchChange,
 } from "@ai-gen-reverser/contracts/project.js";
 import {
@@ -25,6 +26,10 @@ import {
   ProjectPatchError,
   resolvePatchTarget,
 } from "@ai-gen-reverser/contracts/project-patches.js";
+import {
+  inferFunctionContractFromSource,
+  normalizeFunctionContract,
+} from "@ai-gen-reverser/contracts/function-contracts.js";
 import {
   parseLevel,
   parseRemakePack,
@@ -494,6 +499,136 @@ function applyPatchChange(
   }
 }
 
+function refreshPreviewAssetMetadata(pack: RemakePack, assetPath: string, buffer: Buffer): void {
+  const packAsset = pack.assets.find((asset) => asset.path === assetPath);
+  if (packAsset !== undefined) {
+    packAsset.bytes = buffer.length;
+    packAsset.sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+  }
+}
+
+function applyOverrideChange(
+  change: ProjectOverrideChange,
+  base: BasePack,
+  pack: RemakePack,
+  assets: Map<string, Buffer>,
+  baseAssets: ReadonlyMap<string, Buffer>,
+  renamedAssets: Map<string, string>,
+): void {
+  const overrides = pack.overrides ? [...pack.overrides] : [];
+  if (change.op === "remove") {
+    const before = overrides.length;
+    const remaining = overrides.filter(
+      (entry) =>
+        entry.id !== change.targetId &&
+        entry.targetId !== change.targetId &&
+        entry.name !== change.targetId.replace(/^(?:function|open):/, ""),
+    );
+    pack.overrides = remaining;
+    if (pack.overrides.length === 0) delete pack.overrides;
+    if (remaining.length === before) {
+      // Слой мог содержать только remove на базе без замены — это не ошибка предпросмотра.
+      return;
+    }
+    const removed = overrides.find(
+      (entry) =>
+        entry.id === change.targetId ||
+        entry.targetId === change.targetId ||
+        entry.name === change.targetId.replace(/^(?:function|open):/, ""),
+    );
+    if (removed !== undefined) {
+      const baseAsset = base.assets.find((asset) => asset.path === removed.asset);
+      const basePath =
+        baseAsset?.path ??
+        [...renamedAssets.entries()].find(([, renamed]) => renamed === removed.asset)?.[0] ??
+        removed.asset;
+      const currentPath = renamedAssets.get(basePath) ?? basePath;
+      const originalBytes = baseAssets.get(basePath);
+      if (originalBytes !== undefined) {
+        const restored = Buffer.from(originalBytes);
+        assets.set(currentPath, restored);
+        refreshPreviewAssetMetadata(pack, currentPath, restored);
+      }
+    }
+    return;
+  }
+
+  const payload = change.override;
+  const target = resolvePatchTarget(base, change.targetId, {
+    ...(payload.name !== undefined ? { name: payload.name } : {}),
+    ...(payload.address !== undefined ? { address: payload.address } : {}),
+  });
+  const markupFn = base.markup.functions.find(
+    (fn) =>
+      fn.id === change.targetId ||
+      (payload.name !== undefined && fn.name === payload.name) ||
+      (payload.address !== undefined && fn.address.toLowerCase() === payload.address.toLowerCase()),
+  );
+  const openFn = base.openLogic.functions.find(
+    (fn) =>
+      fn.id === change.targetId ||
+      fn.id === markupFn?.openLogicId ||
+      fn.functionId === markupFn?.id ||
+      (payload.name !== undefined && fn.name === payload.name),
+  );
+  const assetPathBase =
+    target?.kind === "function" ? target.assetPath : openFn?.asset;
+  if (assetPathBase === undefined) {
+    throw new StudioPreviewError(
+      `Unknown override target '${change.targetId}' (change '${change.id}')`,
+    );
+  }
+  const assetPath = renamedAssets.get(assetPathBase) ?? assetPathBase;
+  const functionName =
+    target?.kind === "function"
+      ? target.functionName
+      : (openFn?.name ?? markupFn?.name ?? payload.name ?? change.targetId.replace(/^(?:function|open):/, ""));
+  const address = payload.address ?? markupFn?.address ?? openFn?.address;
+  if (address === undefined) {
+    throw new StudioPreviewError(
+      `Override target '${change.targetId}' has no function address in base pack`,
+    );
+  }
+  const source = payload.code ?? assets.get(assetPath)?.toString("utf-8");
+  if (source === undefined) {
+    throw new StudioPreviewError(`Override target asset '${assetPath}' is missing in preview assets`);
+  }
+  if (payload.code !== undefined && !patchExportsFunction(source, functionName)) {
+    throw new StudioPreviewError(
+      `Override '${change.id}' does not export function '${functionName}'`,
+    );
+  }
+  const buffer = Buffer.from(source, "utf-8");
+  assets.set(assetPath, buffer);
+  refreshPreviewAssetMetadata(pack, assetPath, buffer);
+  let contractSource = payload.contract;
+  if (contractSource === undefined) {
+    if (markupFn?.contract !== undefined) {
+      contractSource = markupFn.contract;
+    } else {
+      const baseSource = baseAssets.get(assetPath)?.toString("utf-8") ?? source;
+      contractSource = inferFunctionContractFromSource(baseSource, functionName, markupFn?.signature);
+    }
+  }
+  const contract = normalizeFunctionContract(contractSource ?? {});
+  const entry = {
+    id: change.targetId,
+    targetId: change.targetId,
+    name: functionName,
+    address,
+    asset: assetPath,
+    contract,
+    ...(payload.signature !== undefined ? { signature: payload.signature } : {}),
+    ...(payload.description !== undefined ? { description: payload.description } : {}),
+  };
+  const index = overrides.findIndex(
+    (candidate) => candidate.id === entry.id || candidate.targetId === entry.targetId,
+  );
+  if (index >= 0) overrides[index] = entry;
+  else overrides.push(entry);
+  pack.overrides = overrides;
+}
+
 /**
  * Проецирует Project на Base Pack для предпросмотра Studio.
  * Неизменяемая база не мутируется: pack/assets — копии.
@@ -517,6 +652,7 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
       layer.kind !== "assets" &&
       layer.kind !== "data" &&
       layer.kind !== "bindings" &&
+      layer.kind !== "overrides" &&
       layer.kind !== "patches" &&
       layer.changes.length > 0
     ) {
@@ -542,6 +678,20 @@ export function applyStudioProjectPreview(input: StudioPreviewInput): StudioPrev
   for (const layer of layers) {
     if (layer.kind === "bindings") {
       for (const change of layer.changes) applyBindingChange(change as ProjectBindingChange, pack);
+    }
+  }
+  for (const layer of layers) {
+    if (layer.kind === "overrides") {
+      for (const change of layer.changes) {
+        applyOverrideChange(
+          change as ProjectOverrideChange,
+          base,
+          pack,
+          assets,
+          input.baseAssets,
+          renamedAssets,
+        );
+      }
     }
   }
   for (const layer of layers) {

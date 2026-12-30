@@ -370,6 +370,8 @@ export const STUDIO_ASSISTANT_SYSTEM_PROMPT = `Ты — ИИ-ассистент 
    - {"type":"track-duration","trackId":"...","durationSeconds":12.5}
    - {"type":"binding-set","bindingId":"binding:...","kind":"sound","targetId":"track:...","sourceId":"track:...","description":"..."}
    - {"type":"binding-remove","bindingId":"binding:..."}
+   - {"type":"text-value","textId":"...","text":"..."}
+   (типы logic-* с произвольным кодом/override ассистенту недоступны)
 2) {"kind":"hook-set","name":"boostMove","point":"<из sdk.hookPoints>","hookKind":"before|after","handler":"(ctx) => { ... }","id":"hook:boost-move","description":"...","targetId":"...","rationale":"..."}
    point и hookKind должны быть разрешены в sdk.hookPoints (replace запрещён).
    handler — одно JavaScript-выражение-функция без import/export/require/eval/глобалов и без TS-аннотаций; используй только ctx API.
@@ -416,6 +418,7 @@ export const STUDIO_ASSISTANT_RESPONSE_SCHEMA: StudioAssistantResponseSchema = {
                     "track-duration",
                     "binding-set",
                     "binding-remove",
+                    "text-value",
                   ],
                 },
               },
@@ -457,6 +460,39 @@ const stableHookIdSchema = z
 
 const rationaleSchema = z.string().min(1).max(500).optional();
 
+/**
+ * Явный allowlist типов StudioEdit для LLM-ассистента: только правки данных
+ * редакторов (без logic-override-set/remove с произвольным исполняемым кодом).
+ */
+export const STUDIO_ASSISTANT_EDIT_TYPES = [
+  "palette-color",
+  "sprite-properties",
+  "sprite-frame",
+  "sprite-animation-duration",
+  "level-cell",
+  "level-tile-pixel",
+  "level-palette-color",
+  "level-spawn",
+  "track-title",
+  "track-loop",
+  "track-duration",
+  "text-value",
+  "binding-set",
+  "binding-remove",
+] as const;
+
+export function isAssistantAllowedStudioEdit(edit: Pick<StudioEdit, "type">): boolean {
+  return (STUDIO_ASSISTANT_EDIT_TYPES as readonly string[]).includes(edit.type);
+}
+
+const assistantStudioEditSchema = studioEditSchema.refine(
+  (edit) => isAssistantAllowedStudioEdit(edit),
+  {
+    message:
+      "edit type is not allowed for assistant (logic overrides require manual Studio/API edit)",
+  },
+);
+
 export const studioAssistantProposalSchema = z.object({
   message: z.string().min(1).max(4000),
   actions: z
@@ -464,7 +500,7 @@ export const studioAssistantProposalSchema = z.object({
       z.discriminatedUnion("kind", [
         z.object({
           kind: z.literal("edit"),
-          edit: studioEditSchema,
+          edit: assistantStudioEditSchema,
           rationale: rationaleSchema,
         }),
         z.object({
@@ -888,12 +924,18 @@ export async function runStudioAssistant(
     let hookId: string | undefined;
     try {
       if (action.kind === "edit") {
+        if (!isAssistantAllowedStudioEdit(action.edit)) {
+          throw new Error(
+            `edit type '${action.edit.type}' is not allowed for assistant (manual Studio/API only)`,
+          );
+        }
         const result = applyStudioEdit({
           base: input.base,
           project: currentProject,
           edit: action.edit,
           pack: currentPack,
           assets: currentAssets,
+          baseAssets: input.baseAssets,
           provenance: assistantProvenance(input.base),
         });
         candidateProject = result.project;

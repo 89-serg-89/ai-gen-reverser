@@ -16,6 +16,7 @@
 | `GET /studio/<game>/api/revision` | лёгкий revision для hot reload (совпадает с `state.revision`) |
 | `POST /studio/<game>/api/edit` | применение `StudioEdit`, сохранение `remake/project.json` |
 | `POST /studio/<game>/api/rebase` | перебазирование проекта на текущую Base Pack (`{ allowConflicts?, dryRun? }` → `report` + state; конфликты без `allowConflicts` → 409) |
+| `POST /studio/<game>/api/logic-regression` | регрессия открытой логики «до/после» по сценариям Base Pack (`{ scenarioIds? }` → `report` `open-logic-regression` v1; 17.6, `knowledge/studio-logic.md`) |
 | `GET /studio/<game>/api/diff?left=&right=` | diff двух PNG-кадров (JSON + data URL) |
 | `GET /studio/<game>/preview/level/<id>.png` | PNG предпросмотра уровня из текущего Project |
 | `GET /studio/<game>/preview/palette/<id>.png` | PNG-полоса свотчей палитры |
@@ -35,6 +36,7 @@ img-src 'self' data:; style-src 'self' 'unsafe-inline'` (без `unsafe-eval`/`u
 - `tree.scenes`: сцены Remake Pack (`id`, `kind`, `title`, `levelId`, `paletteId`, `music`,
   `spriteCount`, `backgroundAsset`).
 - `tree.assets`: ассеты Remake Pack (`path`, `kind`, `mediaType`, `bytes`, `sha256`, `url`).
+- `logic` (17.6): сводка игровой модели (`missions` с переменными/целями/условиями/скриптами, `resources`, `units`, `buildings`), `openFunctions` для `overrides`, `scenarios` из `BasePack.openLogic.scenarios` и текущие `overrides` preview-пака (`knowledge/studio-logic.md`).
 - `tree.data`: `palettes` (линии цветов + `previewUrl`), `fonts` (шрифты игры:
   метаданные и ассет), `texts` (`id`, `address?`, `text`, `previewUrl`),
   `sprites` (поля и разобранный атлас: кадры/анимации), `levels` (метаданные
@@ -79,6 +81,8 @@ Base Pack и его `assets/` не изменяются.
 | Уровень (spawn) | `level-spawn` | `data`: `level:<id>`, `patch` `{spawn:{x,y}}` |
 | Звук (трек) | `track-title` / `track-loop` / `track-duration` | `data`: `track:<id>`, поля `title`/`loop`/`durationSeconds` (пусто → delete) |
 | Текст (16.2) | `text-value` | `data`: `text:<id>`, path `text` (строка таблицы `texts[]`) |
+| Логика (17.6) | `logic-mission-variable` / `logic-objective-amount` / `logic-condition-number` / `logic-resource` / `logic-type-stat` / `logic-script-value` | `patches`: `layer:studio-logic-patch`, автоматический unified diff `asset:<game-model>` |
+| Override функции (17.6) | `logic-override-set` / `logic-override-remove` | `overrides`: `layer:studio-logic-override` (`code`, контракт из базы) |
 
 `change.id` детерминирован от типа/цели/пути; повторная правка того же поля
 заменяет change, разные поля накапливаются. `sprite-frame`/`sprite-animation-duration`
@@ -128,8 +132,9 @@ JSON-ассет уровня) и `patches` (TS/diff/text правки откры
 
 - Studio UI не вызывает Builder и не собирает финальный Remake Pack; правки
   сохраняются в `project.json`, сборка — отдельной командой `build-remake`.
-- Предпросмотр применяет `assets`/`data`/`patches`; `bindings`/`hooks`/`overrides`/
+- Предпросмотр применяет `assets`/`data`/`bindings`/`overrides`/`patches`; `hooks`/
   `new` учитываются при финальной сборке и видны в панелях конфликтов/слоёв.
+  Правки логики и регрессия «до/после» — `knowledge/studio-logic.md`.
 - Timeline демо-прогона ограничен 1200 кадрами; шоты не попадают в milestones
   (массовые события), milestones ограничены 200.
 - PNG-кодек поддерживает только 8-битные нечересстрочные PNG ≤ 4096×4096 без

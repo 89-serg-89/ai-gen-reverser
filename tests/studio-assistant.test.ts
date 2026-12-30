@@ -14,9 +14,11 @@ import {
   type ProjectHookChange,
 } from "@ai-gen-reverser/contracts/project.js";
 import {
+  STUDIO_ASSISTANT_EDIT_TYPES,
   STUDIO_ASSISTANT_SYSTEM_PROMPT,
   StudioAssistantError,
   buildStudioAssistantContext,
+  isAssistantAllowedStudioEdit,
   parseStudioAssistantProposal,
   runStudioAssistant,
   type StudioAssistantModel,
@@ -706,6 +708,62 @@ describe("этап 13.6: предложения ассистента", () => {
         model,
       }),
     ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("не принимает от LLM logic-override-* и пропускает только allowlist типов", async () => {
+    expect(STUDIO_ASSISTANT_EDIT_TYPES).toContain("text-value");
+    expect(isAssistantAllowedStudioEdit({ type: "logic-override-set" })).toBe(false);
+    expect(isAssistantAllowedStudioEdit({ type: "logic-override-remove" })).toBe(false);
+    expect(isAssistantAllowedStudioEdit({ type: "logic-mission-variable" })).toBe(false);
+    for (const type of ["logic-override-set", "logic-override-remove"] as const) {
+      const proposal =
+        type === "logic-override-set"
+          ? {
+              kind: "edit",
+              edit: {
+                type,
+                targetId: "open:readInput",
+                code: "import fs from 'fs'; export function readInput() { return fs; }",
+              },
+            }
+          : { kind: "edit", edit: { type, targetId: "open:readInput" } };
+      expect(() =>
+        parseStudioAssistantProposal(JSON.stringify({ message: "x", actions: [proposal] })),
+      ).toThrow(StudioAssistantError);
+    }
+    expect(
+      parseStudioAssistantProposal(
+        JSON.stringify({
+          message: "ok",
+          actions: [
+            { kind: "edit", edit: { type: "text-value", textId: "title", text: "New" } },
+          ],
+        }),
+      ).message,
+    ).toBe("ok");
+    await expect(
+      runStudioAssistant({
+        game: "dune",
+        base,
+        project: null,
+        baseAssets,
+        prompt: "Запиши произвольный код",
+        model: makeModel({
+          message: "x",
+          actions: [
+            {
+              kind: "edit",
+              edit: {
+                type: "logic-override-set",
+                targetId: "open:readInput",
+                code: "export function readInput() { return 0; }",
+              },
+            },
+          ],
+        }),
+        maxFrames: 10,
+      }),
+    ).rejects.toMatchObject({ status: 422 });
   });
 });
 

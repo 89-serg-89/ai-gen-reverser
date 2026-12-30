@@ -76,6 +76,7 @@ import {
   GAME_MODEL_MAX_JSON_BYTES,
   validateGameModel,
 } from "@ai-gen-reverser/contracts/game-model.js";
+import { validateOpenLogicConfig } from "@ai-gen-reverser/contracts/open-logic.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 export interface RemakeExportOptions {
@@ -1751,12 +1752,26 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
   };
   const extractedPack = parseRemakePack(packInput);
 
+  // Этап 17.6: сценарии открытой логики из конфига игры становятся частью Base Pack
+  // (неизменяемая база), чтобы Studio/регрессия работали без чтения games-configs.
+  let openLogicScenarios: unknown[] | undefined;
+  if (config?.remake?.openLogic !== undefined) {
+    try {
+      openLogicScenarios = validateOpenLogicConfig(config.remake.openLogic).scenarios;
+    } catch (error) {
+      warnings.push(
+        `remake.openLogic: invalid (${error instanceof Error ? error.message : String(error)}); skipped`,
+      );
+    }
+  }
+
   // Этап 8.5: текущий извлечённый Remake Pack становится первым Base Pack v2.
   // Этап 11.5: точное ядро и его ассеты добавляются в неизменяемую базу локально.
   const basePack = buildBasePackFromRemakePack(extractedPack, {
     ...(baseCoreOption !== undefined ? { core: baseCoreOption } : {}),
     ...(markupExtras !== undefined ? { markupExtras } : {}),
     ...(extraBaseAssets.length > 0 ? { extraAssets: extraBaseAssets } : {}),
+    ...(openLogicScenarios !== undefined ? { openLogicScenarios } : {}),
   });
   const safeBasePath = await resolveSafeOutputPath(path.join(baseDirAbs, "base.json"));
   if (!isInside(baseDirAbs, safeBasePath)) {
