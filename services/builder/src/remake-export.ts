@@ -263,7 +263,7 @@ async function resolveGame(
         }
       }
     }
-    candidates.sort((a, b) => a.localeCompare(b));
+    candidates.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (candidates.length === 0) {
       throw new Error(
         "No extracted game with manifest.json found; run full-reverse first or pass game id.",
@@ -987,7 +987,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     } catch {
       // Нерегулярный/недоступный каталог — просто пропускаем сканирование.
     }
-    discoveredSpriteNames.sort((a, b) => a.localeCompare(b));
+    discoveredSpriteNames.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }
   const spriteNames = [...new Set([...configuredSpriteNames, ...discoveredSpriteNames])];
   for (const spriteName of spriteNames) {
@@ -1162,7 +1162,7 @@ export async function exportRemakePack(options: RemakeExportOptions = {}): Promi
     } catch {
       // Нерегулярный/недоступный каталог — пропускаем сканирование.
     }
-    discoveredLevelNames.sort((a, b) => a.localeCompare(b));
+    discoveredLevelNames.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }
   const levelNames = [...new Set([...configuredLevelNames, ...discoveredLevelNames])];
   for (const levelName of levelNames) {

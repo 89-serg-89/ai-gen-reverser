@@ -16,12 +16,12 @@
 
 | Тип | Кол-во |
 | --- | --- |
-| дефект | 28 |
+| дефект | 24 |
 | hardening | 47 |
 | тесты | 30 |
-| улучшение | 17 |
+| улучшение | 15 |
 | доки | 4 |
-| **Всего** | **126** |
+| **Всего** | **120** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -82,11 +82,9 @@
 | TD-37 | дефект | `services/extractor/src/core/ir-lift.ts`, `services/extractor/src/core/generated-rules.ts` | Длинные `description`/`evidence` из markup/config/data-map не усекаются под лимиты схемы (1024/512) и роняют финальную валидацию вместо генерации с warning (`finalizeEvidence` режет количество, но не длину). | [audit-121626](process/audit-opencode-20261228-121626.md) P2-4, [audit-140500](process/audit-opencode-20261228-140500.md) P2-1 |
 | TD-38 | дефект | `services/extractor/src/core/generated-rules.ts` | Поверхностная валидация явных `codeMap`/`dataMap`: `readCodeMap` проверяет только `Array.isArray(functions)`, `readDataMap` — наличие массивов; невалидные элементы принимаются как `provided: true` и дают пустой/частичный отчёт; явный `{}` в `readMarkup` даёт `provided: false`. | [audit-140500](process/audit-opencode-20261228-140500.md) P2-2 |
 | TD-39 | дефект | `services/extractor/src/core/generated-rules.ts` | Ручные патчи из `config`/`gameplay` пишут в `tableMap`/`constants`/`entryPointMap` без проверки `limits.maxTables`/`maxConstants`/`maxEntryPoints` (в отличие от авто-ветвей). | [audit-140500](process/audit-opencode-20261228-140500.md) P2-3 |
-| TD-40 | дефект | `services/extractor/src/core/semantic-coverage.ts`, `src/index.ts` | Ранняя проверка `game`/`version` не ограничивает длину (контракт: `game` ≤128, `version` ≤64) — ошибка приходит поздно от zod; CLI `--version` не валидируется по длине. | [audit-143131](process/audit-opencode-20261228-143131.md) P2-1 |
 | TD-41 | hardening | `services/extractor/src/core/generated-rules.ts`, `services/extractor/src/core/subsystem-migration.ts` | Контракты ограничивают `rom.size` `0x7fffff`, но движки не проверяют верхнюю границу ROM заранее (`generateRules` только `< 0x200`) — ROM ровно 8 МиБ и больше проходит генерацию и падает на `parse…`. | [audit-125356](process/audit-opencode-20261228-125356.md) P2-6, [audit-140500](process/audit-opencode-20261228-140500.md) P2-4 |
 | TD-42 | улучшение | `services/extractor/src/core/m68k-ts-backend.ts` | `TsEmitter` принимает nullable `program: M68kCoreProgram`, а `generate()` кидает в рантайме — compile-time гарантия конструкции потеряна. | [audit-121626](process/audit-opencode-20261228-121626.md) P2-5 |
 | TD-43 | улучшение | `services/extractor/src/core/subsystem-migration.ts` | `prepareFunctions` собирает и компилирует в один модуль все функции всех 7 подсистем заранее, до первого шага миграции (лишние память/время; падение из-за подсистемы, до которой очередь не дошла). | [audit-125356](process/audit-opencode-20261228-125356.md) P2-5 |
-| TD-44 | улучшение | `services/extractor/src/core/semantic-coverage.ts`, `src/index.ts` | Двусмысленный текст ошибки `no function selector for '<game>'` и дублирующая проверка дубля пересказа (`has('retellings:...')` + цикл по `startsWith("retellings:")`); `resolveInputPath` при провале второй попытки перебрасывает первую (`cwdError`), маскируя более информативную причину. | [audit-143131](process/audit-opencode-20261228-143131.md) P2-2/P2-3 |
 | TD-48 | тесты | `tests/lifted-program.test.ts` | Не покрыты CLI-опции `lift-ir` (`--markup`, `--gameplay`, `--code-map`, невалидный `--id`), негативные контрактные кейсы (`targetName`/`targetAddress`, `lineCount`/`sourceSha256`, дубликаты `files[].path`, лимиты `description`) и классификация подсистем распространением по графу. | [audit-121626](process/audit-opencode-20261228-121626.md) P2-2/P2-7, [audit-122045](process/audit-opencode-20261228-122045.md) P2-2 |
 
 ## Dev-инфраструктура и E2E/MCP (15.0a/15.0b)
@@ -114,10 +112,7 @@
 
 | ID | Тип | Файл(ы) | Суть | Источник |
 | --- | --- | --- | --- | --- |
-| TD-67 | дефект | `services/extractor/src/core/vdp-assets.ts` | Ветка расширения `sheetWidth` недостижима: минимум опции 64, максимум кадра спрайта 32, а документация обещает расширение с warning (`Math.max(sheetWidthOption, maxFrameWidth)` не может превысить опцию). | [audit-1719](process/audit-opencode-20261223-1719.md) P2-3 |
 | TD-68 | дефект | `services/extractor/src/core/vdp-assets.ts` | Неполная перекрёстная валидация `vdp-assets`: нет проверки `levels[].sceneId` и осиротевших уровней, `palettes[].sceneIds`/`paletteLine`, `animations[].startFrame >= config.firstFrame`, границ `sprites[].firstFrame/lastFrame`, Windows-путей вида `C:/x`/`./x`. | [audit-1719](process/audit-opencode-20261223-1719.md) P2-5 |
-| TD-69 | дефект | `src/index.ts` | CLI `extract-vdp-assets`: `--region` молча игнорируется вместе с `--trace`, путь вывода валидируется уже после чтения ROM и тяжёлого анализа. | [audit-1719](process/audit-opencode-20261223-1719.md) P2-4 |
-| TD-70 | дефект | `services/extractor/src/oracle/corpus.ts` | `corpus --frames 1` (допустимый по CLI/докам 1..600) с дефолтной синтетикой всегда падает «synthetic menu-gameplay requires at least 2 frames». | [audit-9.7](process/audit-9.7.md) P2-3 |
 | TD-72 | дефект | `packages/runtime/src/core/hle-genesis.ts` | `HleTimerController.advance` бросает `timer advance exceeded safety limit` на валидном большом `delta` с `periodCycles: 1`; лимит не задокументирован. | [audit-1502](process/audit-opencode-20261224-1502.md) P2-2 |
 | TD-73 | дефект | `services/extractor/src/core/data-map.ts` | При `elementCountOverride` без динамических адресов чтение идёт с шагом `recordStride` без ограничения `endAddress`/`rom.length`; `decodeTableValue` (`null -> 0`) даёт расхождение `valuesPreview`/`byteLength`/`endAddress`. | [audit-182739](process/audit-opencode-20261223-182739.md) P2-4 |
 | TD-77 | hardening | `services/extractor/src/oracle/corpus.ts` | `runCorpus`/`writeArtifacts` не проверяют `artifacts.dir` через path-guard/realpath на уровне API и пишут по symlink-цели; защита держится только на CLI. | [audit-9.7](process/audit-9.7.md) P2-1 |
@@ -157,7 +152,6 @@
 | TD-107 | тесты | `tests/process-queue.test.ts` | Нет реального CLI-сценария `SIGINT`/`SIGTERM` (kill дочернего процесса, сохранение `pending` в отчёте/кэше); движковый `AbortSignal` покрыт юнит-тестом. | ревью 15.1 (P2-4) |
 | TD-108 | дефект | `src/index.ts` | У дочерней задачи очереди (`runQueueChild` для `recompile --link`/`extract-all`) нет таймаута: зависший процесс навсегда занимает слот пула `jobs` (доступен только ручной Ctrl+C); `child.kill()` не убивает внучатые процессы (например, r2). | аудит 15.1 (P2-2), security-190348 (P2-4) |
 | TD-109 | улучшение | `services/extractor/src/core/process-queue.ts` | `discoverProcessQueueInputs` читает байты всех найденных ROM в память до запуска задач независимо от `jobs`; для больших корпусов — ленивое чтение/хэширование по мере слотов. | аудит 15.1 (P2-3) |
-| TD-110 | улучшение | `services/studio/src/{studio-workspace,studio-routes,server}.ts`, `services/builder/src/{remake-export,project-export}.ts` | Остались `localeCompare`-сортировки вне `src/index.ts` (зависимость порядка от ICU/локали) — унифицировать с детерминированным `compareNames` из `core/game-identity.ts`/локальным компаратором. | аудит 15.1 (P2-5) |
 | TD-111 | hardening | `src/index.ts`, `services/extractor/src/core/process-queue.ts` | Нет лимитов размера на чтение `cache.json`/`linked-core.json`/`exact-core.json`/`pack.json`/`games-configs/*.json` до валидации и на число записей discovery; `stat.size`→`readFile` в discovery имеет TOCTOU. Условие активации: повреждённые/подменённые локальные файлы или очень большой корпус. | security-190348 (P2-2) |
 | TD-112 | hardening | `src/index.ts` | `writeFileAtomic` проверяет symlink цели до записи, но не перепроверяет realpath предков в момент `rename` (TOCTOU между стартом и `persist`). | security-190348 (P2-3) |
 
@@ -252,6 +246,12 @@
 | TD-26 | [audit-182249](process/audit-opencode-20261225-182249.md) P2-2 | Закрыто в 17.6: `/api/edit` и ассистент передают чистые `workspace.baseAssets`/`input.baseAssets` в `applyStudioEdit`, сухой прогон `applyStudioProjectPreview` идёт от чистой базы (а не от уже спроецированных `previewAssets`). |
 | TD-50 | [audit-172050](process/audit-opencode-20261228-172050.md) P2-7 | Закрыто в 18.1: `__remakeDebug.loadState` возвращает `false` при ошибке валидации/чужой игре и сохраняет текст в `getLastLoadError()` (headless-заглушка возвращает `false`/`null`), контракт закреплён тестом в `tests/campaign.test.ts`. |
 | TD-47 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 | Закрыто в 16.0: критерий «Dune от начала до финала в режиме ремейка с правкой графики/текстов/логики» перенесён в этапы 16–20 ROADMAP и контрольные точки T9–T13. |
+| TD-40 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-1 | Закрыто 2026-12-30: ранние проверки длины `game` ≤128 и `version` ≤64 в `computeSemanticCoverage` и CLI `--version`; добавлены тесты. |
+| TD-44 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-2/P2-3 | Закрыто 2026-12-30: понятный текст ошибки выбора селектора пересказа, убрана дублирующая проверка дубля, `resolveInputPath` пробрасывает ошибку второй попытки (во всех повторениях хелпера в `src/index.ts`). |
+| TD-67 | [audit-1719](process/audit-opencode-20261223-1719.md) P2-3 | Закрыто 2026-12-30: удалена недостижимая ветка расширения `sheetWidth` с warning, `knowledge/vdp-assets.md` приведён к фактическому поведению. |
+| TD-69 | [audit-1719](process/audit-opencode-20261223-1719.md) P2-4 | Закрыто 2026-12-30: `--region` с `--trace` теперь ошибка, путь вывода валидируется до чтения ROM/анализа; добавлены тесты. |
+| TD-70 | [audit-9.7](process/audit-9.7.md) P2-3 | Закрыто 2026-12-30: при `frames: 1` дефолтная синтетика исключает `menu-gameplay` (явный запрос по-прежнему ошибка); добавлен тест. |
+| TD-110 | аудит 15.1 (P2-5) | Закрыто 2026-12-30: `localeCompare` заменён на детерминированный компаратор по кодовым единицам в Studio/Builder. |
 | TD-09 | [audit-152224](process/audit-opencode-20261228-152224.md) P2-3 | Закрыто 2026-12-30: в `knowledge/m68k-linked-program.md` описан приоритет чистого конца над длиной при выборе `relativeBase`. |
 | TD-10 | [audit-162534](process/audit-opencode-20261228-162534.md) P2-5 | Закрыто 2026-12-30: `recompile --link` упоминает источники семян (PEA/таблицы/inline-слоты) и ссылается на `knowledge/m68k-linked-program.md`; `docs/cli.md` перегенерирован. |
 | TD-16 | [audit-161242](process/audit-opencode-20261225-161242.md) P2-4 | Закрыто 2026-12-30: `extractWavPcm`/`decodeOracleAudioPcm` идут по RIFF-чанкам и находят `data` после `LIST`/`JUNK`/`fact`; добавлен тест. |

@@ -338,6 +338,12 @@ describe("corpus manifest and synthetic entries (9.7)", () => {
       expect(Buffer.from(a[index].rom!)).toEqual(Buffer.from(b[index].rom!));
     }
     expect(() => buildSyntheticCorpusEntries({ frames: 1, programs: ["menu-gameplay"] })).toThrow(/at least 2 frames/);
+    const singleFrame = buildSyntheticCorpusEntries({ frames: 1 });
+    expect(singleFrame.map((entry) => entry.id)).toEqual([
+      "synthetic-boot-only",
+      "synthetic-menu-only",
+      "synthetic-fatal-stop",
+    ]);
   });
 });
 

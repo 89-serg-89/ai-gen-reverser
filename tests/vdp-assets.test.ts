@@ -808,6 +808,12 @@ describe("vdp-assets (10.2): CLI extract-vdp-assets", () => {
       const combined = runCli([romAbs, "--trace", "traces/t.json", "--frames", "4"]);
       expect(combined.status).toBe(1);
       expect(combined.stderr).toMatch(/--frames\/--max-steps cannot be used with --trace/);
+      const regionWithTrace = runCli([romAbs, "--trace", "traces/t.json", "--region", "pal"]);
+      expect(regionWithTrace.status).toBe(1);
+      expect(regionWithTrace.stderr).toMatch(/--region cannot be used with --trace/);
+      const badOutputBeforeRom = runCli(["roms/does-not-exist.gen", "../escape.json"]);
+      expect(badOutputBeforeRom.status).toBe(1);
+      expect(badOutputBeforeRom.stderr).toMatch(/inside workspace\/extracted/);
 
       const mismatch = runCli([ws.romPath, "--trace", "traces/t.json"]);
       expect(mismatch.status).toBe(1);

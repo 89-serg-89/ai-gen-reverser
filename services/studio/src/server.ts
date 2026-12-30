@@ -239,7 +239,7 @@ async function listGames(extractedRoot: string): Promise<GameSummary[]> {
       ...(walked.truncated ? { filesTruncated: true } : {}),
     });
   }
-  games.sort((a, b) => a.name.localeCompare(b.name));
+  games.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return games;
 }
 
@@ -446,7 +446,7 @@ async function handleGame(
   const manifest = parseManifest(manifestText);
   const walked = await walkFiles(resolved.realPath);
   const files = walked.files;
-  files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
   const html = renderGamePage({
     game,
     manifest,

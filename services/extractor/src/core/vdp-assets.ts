@@ -1695,7 +1695,6 @@ function extractScenes(
 function buildSpriteSheet(
   sprites: InternalSpriteFrame[],
   sheetWidthOption: number,
-  warnings: Set<string>,
 ): { spriteSheet: VdpAssetsReport["spriteSheet"]; file: VdpAssetFile } {
   const ordered = [...sprites];
   if (ordered.length === 0) {
@@ -1716,9 +1715,6 @@ function buildSpriteSheet(
   }
   const maxFrameWidth = Math.max(...ordered.map((sprite) => sprite.width));
   const width = Math.max(sheetWidthOption, maxFrameWidth);
-  if (width > sheetWidthOption) {
-    warnings.add(`sprite sheet widened to ${width}px for frame width ${maxFrameWidth}px`);
-  }
   const placements: Array<{ sprite: InternalSpriteFrame; x: number; y: number }> = [];
   let cursorX = 0;
   let cursorY = 0;
@@ -1784,7 +1780,7 @@ function buildReportFromTrace(
     warnings,
     tracking,
   );
-  const { spriteSheet, file: sheetFile } = buildSpriteSheet(tracking.sprites, options.sheetWidth, warnings);
+  const { spriteSheet, file: sheetFile } = buildSpriteSheet(tracking.sprites, options.sheetWidth);
   const files = [...sceneFiles, sheetFile];
   const artifacts: VdpAssetArtifact[] = files.map((file) => ({
     kind: file.kind,

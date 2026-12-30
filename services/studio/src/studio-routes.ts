@@ -163,7 +163,7 @@ async function listStudioGames(extractedRoot: string): Promise<Array<{
     const hasWeb = await exists(path.join(dir, "remake", "web", "index.html"));
     games.push({ name: entry.name, hasBase, hasProject, hasWeb });
   }
-  games.sort((a, b) => a.name.localeCompare(b.name));
+  games.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return games;
 }
 

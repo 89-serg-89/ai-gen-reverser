@@ -74,7 +74,11 @@ function functionIdFor(address: number): string {
 }
 
 function assertGameId(game: string | undefined, label: string): void {
-  if (game !== undefined && !GAME_ID_PATTERN.test(game)) {
+  if (game === undefined) return;
+  if (game.length > 128) {
+    throw new SemanticCoverageError(`${label} must be at most 128 characters`);
+  }
+  if (!GAME_ID_PATTERN.test(game)) {
     throw new SemanticCoverageError(`${label} must match ^[A-Za-z0-9][A-Za-z0-9._-]*$`);
   }
 }
@@ -158,7 +162,9 @@ function resolveRetellingTarget(
     setMatch(candidates[0]!, "name");
   }
   if (matched === undefined) {
-    throw new SemanticCoverageError(`retellings entry ${index}: no function selector for '${lifted.game ?? "game"}'`);
+    throw new SemanticCoverageError(
+      `retellings entry ${index}: must specify functionId, entryAddress or name`,
+    );
   }
   return matched;
 }
@@ -202,6 +208,9 @@ export function computeSemanticCoverage(options: ComputeSemanticCoverageOptions)
   }
 
   const version = options.version ?? previous?.version ?? DEFAULT_SEMANTIC_COVERAGE_VERSION;
+  if (version.length > 64) {
+    throw new SemanticCoverageError("version must be at most 64 characters");
+  }
   if (!VERSION_PATTERN.test(version)) {
     throw new SemanticCoverageError("version must match ^[A-Za-z0-9][A-Za-z0-9._+-]*$");
   }
@@ -273,17 +282,10 @@ export function computeSemanticCoverage(options: ComputeSemanticCoverageOptions)
     retellings.functions.forEach((item, index) => {
       const liftedFunction = resolveRetellingTarget(item, index, lifted, byId, byAddress, byName);
       const entry = ensureEntry(liftedFunction.id);
-      if (entry.evidence.has(`retellings:${item.kind}:${item.sourceSha256}`)) {
+      if ([...entry.evidence].some((evidence) => evidence.startsWith("retellings:"))) {
         throw new SemanticCoverageError(
           `retellings entry ${index}: duplicate retelling for function '${liftedFunction.id}'`,
         );
-      }
-      for (const evidence of entry.evidence) {
-        if (evidence.startsWith("retellings:")) {
-          throw new SemanticCoverageError(
-            `retellings entry ${index}: duplicate retelling for function '${liftedFunction.id}'`,
-          );
-        }
       }
       entry.kinds.add(item.kind);
       entry.evidence.add(`retellings:${item.kind}:${item.sourceSha256}`);

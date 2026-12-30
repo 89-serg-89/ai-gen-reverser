@@ -431,7 +431,10 @@ export function buildSyntheticCorpusEntries(options: SyntheticCorpusOptions = {}
   if (!Number.isInteger(frames) || frames < 1 || frames > MAX_CORPUS_FRAMES) {
     throw new Error(`corpus frames must be an integer in 1..${MAX_CORPUS_FRAMES}`);
   }
-  const programs = options.programs ?? CORPUS_SYNTHETIC_IDS;
+  const explicitPrograms = options.programs !== undefined;
+  const programs = (options.programs ?? CORPUS_SYNTHETIC_IDS).filter(
+    (program) => explicitPrograms || frames >= 2 || program !== "menu-gameplay",
+  );
   const inputFrame = Math.max(1, Math.min(frames - 1, Math.floor(frames / 3)));
   const entries: CorpusEntry[] = [];
   for (const program of programs) {

@@ -127,7 +127,7 @@ function renderTree(snapshot: StudioWorkspaceSnapshot): string {
     assetGroups.set(asset.kind, list);
   }
   const assetHtml = [...assetGroups.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(
       ([kind, list]) =>
         `<details><summary>${escapeHtml(kind)} (${list.length})</summary><ul>${list

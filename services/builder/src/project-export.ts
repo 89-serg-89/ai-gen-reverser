@@ -82,7 +82,7 @@ async function resolveGameDir(
         }
       }
     }
-    candidates.sort((a, b) => a.localeCompare(b));
+    candidates.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (candidates.length === 0) {
       throw new Error(
         "No extracted game with remake/project.json or base pack found; run full-reverse/remake first or pass game id.",

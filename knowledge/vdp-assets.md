@@ -62,8 +62,9 @@ includeRamData: false, ramSnapshots: [], maxVdpDeltaRanges: 16384 }`.
    `oversized`, `scrollChanged`, `scrollable`, `wordsBase64`, `nameTableSha256`,
    `nonZeroEntries`, `distinctTiles`. В `scenes[].planes[]` проставляется `levelId`.
 7. **Спрайт-лист.** Все уникальные спрайт-кадры упаковываются полками в PNG
-   `sprites/sheet.png` (ширина `sheetWidth`, по умолчанию 256, расширяется при необходимости
-   с warning; пустой список → 1×1); `spriteSheet.frames[]` содержит координаты каждого кадра.
+   `sprites/sheet.png` (ширина `sheetWidth`, 64..2048, по умолчанию 256; максимальная ширина
+   спрайт-кадра 32 px, поэтому полотно не расширяется; пустой список → 1×1);
+   `spriteSheet.frames[]` содержит координаты каждого кадра.
 
 Все PNG возвращаются в `VdpAssetAnalysis.files` (`{ path, kind, width, height, png, sha256 }`);
 `report.artifacts[]` перечисляет их с теми же sha256. Отчёт детерминирован: одинаковый

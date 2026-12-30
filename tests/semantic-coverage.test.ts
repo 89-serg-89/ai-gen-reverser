@@ -354,6 +354,8 @@ describe("semantic-coverage (этап 14.4): метрика доли перес�
       computeSemanticCoverage({ lifted, retellings: allManual, version: "0.1.0", previous: v3 }),
     ).toThrow(SemanticCoverageError);
     expect(() => computeSemanticCoverage({ lifted, version: "bad version!" })).toThrow(SemanticCoverageError);
+    expect(() => computeSemanticCoverage({ lifted, version: "1".repeat(65) })).toThrow(/at most 64/);
+    expect(() => computeSemanticCoverage({ lifted, game: "a".repeat(129) })).toThrow(/at most 128/);
   });
 
   it("отвергает несогласованные источники и ошибки манифеста пересказа", () => {

@@ -534,7 +534,7 @@ export const CLI_COMMANDS: readonly CliCommandDoc[] = [
     summary: "Графика/спрайты/анимации/уровни/сцены из состояния VDP (своя или готовая VDP-трасса) без декодеров сжатия",
     group: "analysis",
     details: [
-      "По умолчанию прогоняет ROM встроенным эмулятором и восстанавливает VDP по `HardwareTrace` (нужны регистры VDP и данные VRAM-дельт); `--trace <file>` берёт готовую трассу (только из `workspace/`, сверяет размер/SHA-256 ROM; несовместим с `--frames`/`--max-steps`). Сегментирует сцены по сигнатуре nametable-ов/режима, собирает палитры, тайлсет, уровни, спрайт-кадры и циклы анимаций.",
+      "По умолчанию прогоняет ROM встроенным эмулятором и восстанавливает VDP по `HardwareTrace` (нужны регистры VDP и данные VRAM-дельт); `--trace <file>` берёт готовую трассу (только из `workspace/`, сверяет размер/SHA-256 ROM; несовместим с `--frames`/`--max-steps`/`--region`). Сегментирует сцены по сигнатуре nametable-ов/режима, собирает палитры, тайлсет, уровни, спрайт-кадры и циклы анимаций.",
       "Результат: JSON-отчёт `vdp-assets` v1 и PNG (`scenes/scene_NNN.png`, `sprites/sheet.png`) в `workspace/extracted/<game>/vdp/` (по умолчанию). Подробности — `knowledge/vdp-assets.md`.",
     ],
     examples: [`extract-vdp-assets ${ROM_EXAMPLE}`, `extract-vdp-assets ${ROM_EXAMPLE} extracted/dune/vdp --frames 120`],

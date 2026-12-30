@@ -1883,13 +1883,9 @@ async function main(): Promise<void> {
         if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
         try {
           return await resolveExistingInsideWorkspace(value, label);
-        } catch (cwdError) {
+        } catch {
           const workspaceCandidate = path.resolve(getWorkspaceRoot(), value);
-          try {
-            return await resolveExistingInsideWorkspace(workspaceCandidate, label);
-          } catch {
-            throw cwdError;
-          }
+          return await resolveExistingInsideWorkspace(workspaceCandidate, label);
         }
       };
       const makeUniqueId = (baseValue: string): string => {
@@ -2178,13 +2174,9 @@ async function main(): Promise<void> {
         if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
         try {
           return await resolveExistingInsideWorkspace(value, label);
-        } catch (cwdError) {
+        } catch {
           const workspaceCandidate = path.resolve(getWorkspaceRoot(), value);
-          try {
-            return await resolveExistingInsideWorkspace(workspaceCandidate, label);
-          } catch {
-            throw cwdError;
-          }
+          return await resolveExistingInsideWorkspace(workspaceCandidate, label);
         }
       };
       const makeUniqueId = (baseValue: string): string => {
@@ -3515,6 +3507,12 @@ async function main(): Promise<void> {
       if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
         throw new Error("--id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
       }
+      if (version !== undefined) {
+        if (version.length > 64) throw new Error("--version must be at most 64 characters");
+        if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version)) {
+          throw new Error("--version must match ^[A-Za-z0-9][A-Za-z0-9._+-]*$");
+        }
+      }
       if (resetHistory && previousPath !== undefined) {
         throw new Error("--reset-history cannot be combined with --previous");
       }
@@ -3525,12 +3523,8 @@ async function main(): Promise<void> {
         if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
         try {
           return await resolveExistingInsideWorkspace(value, label);
-        } catch (cwdError) {
-          try {
-            return await resolveExistingInsideWorkspace(path.resolve(getWorkspaceRoot(), value), label);
-          } catch {
-            throw cwdError;
-          }
+        } catch {
+          return await resolveExistingInsideWorkspace(path.resolve(getWorkspaceRoot(), value), label);
         }
       };
       const rawLiftedPath =
@@ -4010,6 +4004,7 @@ async function main(): Promise<void> {
       let maxSteps: number | undefined;
       let tracePath: string | undefined;
       let region: "ntsc" | "pal" = "ntsc";
+      let regionSpecified = false;
       let maxScenes: number | undefined;
       let maxSpriteFrames: number | undefined;
       let maxAnimations: number | undefined;
@@ -4037,6 +4032,7 @@ async function main(): Promise<void> {
           if (arg === "--region") {
             if (trimmed !== "ntsc" && trimmed !== "pal") throw new Error("--region must be 'ntsc' or 'pal'");
             region = trimmed;
+            regionSpecified = true;
           } else if (arg === "--trace") {
             tracePath = trimmed;
           } else {
@@ -4065,17 +4061,20 @@ async function main(): Promise<void> {
       if (tracePath !== undefined && (frames !== undefined || maxSteps !== undefined)) {
         throw new Error("--frames/--max-steps cannot be used with --trace");
       }
+      if (tracePath !== undefined && regionSpecified) {
+        throw new Error("--region cannot be used with --trace");
+      }
+      const defaultGame = slugifyGameName(path.basename(romArg, path.extname(romArg)));
+      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "vdp", "vdp_assets.json");
+      const absOutput = await resolveExtractedOutputPath(rawOutput);
+      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
       const resolveWorkspaceInput = async (value: string, label: string): Promise<string> => {
         if (path.isAbsolute(value)) return resolveExistingInsideWorkspace(value, label);
         try {
           return await resolveExistingInsideWorkspace(value, label);
-        } catch (cwdError) {
+        } catch {
           const candidate = path.resolve(getWorkspaceRoot(), value);
-          try {
-            return await resolveExistingInsideWorkspace(candidate, label);
-          } catch {
-            throw cwdError;
-          }
+          return await resolveExistingInsideWorkspace(candidate, label);
         }
       };
       const absRom = await resolveWorkspaceInput(romArg, "ROM path");
@@ -4110,10 +4109,6 @@ async function main(): Promise<void> {
           region,
         });
       }
-      const defaultGame = slugifyGameName(path.basename(absRom, path.extname(absRom)));
-      const rawOutput = outputPath ?? path.join("extracted", defaultGame, "vdp", "vdp_assets.json");
-      const absOutput = await resolveExtractedOutputPath(rawOutput);
-      if (!/\.json$/i.test(absOutput)) throw new Error("output path must end with .json");
       fs.mkdirSync(path.dirname(absOutput), { recursive: true });
       for (const file of analysis.files) {
         const target = path.join(path.dirname(absOutput), ...file.path.split("/"));
