@@ -6,19 +6,19 @@ import type { Stats } from "fs";
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { isSafeExactCoreFilePath, parseExactCoreArtifactJson } from "@ai-gen-reverser/contracts/exact-core.js";
-import { parseGeneratedRulesJson } from "@ai-gen-reverser/contracts/generated-rules.js";
-import { parseLiftedProgramJson } from "@ai-gen-reverser/contracts/lifted-program.js";
-import { parseMutabilityMarkupReportJson } from "@ai-gen-reverser/contracts/mutability-markup.js";
+import { isSafeExactCoreFilePath, parseExactCoreArtifact } from "@ai-gen-reverser/contracts/exact-core.js";
+import { parseGeneratedRules } from "@ai-gen-reverser/contracts/generated-rules.js";
+import { parseLiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
+import { parseMutabilityMarkupReport } from "@ai-gen-reverser/contracts/mutability-markup.js";
 import {
   createEmptyQualityPassportArtifacts,
   type QualityPassportArtifacts,
 } from "@ai-gen-reverser/contracts/quality-passport.js";
-import { parseRemakePackJson } from "@ai-gen-reverser/contracts/remake-pack.js";
-import { parseSemanticCoverageJson } from "@ai-gen-reverser/contracts/semantic-coverage.js";
-import { parseLinkedCoreManifestJson } from "./m68k-linked-core.js";
+import { parseRemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
+import { parseSemanticCoverage } from "@ai-gen-reverser/contracts/semantic-coverage.js";
+import { parseLinkedCoreManifest } from "./m68k-linked-core.js";
 import { redactQualityPaths } from "./quality-passport-sanitize.js";
-import { parseEquivalenceReportJson } from "../oracle/differential-equivalence.js";
+import { parseEquivalenceReport } from "../oracle/differential-equivalence.js";
 
 // Реальные lifted-program.json для ROM масштаба Dune/Sonic достигают 20–40 МиБ;
 // лимит ограничивает чтение сверху (64 МиБ), не отбрасывая валидные артефакты.
@@ -131,7 +131,7 @@ function sanitizeError(error: unknown, roots: readonly string[]): string {
 type JsonReadResult =
   | { kind: "missing" }
   | { kind: "invalid"; error: string }
-  | { kind: "ok"; text: string };
+  | { kind: "ok"; value: unknown };
 
 async function readJsonSafe(gameDirReal: string, relativePath: string, roots: readonly string[]): Promise<JsonReadResult> {
   const filePath = path.join(gameDirReal, ...relativePath.split("/"));
@@ -179,16 +179,20 @@ async function readJsonSafe(gameDirReal: string, relativePath: string, roots: re
       if (!isInside(gameDirReal, afterReal)) {
         return { kind: "invalid", error: `${relativePath} escapes extracted/<game> via symlink` };
       }
-      const text = await handle.readFile({ encoding: "utf8" });
       let parsed: unknown;
-      try {
-        parsed = JSON.parse(text) as unknown;
-      } catch (error) {
-        return { kind: "invalid", error: sanitizeError(error, roots) };
+      {
+        // Текст отпускается до обхода дерева: без двойного удержания строки (до 64 МиБ)
+        // и объекта одновременно.
+        const text = await handle.readFile({ encoding: "utf8" });
+        try {
+          parsed = JSON.parse(text) as unknown;
+        } catch (error) {
+          return { kind: "invalid", error: sanitizeError(error, roots) };
+        }
       }
       const complexityIssue = artifactJsonComplexityIssue(parsed);
       if (complexityIssue !== null) return { kind: "invalid", error: complexityIssue };
-      return { kind: "ok", text };
+      return { kind: "ok", value: parsed };
     } finally {
       await handle.close();
     }
@@ -271,12 +275,12 @@ export async function collectQualityPassportArtifacts(
   const exactRead = await readJsonSafe(realGameDir, "core/exact-core.json", roots);
   const linkedRead = await readJsonSafe(realGameDir, "core/linked-core.json", roots);
   const coreErrors: string[] = [];
-  let exact: ReturnType<typeof parseExactCoreArtifactJson> | null = null;
-  let linked: ReturnType<typeof parseLinkedCoreManifestJson> | null = null;
+  let exact: ReturnType<typeof parseExactCoreArtifact> | null = null;
+  let linked: ReturnType<typeof parseLinkedCoreManifest> | null = null;
   if (exactRead.kind === "invalid") coreErrors.push(exactRead.error);
   else if (exactRead.kind === "ok") {
     try {
-      exact = parseExactCoreArtifactJson(exactRead.text);
+      exact = parseExactCoreArtifact(exactRead.value);
     } catch (error) {
       coreErrors.push(sanitizeError(error, roots));
     }
@@ -284,7 +288,7 @@ export async function collectQualityPassportArtifacts(
   if (linkedRead.kind === "invalid") coreErrors.push(linkedRead.error);
   else if (linkedRead.kind === "ok") {
     try {
-      linked = parseLinkedCoreManifestJson(linkedRead.text);
+      linked = parseLinkedCoreManifest(linkedRead.value);
     } catch (error) {
       coreErrors.push(sanitizeError(error, roots));
     }
@@ -327,7 +331,7 @@ export async function collectQualityPassportArtifacts(
     artifacts.remake = { present: true, valid: false, scenes: 0, levels: 0, assets: 0, functions: 0, error: packRead.error };
   } else {
     try {
-      const pack = parseRemakePackJson(packRead.text);
+      const pack = parseRemakePack(packRead.value);
       artifacts.remake = {
         present: true,
         valid: true,
@@ -358,7 +362,7 @@ export async function collectQualityPassportArtifacts(
     artifacts.lifted = { present: true, valid: false, functions: 0, error: liftedRead.error };
   } else {
     try {
-      const lifted = parseLiftedProgramJson(liftedRead.text);
+      const lifted = parseLiftedProgram(liftedRead.value);
       artifacts.lifted = { present: true, valid: true, functions: lifted.summary.functions, error: null };
     } catch (error) {
       artifacts.lifted = { present: true, valid: false, functions: 0, error: sanitizeError(error, roots) };
@@ -373,7 +377,7 @@ export async function collectQualityPassportArtifacts(
     artifacts.generatedRules = { present: true, valid: false, error: rulesRead.error };
   } else {
     try {
-      parseGeneratedRulesJson(rulesRead.text);
+      parseGeneratedRules(rulesRead.value);
       artifacts.generatedRules = { present: true, valid: true, error: null };
     } catch (error) {
       artifacts.generatedRules = { present: true, valid: false, error: sanitizeError(error, roots) };
@@ -388,7 +392,7 @@ export async function collectQualityPassportArtifacts(
     artifacts.markup = { present: true, valid: false, error: markupRead.error };
   } else {
     try {
-      parseMutabilityMarkupReportJson(markupRead.text);
+      parseMutabilityMarkupReport(markupRead.value);
       artifacts.markup = { present: true, valid: true, error: null };
     } catch (error) {
       artifacts.markup = { present: true, valid: false, error: sanitizeError(error, roots) };
@@ -403,7 +407,7 @@ export async function collectQualityPassportArtifacts(
     artifacts.semanticCoverage = { present: true, valid: false, complete: false, share: null, error: coverageRead.error };
   } else {
     try {
-      const coverage = parseSemanticCoverageJson(coverageRead.text);
+      const coverage = parseSemanticCoverage(coverageRead.value);
       if (typeof options.romSha256 === "string" && coverage.rom.sha256 !== options.romSha256) {
         artifacts.semanticCoverage = {
           present: true,
@@ -444,7 +448,7 @@ export async function collectQualityPassportArtifacts(
     };
   } else {
     try {
-      const equivalence = parseEquivalenceReportJson(equivalenceRead.text);
+      const equivalence = parseEquivalenceReport(equivalenceRead.value);
       if (typeof options.romSha256 === "string" && equivalence.rom.sha256 !== options.romSha256) {
         artifacts.equivalence = {
           ...createEmptyQualityPassportArtifacts().equivalence,

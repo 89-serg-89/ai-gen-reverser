@@ -557,9 +557,12 @@ describe("quality-passport contract and engine", () => {
     });
 
     let artifactsMode: "unverified" | "verified" = "unverified";
+    let lastCorpusEntries: Array<{ id: string; input?: unknown }> = [];
     const deps = {
-      runCorpus: (async (options: { entries: Array<{ id: string }> }) =>
-        makeCorpusReport(options.entries)) as unknown as typeof runCorpus,
+      runCorpus: (async (options: { entries: Array<{ id: string; input?: unknown }> }) => {
+        lastCorpusEntries = options.entries;
+        return makeCorpusReport(options.entries);
+      }) as unknown as typeof runCorpus,
       collectArtifacts: () => {
         const artifacts = fullArtifacts();
         if (artifactsMode === "unverified") {
@@ -594,6 +597,103 @@ describe("quality-passport contract and engine", () => {
     expect(cached.rerun).toBe(false);
     expect(cached.reason).toBe("cache");
     expect(cached.report).toBe(first.report);
+
+    // Явный сценарий ввода из конфига игры входит в digest и передаётся в corpus.
+    const corpusInput = { schemaVersion: 1, events: [{ frame: 10, buttons: ["start"] }] };
+    const withInput = await runQualityPassport(
+      {
+        ...baseOptions,
+        entries: [{ ...baseOptions.entries[0]!, input: corpusInput }],
+        previousReport: first.report,
+      },
+      deps,
+    );
+    expect(withInput.rerun).toBe(true);
+    expect(withInput.reason).toBe("fingerprint-changed");
+    expect(lastCorpusEntries[0]!.input).toEqual(corpusInput);
+
+    // Тот же вход — кэш без перепрогона.
+    const sameInput = await runQualityPassport(
+      {
+        ...baseOptions,
+        entries: [{ ...baseOptions.entries[0]!, input: corpusInput }],
+        previousReport: withInput.report,
+      },
+      deps,
+    );
+    expect(sameInput.rerun).toBe(false);
+    expect(sameInput.reason).toBe("cache");
+
+    // Граница окна: frame = frames-1 применяется, frame = frames отбрасывается.
+    const lastFrameInput = { schemaVersion: 1, events: [{ frame: 29, buttons: ["start"] }] };
+    const boundaryKept = await runQualityPassport(
+      {
+        ...baseOptions,
+        entries: [{ ...baseOptions.entries[0]!, input: lastFrameInput }],
+        previousReport: sameInput.report,
+      },
+      deps,
+    );
+    expect(boundaryKept.rerun).toBe(true);
+    expect(lastCorpusEntries[0]!.input).toEqual(lastFrameInput);
+
+    const lateInput = { schemaVersion: 1, events: [{ frame: 30, buttons: ["start"] }] };
+    const boundaryDropped = await runQualityPassport(
+      {
+        ...baseOptions,
+        entries: [{ ...baseOptions.entries[0]!, input: lateInput }],
+        previousReport: boundaryKept.report,
+      },
+      deps,
+    );
+    expect(boundaryDropped.rerun).toBe(true);
+    expect(lastCorpusEntries[0]!.input).toEqual({ schemaVersion: 1, events: [] });
+    // Эффективный вход (после обрезки) определяет digest: разные события вне окна
+    // дают одинаковый fingerprint и кэш.
+    const lateInputOther = { schemaVersion: 1, events: [{ frame: 50, buttons: ["start"] }] };
+    const lateCached = await runQualityPassport(
+      {
+        ...baseOptions,
+        entries: [{ ...baseOptions.entries[0]!, input: lateInputOther }],
+        previousReport: boundaryDropped.report,
+      },
+      deps,
+    );
+    expect(lateCached.rerun).toBe(false);
+    expect(lateCached.reason).toBe("cache");
+    await expect(
+      runQualityPassport(
+        {
+          ...baseOptions,
+          entries: [
+            {
+              ...baseOptions.entries[0]!,
+              input: { schemaVersion: 1, events: [{ frame: 10, buttons: ["not-a-button"] }] },
+            },
+          ],
+          previousReport: boundaryDropped.report,
+        },
+        deps,
+      ),
+    ).rejects.toThrow(/corpus\.input/);
+    await expect(
+      runQualityPassport(
+        {
+          ...baseOptions,
+          entries: [
+            {
+              ...baseOptions.entries[0]!,
+              input: {
+                schemaVersion: 1,
+                events: Array.from({ length: 4097 }, (_, frame) => ({ frame, buttons: [] })),
+              },
+            },
+          ],
+          previousReport: boundaryDropped.report,
+        },
+        deps,
+      ),
+    ).rejects.toThrow(/exceeds 4096 events/);
 
     // Изменение состава/содержимого корпуса без флагов инвалидирует кэш.
     const secondEntry = { id: "rom-b", title: "Game B", kind: "local" as const, rom: new Uint8Array([4, 5]), game: "game-b" };

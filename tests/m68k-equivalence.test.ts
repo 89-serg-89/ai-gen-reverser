@@ -33,7 +33,7 @@ import {
   parseOracleInputScript,
   type OracleInputScript,
 } from "@ai-gen-reverser/extractor/oracle/oracle-input.js";
-import { retropadMaskToGenesisControllerByte } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
+import { retropadMaskToGenesisPadInput } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
 import { encodeWavPcm16 } from "@ai-gen-reverser/runtime/core/audio-synth.js";
 import { buildFixtureRom, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 
@@ -439,7 +439,7 @@ function runHleForOracle(
   const core = createM68kHleCoreFromWasm(loadM68kWasmModule(compiled.wasm));
   const masks = buildOracleInputMaskTable(input, frames);
   const inputFrames = Array.from({ length: frames }, (_, frame) => ({
-    controller1: retropadMaskToGenesisControllerByte(masks[frame] ?? 0),
+    controller1: retropadMaskToGenesisPadInput(masks[frame] ?? 0),
   }));
   const result = runM68kHle(rom, core, {
     maxFrames: frames,
@@ -908,7 +908,7 @@ describe.skipIf(!oracleAvailable)("11.4: equivalence with real oracle", () => {
       scripts: [
         {
           id: "script-a",
-          input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["start"] }] },
+          input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["x"] }] },
         },
       ],
       fuzz: { scenarios: 1, seed: 9 },
@@ -919,7 +919,7 @@ describe.skipIf(!oracleAvailable)("11.4: equivalence with real oracle", () => {
     expect(report.summary.scenarios).toBe(3);
     expect(report.summary.frameMatchRatio).toBeGreaterThanOrEqual(0);
     expect(report.summary.frameMatchRatio).toBeLessThanOrEqual(1);
-    expect(report.warnings.some((warning) => warning.includes("RetroPad button(s) start"))).toBe(true);
+    expect(report.warnings.some((warning) => warning.includes("RetroPad button(s) x"))).toBe(true);
     const roundTrip = parseEquivalenceReportJson(stringifyEquivalenceReport(report));
     expect(roundTrip.contentHash).toBe(report.contentHash);
   });

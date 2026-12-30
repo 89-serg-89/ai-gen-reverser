@@ -541,6 +541,19 @@ export interface GameNativeSceneConfig {
   captureAudio?: boolean;
 }
 
+/** Этап 20.2: сценарий ввода для корпусного прогона/паспорта (явный патч конфига игры). */
+export interface GameCorpusConfig {
+  input?: {
+    schemaVersion: 1;
+    events: Array<{
+      frame: number;
+      buttons: Array<
+        "b" | "y" | "select" | "start" | "up" | "down" | "left" | "right" | "a" | "x" | "l" | "r"
+      >;
+    }>;
+  };
+}
+
 export interface GameConfig {
   id: string;
   name: string;
@@ -557,5 +570,7 @@ export interface GameConfig {
   gameplay?: GameplayConfig;
   /** Этап 7.1: параметры экспорта Remake Pack и браузерного ремейка. */
   remake?: GameRemakeConfig;
+  /** Этап 20.2: явный сценарий ввода для корпусного прогона и паспорта качества. */
+  corpus?: GameCorpusConfig;
   notes?: string;
 }

@@ -1205,6 +1205,7 @@ async function runQualityPassportCommand(): Promise<void> {
       const id = makeQualityPassportEntryId(input.id, usedIds);
       let game: string | null = null;
       let pipelineError: string | null = null;
+      let corpusInput: unknown;
       if (input.rom !== undefined && input.loadError === undefined) {
         const absRom = path.join(workspaceRoot, ...input.romPath.split("/"));
         const identity = await resolveGameIdentityForRom({
@@ -1215,6 +1216,7 @@ async function runQualityPassportCommand(): Promise<void> {
         });
         game = identity.game;
         pipelineError = queueFailures.get(game) ?? null;
+        corpusInput = identity.config?.corpus?.input;
       }
       entries.push({
         id,
@@ -1225,6 +1227,7 @@ async function runQualityPassportCommand(): Promise<void> {
         ...(input.loadError !== undefined ? { loadError: input.loadError } : {}),
         game,
         pipelineError,
+        ...(corpusInput !== undefined ? { input: corpusInput } : {}),
       });
     }
 

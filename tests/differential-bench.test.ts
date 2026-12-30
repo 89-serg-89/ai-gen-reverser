@@ -27,6 +27,7 @@ import {
   parseOracleTraceCacheJson,
   resolveOracleCacheDir,
   retropadMaskToGenesisControllerByte,
+  retropadMaskToGenesisPadInput,
   runDifferentialBench,
   saveOracleTraceCache,
   validateDifferentialReport,
@@ -451,10 +452,16 @@ describe("Этап 9.6: чистые сравнения кадров/RAM/ауд�
     expect(
       retropadMaskToGenesisControllerByte((1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 0) | (1 << 8)),
     ).toBe(0x40);
-    // start/select/x/y/l/r в 3-кнопочный байт не входят.
+    // select/x/y/l/r в 3-кнопочный байт не входят (start — отдельный TH=0 бит пада).
     expect(retropadMaskToGenesisControllerByte((1 << 2) | (1 << 3) | (1 << 1) | (1 << 9) | (1 << 10) | (1 << 11))).toBe(
       0x7f,
     );
+
+    // Структурированный 3-кнопочный пад сохраняет A (TH=0) и Start (TH=0).
+    expect(retropadMaskToGenesisPadInput(0)).toEqual({ inputMask: 0, type: "3-button" });
+    expect(
+      retropadMaskToGenesisPadInput((1 << 0) | (1 << 3) | (1 << 4) | (1 << 8)),
+    ).toEqual({ inputMask: 0x0001 | 0x0010 | 0x0020 | 0x0080, type: "3-button" });
 
     const script = parseOracleInputScript({
       schemaVersion: 1,
@@ -463,7 +470,7 @@ describe("Этап 9.6: чистые сравнения кадров/RAM/ауд�
         { frame: 2, buttons: ["r", "select"] },
       ],
     });
-    expect(collectUnsupportedInputButtons(script)).toEqual(["select", "start", "x", "r"]);
+    expect(collectUnsupportedInputButtons(script)).toEqual(["select", "x", "r"]);
     expect(collectUnsupportedInputButtons(parseOracleInputScript({ schemaVersion: 1, events: [] }))).toEqual([]);
   });
 
@@ -961,7 +968,7 @@ describe("Этап 9.6: runDifferentialBench с внедрёнными зави�
       const input = {
         schemaVersion: 1,
         events: [
-          { frame: 0, buttons: ["up", "start"] },
+          { frame: 0, buttons: ["up", "start", "x"] },
           { frame: 2, buttons: [] },
         ],
       };
@@ -986,13 +993,13 @@ describe("Этап 9.6: runDifferentialBench с внедрёнными зави�
         },
       );
       expect(capturedOptions?.inputFrames).toEqual([
-        { controller1: 0x7e },
-        { controller1: 0x7e },
-        { controller1: 0x7f },
+        { controller1: { inputMask: 0x0081, type: "3-button" } },
+        { controller1: { inputMask: 0x0081, type: "3-button" } },
+        { controller1: { inputMask: 0, type: "3-button" } },
       ]);
       expect(report.config.inputEvents).toBe(2);
-      expect(report.warnings.join("\n")).toMatch(/start/);
-      expect(report.warnings.join("\n")).toMatch(/3-button controller byte/);
+      expect(report.warnings.join("\n")).toMatch(/\bx\b/);
+      expect(report.warnings.join("\n")).toMatch(/3-button controller/);
       expect(report.config.snapshotFrames).toEqual([2]);
 
       const noopDeps = {

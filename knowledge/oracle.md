@@ -194,7 +194,7 @@ PCM-хеши, метрики RMS/peak/mean/max и выравнивание по 
 снимки; валидация base64↔size↔SHA-256, атомарная запись, `--no-cache` отключает кэш,
 `--cache-dir` только внутри `workspace/traces/`). RAM-снимки оракула на кадре `f` сравниваются с
 эмулятором на `atFrame = f + 1`; байты work RAM совпадают по порядку (проверено на Dune). Ввод
-RetroPad маппится в активный-low байт 3-кнопочного контроллера (без `start/select/x/y/l/r`).
+RetroPad маппится в структурированный 3-кнопочный геймпад (TH-протокол: `start` и `a` читаются на TH=0; `select/x/y/l/r` не входят в 3-кнопочный пад).
 CLI: `diff-bench <rom> [frames] [--input file] [--snapshot a,b] [--region ntsc|pal] [--no-cache]
 [--cache-dir path] [--max-steps n] [--output path]`; отчёт только в `workspace/extracted/`.
 Детали формата/ограничений и тесты — `knowledge/differential-bench.md`, `tests/differential-bench.test.ts`. Стенд дифференциальной эквивалентности рекомпилированного HLE-ядра против оракула на скриптах/fuzz (`equivalence`, `m68k-equivalence` v1) — `knowledge/m68k-equivalence.md`, `tests/m68k-equivalence.test.ts`.

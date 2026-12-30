@@ -17,7 +17,7 @@ import { ORACLE_SPEC } from "./oracle-spec.js";
 import { runOracle, type OracleObservedCoreInfo } from "./headless-oracle.js";
 import {
   collectUnsupportedInputButtons,
-  retropadMaskToGenesisControllerByte,
+  retropadMaskToGenesisPadInput,
 } from "./differential-bench.js";
 
 export const VDP_GOLDEN_SCHEMA_VERSION = 1 as const;
@@ -578,12 +578,12 @@ export async function runVdpGoldenComparison(
   const unsupportedButtons = collectUnsupportedInputButtons(inputScript);
   if (unsupportedButtons.length > 0) {
     warnings.push(
-      `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller byte and were ignored`,
+      `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller and were ignored`,
     );
   }
   const inputMasks = buildOracleInputMaskTable(inputScript, frames);
   const inputFrames: EmulatorInputFrame[] = Array.from({ length: frames }, (_, index) => ({
-    controller1: retropadMaskToGenesisControllerByte(inputMasks[index]),
+    controller1: retropadMaskToGenesisPadInput(inputMasks[index]),
   }));
 
   const captureOracleFrame = deps.captureOracleFrame ?? defaultCaptureOracleFrame;

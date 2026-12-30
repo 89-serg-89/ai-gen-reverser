@@ -1967,17 +1967,27 @@ export function drawVdpStateToCanvas(
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  let out = "";
+  // Собираем кусками и склеиваем один раз: наивный `out +=` на сотнях тысяч
+  // символов держит в V8 дерево cons-строк (~12 МиБ на 320×224 кадр), из-за
+  // чего захват всех кадров корпуса упирался в heap (TD-151).
+  const CHUNK_CHARS = 16384;
+  const parts: string[] = [];
+  let chunk = "";
   for (let i = 0; i < bytes.length; i += 3) {
     const b0 = bytes[i] ?? 0;
     const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
     const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    out += BASE64_ALPHABET[b0 >> 2];
-    out += BASE64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
-    out += i + 1 < bytes.length ? BASE64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
-    out += i + 2 < bytes.length ? BASE64_ALPHABET[b2 & 63] : "=";
+    chunk += BASE64_ALPHABET[b0 >> 2];
+    chunk += BASE64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
+    chunk += i + 1 < bytes.length ? BASE64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    chunk += i + 2 < bytes.length ? BASE64_ALPHABET[b2 & 63] : "=";
+    if (chunk.length >= CHUNK_CHARS) {
+      parts.push(chunk);
+      chunk = "";
+    }
   }
-  return out;
+  if (chunk.length > 0) parts.push(chunk);
+  return parts.join("");
 }
 
 const BASE64_DECODE: Int16Array = (() => {

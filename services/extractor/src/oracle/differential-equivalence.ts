@@ -27,7 +27,7 @@ import {
   compareFrameDigests,
   diffAudioPcm,
   diffRamBytes,
-  retropadMaskToGenesisControllerByte,
+  retropadMaskToGenesisPadInput,
   type RamBytesDiff,
 } from "./differential-bench.js";
 
@@ -493,7 +493,7 @@ function normalizeScenarios(
     }
     if (unsupported.size > 0) {
       warnings.push(
-        `Input parity: RetroPad button(s) ${[...unsupported].join(", ")} are not representable in the HLE 3-button controller byte and were ignored`,
+        `Input parity: RetroPad button(s) ${[...unsupported].join(", ")} are not representable in the HLE 3-button controller and were ignored`,
       );
     }
   }
@@ -872,10 +872,10 @@ function classifyScenario(
 function oracleInputToHleInputFrames(
   script: OracleInputScript,
   frames: number,
-): Array<{ controller1: number }> {
+): Array<{ controller1: ReturnType<typeof retropadMaskToGenesisPadInput> }> {
   const masks = buildOracleInputMaskTable(script, frames);
   return Array.from({ length: frames }, (_, frame) => ({
-    controller1: retropadMaskToGenesisControllerByte(masks[frame] ?? 0),
+    controller1: retropadMaskToGenesisPadInput(masks[frame] ?? 0),
   }));
 }
 

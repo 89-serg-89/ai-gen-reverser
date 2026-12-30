@@ -70,4 +70,8 @@ export const DUNE_PATH = path.resolve(
   process.cwd(),
   "workspace/roms/dune/Dune - The Battle for Arrakis (USA).gen",
 );
+export const SONIC_PATH = path.resolve(
+  process.cwd(),
+  "workspace/roms/sonic/Sonic The Hedgehog (USA, Europe).gen",
+);
 export const REPO_WORKSPACE = path.resolve(process.cwd(), "workspace");

@@ -119,9 +119,10 @@ Zod-схема проверяет не только поля, но и инвар
 ## Ввод и оракул
 
 - Ввод задаётся тем же `OracleInputScript` (`{ schemaVersion: 1, events: [{ frame,
-  buttons[] }] }`), что и для оракула; кнопки маппятся в активный-low байт
-  3-кнопочного контроллера (`retropadMaskToGenesisControllerByte`), поэтому
-  `start/select/x/y/l/r` дают warning о parity и в эмуляторе игнорируются.
+  buttons[] }] }`), что и для оракула; кнопки маппятся в структурированный 3-кнопочный
+  геймпад Genesis (`retropadMaskToGenesisPadInput`, TH-протокол: `up/down/left/right/a/b/start`),
+  поэтому `start` доходит до игр (например, Sonic выходит с заглавного экрана), а
+  `select/x/y/l/r` дают warning о parity и в эмуляторе игнорируются.
   Синтетика читает порт контроллера АКТИВНЫМ-LOW байтом (`move.b $A10003.l`),
   а не словом — word-доступ к нечётному адресу даёт настоящую 68000
   address-error.
@@ -183,7 +184,9 @@ Zod-схема проверяет не только поля, но и инвар
 - CLI: синтетика + `--output`/`--artifacts`/`--trace`, manifest и
   `--include-local` на временном workspace, ошибки опций/путей;
 - `skipIf(!duneAvailable)` — локальный Dune (4 кадра) с внедрением реального
-  оракула: отчёт валиден, эмулятор идёт, `oracle` заполнен.
+  оракула: отчёт валиден, эмулятор идёт, `oracle` заполнен;
+- `skipIf(!sonicAvailable)` — локальный Sonic, 600 кадров с `Start` на 540-м:
+  без heap OOM (TD-151), валидный отчёт, достигнут `gameplay`, без parity warning.
 
 Границы: модуль живёт в `services/extractor/src/oracle/` и не импортируется в
 Runtime/SDK/Contracts/Studio/Builder; `tests/boundaries.test.ts` проверяет его

@@ -16,12 +16,12 @@
 
 | Тип | Кол-во |
 | --- | --- |
-| дефект | 24 |
-| hardening | 47 |
+| дефект | 23 |
+| hardening | 46 |
 | тесты | 30 |
 | улучшение | 15 |
 | доки | 4 |
-| **Всего** | **120** |
+| **Всего** | **118** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -234,8 +234,7 @@
 | TD-148 | дефект | `workspace/games-configs/dune.json`, `services/extractor/src/core/game-model-extract.ts`, `packages/runtime/src/remake/open-logic.ts` | **Блокер перенесённого результата этапа 18 (решение пользователя 2026-12-30: перенесено в этап 20).** Реальная извлечённая Dune-модель без `placements`/спавнов/дохода: цель первой миссии выполняется стартовыми `credits=1000`, но миссии 2–9 (`credits 2700` без дохода или `entityDefeated enemy` без юнитов/спавна) недостижимы, поэтому кампания Dune на реальной модели не доходит до финала; сквозной браузерный E2E 18.2 проверяет кампанию на синтетической модели (`buildSyntheticCampaignModel`). Условие закрытия: реальный прогон всех 27 миссий Dune до финала каждого дома. | ограничения 18.1/18.2 (`knowledge/open-logic.md`), аудит этапа 18 P1-1, решение пользователя 2026-12-30 |
 | TD-149 | улучшение | `packages/runtime/src/remake/main.ts` | В режиме кампании при наличии `pack.gameModel` (`OpenLogicCampaign`) `patches` (данные/правила/скрипты) применяются и проверены E2E 19.1–19.2, но SDK-хуки/`overrides` Mod SDK не привязаны к рантайму (`mods.bindRuntime` только у legacy `GameRuntime`): слои `bindings` через `presentation` работают, а проектная замена функции/хук в опубликованной кампании не исполняется. Остаток перенесён на этап 20+: привязка `overrides`/SDK-хуков к `OpenLogicCampaign` или явное решение `wontfix`. | аудит этапа 18 P2-3 (`audit-opencode-20261230-145500.md`), [audit-162200](process/audit-opencode-20261230-162200.md) P2-1, `knowledge/open-logic.md`, `knowledge/studio-logic.md` |
 | TD-150 | тесты | `tests/browser-e2e.test.ts` | Остаточные пробелы E2E этапа 19 (перенесено на этап 20+): негативные сценарии Studio API (`POST /api/edit` — traversal/невалидные id, `patches`/`overrides`; `POST /api/publish` — невалидный `mode`; `preview/**` — traversal/невалидные пути сверх TD-127); проверка звука (`bindings`/SFX) в опубликованной игре после publish; E2E `overrides`/SDK-хуков в режиме кампании (зависит от TD-149). | [audit-162200](process/audit-opencode-20261230-162200.md) (пробелы тестов), [security-161324](process/security-opencode-20261230-161324.md) (пробелы тестов) |
-| TD-151 | дефект | `services/extractor/src/core/m68k-emulator.ts`, `services/extractor/src/oracle/corpus.ts` | **Найдено в 20.1:** `corpus` на Sonic с вводом Start (360 кадров) и без ввода на 600 кадрах падает с `JavaScript heap out of memory` (~4 ГБ heap) за ~55–72 с, хотя 240 кадров проходят. Блокирует `gameplay` в паспорте и длинные прогоны корпуса. Условие закрытия: прогнать Sonic с Start и 600 кадров без OOM (профилировать удержание памяти эмулятора/VDP-кадров), добавить `skipIf`-smoke на реальном ROM. | отчёт 20.1 (`docs/process/universalization-20.1-20261230.md`) |
-| TD-152 | hardening | `services/extractor/src/core/quality-passport-artifacts.ts` | При лимите артефакта 64 МиБ крупный JSON разбирается дважды: предпроверка сложности в `readJsonSafe` (`JSON.parse` + обход узлов) и повторный разбор в контрактном `parse*Json` — пиковая память на один крупный артефакт может достигать сотен МБ. Вектор локальный (CLI на своём `workspace/extracted/`, артефакты создаёт сам инструмент); условие усиления — недоверенные/подменённые артефакты рядом с большим лимитом. Закрыть передачей уже разобранного объекта в контрактный валидатор или однократным потоковым разбором. | [security-172219](process/security-opencode-20261230-172219.md) P2 |
+
 
 ## Закрытые записи (архив)
 
@@ -245,6 +244,8 @@
 | TD-64 | [audit-172050](process/audit-opencode-20261228-172050.md) P2-10, [audit-121626](process/audit-opencode-20261228-121626.md) P2-7, [audit-1608](process/audit-opencode-20261224-1608.md) P2-5, [review-1812](process/review-opencode-20261221-1812.md) P2-4 | Закрыто в 16.1: `vitest.config.ts` — `testTimeout: 60000` для spawn-heavy CLI-тестов; тяжёлый Dune-тест `tests/screen-flow.test.ts` включается явно `RUN_DUNE_SCREEN_FLOW=1`. |
 | TD-74 | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 | Закрыто в 15.1: обход `workspace/roms` в CLI (`corpus`, `corpus-metrics`) сортируется по кодовым точкам вместо `localeCompare`; новая очередь `process-queue` использует тот же детерминированный порядок. |
 | TD-136 | [audit-181936](process/audit-opencode-20261229-181936.md) P2-4 | Закрыто в 17.2: `game-model` и `game-model-extraction` заведены в `CONTRACT_DESCRIPTORS` (`packages/contracts/src/contract-versions.ts`). |
+| TD-151 | отчёт 20.1 (`docs/process/universalization-20.1-20261230.md`) | Закрыто в 20.2: `bytesToBase64` собирает строку кусками с одним `join` (устранено удержание cons-строк V8 ~12 МиБ/кадр); Sonic 600 кадров проходит за ~14 с / ~237 МБ heap, `Start` на 540-м кадре даёт `gameplay`; добавлен `skipIf(!sonicAvailable)`-smoke в `tests/corpus.test.ts`. |
+| TD-152 | [security-172219](process/security-opencode-20261230-172219.md) P2 | Закрыто в 20.2: `quality-passport-artifacts.ts` разбирает JSON один раз и передаёт готовый объект в объектные `parse*` контрактов (включая `parseLinkedCoreManifest`), двойного `JSON.parse`/обхода узлов нет. |
 | TD-26 | [audit-182249](process/audit-opencode-20261225-182249.md) P2-2 | Закрыто в 17.6: `/api/edit` и ассистент передают чистые `workspace.baseAssets`/`input.baseAssets` в `applyStudioEdit`, сухой прогон `applyStudioProjectPreview` идёт от чистой базы (а не от уже спроецированных `previewAssets`). |
 | TD-50 | [audit-172050](process/audit-opencode-20261228-172050.md) P2-7 | Закрыто в 18.1: `__remakeDebug.loadState` возвращает `false` при ошибке валидации/чужой игре и сохраняет текст в `getLastLoadError()` (headless-заглушка возвращает `false`/`null`), контракт закреплён тестом в `tests/campaign.test.ts`. |
 | TD-47 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 | Закрыто в 16.0: критерий «Dune от начала до финала в режиме ремейка с правкой графики/текстов/логики» перенесён в этапы 16–20 ROADMAP и контрольные точки T9–T13. |

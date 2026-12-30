@@ -43,7 +43,8 @@ ROM или DOM-глобалы: он принимает состояние VDP (V
     бросает `parameter 1 is not of type 'ImageData'`),
     `drawVdpStateToCanvas(ctx, vdp | snapshot, options)` — `ctx.putImageData` с
     `imageSmoothingEnabled = false`.
-  - Base64 без Node: `bytesToBase64`, `base64ToBytes` (с проверкой длины).
+  - Base64 без Node: `bytesToBase64` (сборка кусками + один `join`, чтобы не держать
+    cons-строки V8 на больших кадрах — TD-151), `base64ToBytes` (с проверкой длины).
 - `packages/contracts/src/vdp-state.ts` — браузерно-безопасная zod-схема
   `vdp-state` v1 (`VDP_STATE_SCHEMA_VERSION = 1`, `format: "vdp-state"`),
   `validateVdpStateSnapshot`/`parseVdpStateSnapshot`/

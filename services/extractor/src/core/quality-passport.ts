@@ -41,6 +41,7 @@ import {
   type CorpusKind,
 } from "../oracle/corpus.js";
 import { compareNames } from "./game-identity.js";
+import { parseOracleInputScript } from "../oracle/oracle-input.js";
 import { collectQualityPassportArtifacts } from "./quality-passport-artifacts.js";
 import { redactQualityPaths } from "./quality-passport-sanitize.js";
 
@@ -1015,7 +1016,7 @@ export interface QualityPassportFingerprintInput {
  * и автоматически запускает перепрогон корпуса.
  */
 export function computeQualityPassportCorpusDigest(
-  entries: ReadonlyArray<Pick<QualityPassportRunEntry, "id" | "game" | "rom" | "loadError">>,
+  entries: ReadonlyArray<Pick<QualityPassportRunEntry, "id" | "game" | "rom" | "loadError" | "input">>,
 ): string {
   const items = entries
     .map((entry) => ({
@@ -1024,6 +1025,7 @@ export function computeQualityPassportCorpusDigest(
       romSha256: entry.rom !== undefined ? sha256Hex(entry.rom) : "0".repeat(64),
       loadErrorSha256:
         entry.loadError !== undefined && entry.loadError.length > 0 ? sha256Hex(entry.loadError) : null,
+      corpusInput: entry.input ?? null,
     }))
     .sort((a, b) => compareNames(a.id, b.id));
   return sha256Hex(canonicalJson(items));
@@ -1192,6 +1194,8 @@ export interface QualityPassportRunEntry {
   loadError?: string;
   game: string | null;
   pipelineError?: string | null;
+  /** Этап 20.2: сценарий ввода RetroPad из `games-configs/<game>.json` (`corpus.input`). */
+  input?: unknown;
 }
 
 export interface QualityPassportRunOptions {
@@ -1216,6 +1220,47 @@ export interface QualityPassportRunDependencies {
     romSha256: string;
     entryId: string;
   }) => Promise<QualityPassportArtifacts> | QualityPassportArtifacts;
+}
+
+export const QUALITY_PASSPORT_MAX_CORPUS_INPUT_EVENTS = 4096;
+
+/**
+ * Сценарий ввода из конфига игры может содержать события за пределами
+ * окна `--frames` (например, Start на титуле Sonic на 540-м кадре при
+ * дефолтных 240): такие события отбрасываются, чтобы короткий прогон
+ * оставался валидным. Схема, типы и размер сценария проверяются до
+ * fingerprint/canonicalJson, чтобы битый `corpus.input` не ронял прогон
+ * неожиданным образом и не раздувал digest.
+ */
+function normalizeCorpusInput(
+  input: unknown,
+  frames: number,
+  entryId: string,
+): ReturnType<typeof parseOracleInputScript> {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    throw new QualityPassportError(`entry ${entryId}: corpus.input must be an object`);
+  }
+  const record = input as Record<string, unknown>;
+  if (!Array.isArray(record.events)) {
+    throw new QualityPassportError(`entry ${entryId}: corpus.input.events must be an array`);
+  }
+  if (record.events.length > QUALITY_PASSPORT_MAX_CORPUS_INPUT_EVENTS) {
+    throw new QualityPassportError(
+      `entry ${entryId}: corpus.input.events exceeds ${QUALITY_PASSPORT_MAX_CORPUS_INPUT_EVENTS} events`,
+    );
+  }
+  const events = record.events.filter((event) => {
+    if (event === null || typeof event !== "object") return true;
+    const frame = (event as Record<string, unknown>).frame;
+    return typeof frame !== "number" || frame < frames;
+  });
+  try {
+    return parseOracleInputScript({ ...record, events });
+  } catch (error) {
+    throw new QualityPassportError(
+      `entry ${entryId}: invalid corpus.input: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 export interface QualityPassportRunResult {
@@ -1263,7 +1308,12 @@ export async function runQualityPassport(
       );
     }
   }
-  const corpusDigest = computeQualityPassportCorpusDigest(options.entries);
+  const effectiveEntries = options.entries.map((entry) =>
+    entry.input !== undefined
+      ? { ...entry, input: normalizeCorpusInput(entry.input, frames, entry.id) }
+      : entry,
+  );
+  const corpusDigest = computeQualityPassportCorpusDigest(effectiveEntries);
   const fingerprint = computeQualityPassportFingerprint({
     frames,
     region,
@@ -1281,13 +1331,14 @@ export async function runQualityPassport(
     return { report: previous, rerun: false, reason: "cache", fingerprint };
   }
 
-  const corpusEntries: CorpusEntry[] = options.entries.map((entry) => ({
+  const corpusEntries: CorpusEntry[] = effectiveEntries.map((entry) => ({
     id: entry.id,
     ...(entry.title !== undefined ? { title: entry.title } : {}),
     kind: entry.kind ?? "local",
     ...(entry.romPath !== undefined ? { romPath: entry.romPath } : {}),
     ...(entry.rom !== undefined ? { rom: entry.rom } : {}),
     ...(entry.loadError !== undefined ? { loadError: entry.loadError } : {}),
+    ...(entry.input !== undefined ? { input: entry.input } : {}),
   }));
   const runCorpusDep = deps.runCorpus ?? runCorpus;
   const corpusReport = await runCorpusDep({

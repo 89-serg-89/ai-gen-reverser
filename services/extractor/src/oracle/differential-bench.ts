@@ -14,6 +14,7 @@ import {
   runM68kEmulator,
   type EmulatorInputFrame,
   type EmulatorOptions,
+  type EmulatorPadInput,
   type EmulatorResult,
 } from "../core/m68k-emulator.js";
 import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
@@ -79,8 +80,8 @@ function formatZodIssues(error: z.ZodError): string[] {
 
 /**
  * Маппинг RetroPad-битов в активный-low байт порта контроллера Genesis (TH=1):
- * baseline 0x7f, нажатые кнопки сбрасывают биты U/D/L/R/B/A. Кнопки, доступные
- * только через TH=0/6-кнопочный режим (start/select/x/y/l/r), в байт не входят.
+ * baseline 0x7f, нажатые кнопки сбрасывают биты U/D/L/R/B/A. Кнопки,
+ * доступные только через TH=0/6-кнопочный режим (select/x/y/l/r), в байт не входят.
  */
 export function retropadMaskToGenesisControllerByte(mask: number): number {
   const buttonBit = (button: OracleButton): number => 1 << ORACLE_RETROPAD_BUTTONS.indexOf(button);
@@ -99,9 +100,26 @@ export function retropadMaskToGenesisControllerByte(mask: number): number {
   return value & 0xff;
 }
 
+/**
+ * Маппинг RetroPad-маски в структурированный 3-кнопочный геймпад Genesis
+ * (InputState-маска: U/D/L/R/A/B/C/Start). TH-протокол в эмуляторе отдаёт
+ * A и Start на TH=0, поэтому игровой ввод не теряет Start.
+ */
+export function retropadMaskToGenesisPadInput(mask: number): EmulatorPadInput {
+  const buttonBit = (button: OracleButton): number => 1 << ORACLE_RETROPAD_BUTTONS.indexOf(button);
+  let inputMask = 0;
+  if ((mask & buttonBit("up")) !== 0) inputMask |= 0x0001;
+  if ((mask & buttonBit("down")) !== 0) inputMask |= 0x0002;
+  if ((mask & buttonBit("left")) !== 0) inputMask |= 0x0004;
+  if ((mask & buttonBit("right")) !== 0) inputMask |= 0x0008;
+  if ((mask & buttonBit("a")) !== 0) inputMask |= 0x0010;
+  if ((mask & buttonBit("b")) !== 0) inputMask |= 0x0020;
+  if ((mask & buttonBit("start")) !== 0) inputMask |= 0x0080;
+  return { inputMask, type: "3-button" };
+}
+
 const EMULATOR_UNSUPPORTED_INPUT_BUTTONS: ReadonlySet<OracleButton> = new Set([
   "select",
-  "start",
   "x",
   "y",
   "l",
@@ -1920,13 +1938,13 @@ export async function runDifferentialBench(
   const unsupportedButtons = collectUnsupportedInputButtons(inputScript);
   if (unsupportedButtons.length > 0) {
     warnings.push(
-      `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller byte and were ignored`,
+      `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller and were ignored`,
     );
   }
 
   const inputMasks = buildOracleInputMaskTable(inputScript, frames);
   const inputFrames: EmulatorInputFrame[] = Array.from({ length: frames }, (_, frame) => ({
-    controller1: retropadMaskToGenesisControllerByte(inputMasks[frame]),
+    controller1: retropadMaskToGenesisPadInput(inputMasks[frame]),
   }));
   const emulatorOptions: EmulatorOptions = {
     maxFrames: frames,

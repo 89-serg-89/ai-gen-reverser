@@ -125,7 +125,8 @@ node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrak
 - Чистые функции: `compareFrameDigests`, `diffRamBytes`, `diffAudioPcm`,
   `buildOracleTraceCacheKey`, `resolveOracleCacheDir`, `loadOracleTraceCache`,
   `saveOracleTraceCache`, `oracleResultToTraceData`, `normalizeDifferentialSnapshotFrames`,
-  `retropadMaskToGenesisControllerByte`, `collectUnsupportedInputButtons`.
+  `retropadMaskToGenesisControllerByte`, `retropadMaskToGenesisPadInput`,
+  `collectUnsupportedInputButtons`.
 - Константы: `DIFFERENTIAL_BENCH_SCHEMA_VERSION = 1`, `DIFFERENTIAL_BENCH_FORMAT =
   "differential-bench"`, `ORACLE_TRACE_CACHE_SCHEMA_VERSION = 1`, `ORACLE_TRACE_CACHE_FORMAT =
   "oracle-trace-cache"`, `DEFAULT_DIFFERENTIAL_FRAMES = 60`, лимиты/дефолты выравнивания.
@@ -143,11 +144,12 @@ node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrak
   `soundDeltas` нумеруются как логические кадры 0, 1, ...; нулевой промежуточный чанк
   (`pcmFrames === 0`) сохраняет позицию как `null` и не сдвигает последующие кадры. Общие
   данные PCM сравниваются как непрерывные потоки.
-- **Ввод:** скрипт RetroPad маппится в активный-low байт 3-кнопочного контроллера
-  (`0x7f` — ничего не нажато; биты U/D/L/R/B/A сбрасываются кнопками `up/down/left/right/b/a`).
-  `start/select/x/y/l/r` в байт не входят, стенд выдаёт warning и игнорирует их в
-  эмуляторе (оракул получает полный RetroPad-скрипт). Эмулятор не моделирует TH/6-кнопочный
-  протокол; это ограничение parity ввода, а не формата отчёта.
+- **Ввод:** скрипт RetroPad маппится в структурированный 3-кнопочный геймпад Genesis
+  (`retropadMaskToGenesisPadInput`: `up/down/left/right/a/b/start`), который эмулятор опрашивает
+  по TH-протоколу (`start` и `a` читаются на TH=0, как в оригинальном контраллере).
+  `select/x/y/l/r` не входят в 3-кнопочный пад, стенд выдаёт warning и игнорирует их в
+  эмуляторе (оракул получает полный RetroPad-скрипт). 6-кнопочный режим (X/Y/Z/Mode) в
+  RetroPad-скрипте не представлен; это ограничение parity ввода, а не формата отчёта.
 
 ## Тесты и границы
 
@@ -199,8 +201,8 @@ node dist/index.js diff-bench "./workspace/roms/dune/Dune - The Battle for Arrak
 - Выравнивание PCM ищет лаг в ограниченном окне ±`maxLagSamples` (по умолчанию 2048
   стерео-сэмплов) по окну до 4096 стерео-сэмплов; при смене темпа/пропусках за пределами
   окна correlation может быть низкой.
-- Ввод эмулятора ограничен 3-кнопочным активный-low байтом (без TH-переключения и
-  6-кнопочного режима), поэтому `start/select/x/y/l/r` не влияют на его прогон.
+- Ввод эмулятора ограничен 3-кнопочным TH-протоколом (A/Start на TH=0, без 6-кнопочного
+  режима), поэтому `select/x/y/l/r` не влияют на его прогон; `start` теперь доходит до игр.
 - Кэш — доверенный локальный dev-артефакт в `workspace/traces/` (не продукт, не
   Remake/Base Pack); при отсутствии оракула интеграционные тесты скипаются, чистые
   тесты и тесты с внедрёнными зависимостями работают всегда.

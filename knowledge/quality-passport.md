@@ -18,6 +18,14 @@ node dist/index.js quality-passport [--rom <path>]... [--no-scan] [--frames n] \
   symlink-детей, детерминированный порядок), `--rom <path>` добавляет явный ROM внутри
   `workspace/`, `--no-scan` отключает скан. Пустые/слишком большие (>32 МиБ) файлы
   попадают в корпус с `loadError` (`read-error`).
+- Явный сценарий ввода для корпусного прогона задаётся в конфиге игры
+  `games-configs/<game>.json` секцией `corpus.input` (`{ schemaVersion: 1, events[...] }`
+  в формате `OracleInputScript`); он входит в `corpusDigest` (изменение сценария
+  инвалидирует кэш) и передаётся в `runCorpus`. События за пределами окна `--frames`
+  отбрасываются (короткий прогон не падает; например, `Start` Sonic на 540-м кадре
+  работает при `--frames 600`, а на дефолтных 240 просто не входит в окно); сценарий
+  валидируется до fingerprint (не более `QUALITY_PASSPORT_MAX_CORPUS_INPUT_EVENTS = 4096`
+  событий, ошибка с id записи).
 - Корпус прогоняется `runCorpus` (эмулятор: `starts → menu → gameplay → failed`;
   `--frames 1..600`, по умолчанию 240 — реальные игры показывают первый экран после
   ~100–140 кадров, и с 30 кадрами честно получали бы `D/no-display`; `--region ntsc|pal`; `--oracle` включает
@@ -57,6 +65,9 @@ node dist/index.js quality-passport [--rom <path>]... [--no-scan] [--frames n] \
 - `semantic.coverage-incomplete` и `oracle.unverified` дают B, а не C: играбельное ядро
   и пак уже есть, расхождение — в полноте пересказа/верификации. Причины `corpus.*`
   вычисляются по `failure` корпуса; для `starts`+`no-display` грейд D.
+- Причина `semantic.coverage-missing` (файла отчёта нет) — тоже B при достигнутом
+  `gameplay`: на реальном корпусе Sonic с `corpus.input` (`Start` на 540-м кадре,
+  `--frames 600`) даёт B, Dune без сценария ввода — C.
 
 ## Причины и кластеризация
 
@@ -218,6 +229,8 @@ fingerprint/improvement/force + `changes`/история, сбор артефа�
   наличии валидного `analysis/equivalence.json` (`fullyEquivalent`).
 - Fingerprint по умолчанию не хэширует код инструмента: после улучшения нужно сменить
   `--tool-fingerprint` (или версию контракта/правил); иначе отчёт считается кэшем.
+- События `corpus.input` за пределами `--frames` не применяются (короткий прогон
+  валиден); для сценариев позже дефолтных 240 кадров запускайте `--frames 600`.
 - `remake/base/**` и веб-сборка (`remake/web/`) в паспорте не проверяются (это зона
   `build-remake`/браузерных гейтов 15.0a/15.0b); проверяется `remake/pack.json` и ассеты
   через его валидатор.

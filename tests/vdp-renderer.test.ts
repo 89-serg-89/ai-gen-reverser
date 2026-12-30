@@ -4,6 +4,7 @@ import {
   GenesisVdp as RuntimeGenesisVdp,
   VDP_REG,
   applyCramPaletteCycles,
+  base64ToBytes,
   bytesToBase64,
   createVdpFromSnapshot,
   drawVdpFrameToCanvas,
@@ -257,6 +258,16 @@ describe("Этап 12.1: VDP-рендерер Runtime (Canvas/ImageData) из VR
     expect(() => pal.loadStateSnapshot(snapshot)).toThrow(/region/);
     const otherCycles = new RuntimeGenesisVdp({ region: "ntsc", cyclesPerFrame: 100000 });
     expect(() => otherCycles.loadStateSnapshot(snapshot)).toThrow(/cyclesPerFrame/);
+  });
+
+  it("bytesToBase64/base64ToBytes: границы чанков 16384 символов", () => {
+    for (const size of [0, 1, 2, 3, 12288, 12289, 24576, 32769]) {
+      const bytes = Uint8Array.from({ length: size }, (_, index) => (index * 31 + 7) & 0xff);
+      const encoded = bytesToBase64(bytes);
+      expect(encoded.length).toBe(Math.ceil(size / 3) * 4);
+      expect(Buffer.from(encoded, "base64").equals(Buffer.from(bytes))).toBe(true);
+      expect(base64ToBytes(encoded, size)).toEqual(bytes);
+    }
   });
 
   it("снимок vdp-state: JSON round-trip и негативы валидации", () => {

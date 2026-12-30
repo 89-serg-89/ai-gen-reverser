@@ -25,14 +25,28 @@ import {
 } from "@ai-gen-reverser/extractor/oracle/corpus.js";
 import { isOracleAvailable } from "@ai-gen-reverser/extractor/oracle/headless-oracle.js";
 import type { OracleButton } from "@ai-gen-reverser/extractor/oracle/oracle-input.js";
+import type { GameCorpusConfig } from "@ai-gen-reverser/contracts/types.js";
 import { parseHardwareTraceJson } from "@ai-gen-reverser/extractor/core/hardware-trace.js";
 import type { DifferentialBenchReport } from "@ai-gen-reverser/extractor/oracle/differential-bench.js";
-import { DUNE_PATH, makeTmpWorkspace, removeDirQuietly } from "./helpers/fixture-rom.js";
+import { DUNE_PATH, SONIC_PATH, makeTmpWorkspace, removeDirQuietly } from "./helpers/fixture-rom.js";
+
+// Дрейф-стража: набор кнопок GameCorpusConfig в contracts совпадает с ORACLE_RETROPAD_BUTTONS.
+type CorpusConfigButton = NonNullable<
+  NonNullable<GameCorpusConfig["input"]>["events"][number]
+>["buttons"][number];
+const _corpusButtonDriftCheck: [Exclude<CorpusConfigButton, OracleButton>, Exclude<OracleButton, CorpusConfigButton>] extends [
+  never,
+  never,
+]
+  ? true
+  : never = true;
+void _corpusButtonDriftCheck;
 
 const repoRoot = process.cwd();
 const distEntry = path.join(repoRoot, "dist", "index.js");
 const oracleAvailable = isOracleAvailable();
 const duneAvailable = oracleAvailable && fs.existsSync(DUNE_PATH);
+const sonicAvailable = fs.existsSync(SONIC_PATH);
 
 function makeTempDir(prefix = "agr-corpus-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -642,6 +656,32 @@ describe("corpus runner (9.7)", () => {
     expect(dune.oracle).toBeDefined();
     expect(dune.oracle?.framesCompared).toBe(4);
     expect(dune.warnings.length).toBeGreaterThan(0);
+  });
+
+  it.skipIf(!sonicAvailable)("runs 600 frames of Sonic with Start input without heap blow-up", async () => {
+    const rom = fs.readFileSync(SONIC_PATH);
+    const report = await runCorpus({
+      entries: [
+        {
+          id: "sonic-local",
+          kind: "local",
+          rom,
+          frames: 600,
+          input: inputScript([
+            { frame: 540, buttons: ["start"] },
+            { frame: 545, buttons: [] },
+          ]),
+        },
+      ],
+    });
+    expect(validateCorpusReport(report).success).toBe(true);
+    const sonic = findEntry(report, "sonic-local");
+    expect(sonic.emulator?.stopReason).toBe("frame-limit");
+    expect(sonic.emulator?.frames).toBe(600);
+    expect(sonic.frames).toHaveLength(600);
+    expect(sonic.milestones.highest).toBe("gameplay");
+    expect(sonic.evidence.inputChangeFrames).toEqual([540, 545]);
+    expect(sonic.warnings.join("\n")).not.toMatch(/Input parity/);
   });
 });
 

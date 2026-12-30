@@ -21,7 +21,7 @@ import {
 import { stringifyHardwareTrace, type HardwareTrace } from "../core/hardware-trace.js";
 import {
   runDifferentialBench,
-  retropadMaskToGenesisControllerByte,
+  retropadMaskToGenesisPadInput,
   collectUnsupportedInputButtons,
   type DifferentialBenchReport,
 } from "./differential-bench.js";
@@ -1344,12 +1344,12 @@ export async function runCorpus(
     const unsupportedButtons = collectUnsupportedInputButtons(input);
     if (unsupportedButtons.length > 0) {
       warnings.push(
-        `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller byte and were ignored`,
+        `Input parity: RetroPad button(s) ${unsupportedButtons.join(", ")} are not representable in the emulator's 3-button controller and were ignored`,
       );
     }
     const inputMasks = buildOracleInputMaskTable(input, frames);
     const inputFrames: EmulatorInputFrame[] = Array.from({ length: frames }, (_, frame) => ({
-      controller1: retropadMaskToGenesisControllerByte(inputMasks[frame]),
+      controller1: retropadMaskToGenesisPadInput(inputMasks[frame]),
     }));
     const captureFrames = Array.from({ length: frames }, (_, frame) => frame);
     const wantTrace = artifacts?.trace === true;

@@ -409,7 +409,7 @@ describe("Этап 12.1: отчёт и запуск vdp-golden с внедрён
         rom,
         frames: 4,
         frame: 2,
-        input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["start", "a"] }] },
+        input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["x", "a"] }] },
         region: "pal",
         cyclesPerFrame: 120000,
         maxSteps: 5000,
@@ -451,7 +451,7 @@ describe("Этап 12.1: отчёт и запуск vdp-golden с внедрён
       expect.stringContaining("Input parity"),
       "synthetic warning",
     ]);
-    expect(report.warnings[0]).toContain("start");
+    expect(report.warnings[0]).toContain("x");
     expect(receivedOracleRequest).toMatchObject({ frames: 4, frame: 2 });
     expect((receivedOracleRequest as { input: { events: unknown[] } }).input.events).toHaveLength(1);
     expect(receivedRendererRequest).toMatchObject({ frames: 4, frame: 2, region: "pal", cyclesPerFrame: 120000, maxSteps: 5000 });
@@ -461,7 +461,7 @@ describe("Этап 12.1: отчёт и запуск vdp-golden с внедрён
     expect(parseVdpGoldenReportJson(json)).toEqual(report);
     expect(parseVdpGoldenReport(JSON.parse(json))).toEqual(report);
     const again = await runVdpGoldenComparison(
-      { rom, frames: 4, frame: 2, input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["start", "a"] }] }, region: "pal", cyclesPerFrame: 120000, maxSteps: 5000 },
+      { rom, frames: 4, frame: 2, input: { schemaVersion: 1, events: [{ frame: 0, buttons: ["x", "a"] }] }, region: "pal", cyclesPerFrame: 120000, maxSteps: 5000 },
       deps,
     );
     expect(again).toEqual(report);
