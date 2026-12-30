@@ -5,26 +5,40 @@
 
 import {
   evaluateGameModelObjectives,
+  evaluateGameModelSpawnTrigger,
   type GameModel,
   type GameModelEntitySnapshot,
-  type GameModelFaction,
   type GameModelMission,
   type GameModelPlacement,
+  type GameModelSpawn,
 } from "@ai-gen-reverser/contracts/game-model.js";
 import {
   OPEN_LOGIC_FORMAT,
+  OPEN_LOGIC_MAX_COOLDOWN_MS,
+  OPEN_LOGIC_MAX_ENTITIES,
+  OPEN_LOGIC_MAX_NEXT_SPAWN_MS,
+  OPEN_LOGIC_MAX_PRODUCTION,
   OPEN_LOGIC_SCHEMA_VERSION,
+  validateOpenLogicInitialState,
+  validateOpenLogicOrder,
   validateOpenLogicReport,
   validateOpenLogicScenario,
   validateOpenLogicState,
+  validateOpenLogicViewport,
   type OpenLogicCheckpoint,
   type OpenLogicCheckpointReport,
+  type OpenLogicEntityState,
   type OpenLogicHud,
+  type OpenLogicInitialEntity,
+  type OpenLogicInitialProduction,
   type OpenLogicObjectiveStatus,
+  type OpenLogicOrder,
   type OpenLogicPhase,
   type OpenLogicPoint,
+  type OpenLogicProductionEntry,
   type OpenLogicReport,
   type OpenLogicScenarioConfig,
+  type OpenLogicSpawnState,
   type OpenLogicState,
   type OpenLogicStateExpectation,
   type OpenLogicSubsystem,
@@ -39,8 +53,56 @@ import {
   INPUT_START,
   INPUT_UP,
 } from "./input.js";
+import {
+  OPEN_LOGIC_AI_INTERVAL_FRAMES,
+  OPEN_LOGIC_FRAME_MS,
+  accrueOpenIncome,
+  advanceOpenMovement,
+  canOpenStartProduction,
+  computeOpenDamage,
+  computeOpenPassiveIncome,
+  computeOpenStorageBonus,
+  entityAttackRangePx,
+  entityBuilt,
+  entityCenter,
+  entityCooldownMs,
+  entityHasDamage,
+  entityMaxHp,
+  entityOrder,
+  findOpenAttackTarget,
+  findOpenPlacementCell,
+  getOpenBuildingDefinition,
+  getOpenUnitDefinition,
+  issueOpenOrder,
+  planOpenEnemyAi,
+  planOpenPath,
+  resolveOpenCombatTick,
+  roundOpenCoordinate,
+  type OpenLogicEntity,
+  type OpenProductionCheck,
+} from "./open-logic-sim.js";
 
-export const OPEN_LOGIC_FRAME_MS = 1000 / 60;
+export {
+  OPEN_LOGIC_AI_INTERVAL_FRAMES,
+  OPEN_LOGIC_INCOME_SCALE,
+  OPEN_LOGIC_MAX_PATH_EXPANSIONS,
+  advanceOpenMovement,
+  canOpenStartProduction,
+  computeOpenDamage,
+  computeOpenPassiveIncome,
+  computeOpenStorageBonus,
+  findOpenAttackTarget,
+  findOpenPlacementCell,
+  issueOpenOrder,
+  planOpenEnemyAi,
+  planOpenPath,
+  resolveOpenCombatTick,
+  type OpenLogicEntity,
+  type OpenLogicPathResult,
+  type OpenMovementResult,
+  type OpenProductionCheck,
+  type OpenCombatTickResult,
+} from "./open-logic-sim.js";
 
 export interface OpenLogicFunctionDescriptor {
   id: string;
@@ -113,6 +175,111 @@ export const OPEN_LOGIC_FUNCTIONS: readonly OpenLogicFunctionDescriptor[] = [
     signature: "buildOpenHud(model, mission, state, entities): OpenLogicHud",
     description: "Собирает детерминированный HUD: миссия, ресурсы, цели (game-model), выделение, таймер.",
   },
+  {
+    id: "open:plan-path",
+    name: "planOpenPath",
+    subsystem: "movement-orders",
+    signature: "planOpenPath(map, from, to, maxExpansions?): { cells, cost } | null",
+    description: "Детерминированный путь по проходимым клеткам (Dijkstra, стоимость местности, лимит расширений).",
+  },
+  {
+    id: "open:issue-order",
+    name: "issueOpenOrder",
+    subsystem: "movement-orders",
+    signature: "issueOpenOrder(order, entity, entities, map): OpenLogicOrder | null",
+    description: "Проверяет и нормализует приказ (move/attack/hold/stop); недостижимое движение отклоняется.",
+  },
+  {
+    id: "open:advance-movement",
+    name: "advanceOpenMovement",
+    subsystem: "movement-orders",
+    signature: "advanceOpenMovement(entity, destination, map, dtMs, model): { x, y, arrived }",
+    description: "Сдвигает юнита к цели с учётом скорости, местности и движения по воздуху.",
+  },
+  {
+    id: "open:combat-damage",
+    name: "computeOpenDamage",
+    subsystem: "combat",
+    signature: "computeOpenDamage(attacker, target, model): number",
+    description: "Детерминированный урон: stats.damage минус stats.armor, минимум 1.",
+  },
+  {
+    id: "open:find-target",
+    name: "findOpenAttackTarget",
+    subsystem: "combat",
+    signature: "findOpenAttackTarget(entities, attacker, model, map, maxRangePx?): string | null",
+    description: "Выбирает ближайшую враждебную живую цель (стабильный порядок id при равенстве).",
+  },
+  {
+    id: "open:combat-tick",
+    name: "resolveOpenCombatTick",
+    subsystem: "combat",
+    signature: "resolveOpenCombatTick(attacker, target, model, map, dtMs): result",
+    description: "Тик боя: кулдаун по reloadTicks, проверка дистанции, урон и гибель цели.",
+  },
+  {
+    id: "open:passive-income",
+    name: "computeOpenPassiveIncome",
+    subsystem: "economy-build",
+    signature: "computeOpenPassiveIncome(model, entities): Record<string, number>",
+    description: "Пассивный доход в секунду от живых зданий игрока (incomePerSecond).",
+  },
+  {
+    id: "open:storage-bonus",
+    name: "computeOpenStorageBonus",
+    subsystem: "economy-build",
+    signature: "computeOpenStorageBonus(model, entities): Record<string, number>",
+    description: "Прибавка к пределу хранения ресурса от живых зданий игрока (storage).",
+  },
+  {
+    id: "open:can-start-production",
+    name: "canOpenStartProduction",
+    subsystem: "economy-build",
+    signature: "canOpenStartProduction(producer, type, entities, model, resources, queueCount): check",
+    description: "Проверяет производителя/requires/очередь/стоимость для постройки или найма.",
+  },
+  {
+    id: "open:find-placement",
+    name: "findOpenPlacementCell",
+    subsystem: "economy-build",
+    signature: "findOpenPlacementCell(map, entities, widthCells, heightCells, origin, options?): cell | null",
+    description: "Ищет ближайшую свободную проходимую (и buildable для зданий) клетку.",
+  },
+  {
+    id: "open:start-production",
+    name: "OpenLogicSession.startProduction",
+    subsystem: "economy-build",
+    signature: "session.startProduction(producerId, type): OpenLogicProductionEntry | null",
+    description: "Списывает стоимость и ставит юнита/здание в очередь производства.",
+  },
+  {
+    id: "open:enemy-ai",
+    name: "planOpenEnemyAi",
+    subsystem: "enemy-ai",
+    signature: "planOpenEnemyAi(entity, entities, model): OpenLogicOrder",
+    description: "ИИ противника: атаковать ближайшую сущность игрока или удерживать позицию.",
+  },
+  {
+    id: "open:trigger-spawn",
+    name: "OpenLogicSession.triggerSpawn",
+    subsystem: "enemy-ai",
+    signature: "session.triggerSpawn(spawnId): boolean",
+    description: "Ручной запуск волны спавна (trigger.kind === manual); каждая волна — отдельный вызов.",
+  },
+  {
+    id: "open:session-issue-order",
+    name: "OpenLogicSession.issueOrder",
+    subsystem: "movement-orders",
+    signature: "session.issueOrder(entityId, order): boolean",
+    description: "Выдаёт проверенный приказ move/attack/hold/stop живой сущности игрока.",
+  },
+  {
+    id: "open:session-order-selected",
+    name: "OpenLogicSession.orderSelected",
+    subsystem: "movement-orders",
+    signature: "session.orderSelected(kind, target?): boolean",
+    description: "Приказ выбранной сущности (move/attack в цель или hold/stop).",
+  },
 ];
 
 const DEFAULT_VIEWPORT = { width: 320, height: 224 };
@@ -137,20 +304,6 @@ export interface OpenMissionSelection {
   missionId: string;
 }
 
-export interface OpenLogicEntity {
-  id: string;
-  type: string;
-  kind: "unit" | "building";
-  name?: string;
-  faction: GameModelFaction;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  alive: boolean;
-  hp: number;
-}
-
 export interface OpenLogicSessionOptions {
   viewport?: OpenViewport;
   initialState?: OpenLogicScenarioConfig["initialState"];
@@ -161,6 +314,8 @@ export interface OpenLogicStepEvents {
   missionChanged: boolean;
   selectionChanged: boolean;
   sfx?: "select" | "confirm" | "cancel" | "move";
+  combat?: boolean;
+  production?: boolean;
 }
 
 export interface OpenLogicSessionSnapshot {
@@ -372,16 +527,21 @@ export function buildMissionEntities(
   const cellWidth = map?.cellWidth ?? 8;
   const cellHeight = map?.cellHeight ?? 8;
   const entities: OpenLogicEntity[] = [];
-  mission.placements.forEach((placement, index) => {
+  const usedIds = new Set<string>();
+  for (const [index, placement] of mission.placements.entries()) {
+    if (entities.length >= OPEN_LOGIC_MAX_ENTITIES) break;
     const isUnit = Object.hasOwn(model.units, placement.type);
     const isBuilding = !isUnit && Object.hasOwn(model.buildings, placement.type);
-    if (!isUnit && !isBuilding) return;
+    if (!isUnit && !isBuilding) continue;
     const position = placementPosition(map, placement);
+    const id = placement.id ?? `${placement.type}_${index}`;
+    if (usedIds.has(id)) continue;
+    usedIds.add(id);
     if (isUnit) {
       const unit = model.units[placement.type]!;
       const hp = Math.max(1, Math.round(placement.stats?.hp ?? unit.hp));
       entities.push({
-        id: placement.id ?? `${placement.type}_${index}`,
+        id,
         type: placement.type,
         kind: "unit",
         ...(unit.name !== undefined ? { name: unit.name } : {}),
@@ -392,12 +552,16 @@ export function buildMissionEntities(
         height: unit.height,
         alive: hp > 0,
         hp,
+        maxHp: hp,
+        built: false,
+        order: null,
+        cooldownMs: 0,
       });
     } else {
       const building = model.buildings[placement.type]!;
       const hp = Math.max(1, Math.round(placement.stats?.hp ?? building.hp));
       entities.push({
-        id: placement.id ?? `${placement.type}_${index}`,
+        id,
         type: placement.type,
         kind: "building",
         ...(building.name !== undefined ? { name: building.name } : {}),
@@ -408,9 +572,13 @@ export function buildMissionEntities(
         height: building.footprint.height * cellHeight,
         alive: hp > 0,
         hp,
+        maxHp: hp,
+        built: false,
+        order: null,
+        cooldownMs: 0,
       });
     }
-  });
+  }
   return entities;
 }
 
@@ -427,6 +595,7 @@ export function buildOpenHud(
     missionTimeMs: number;
     entities: readonly OpenLogicEntity[];
     cursor: OpenLogicPoint;
+    collectedResources?: Record<string, number>;
   },
 ): OpenLogicHud {
   const title = truncate(model.game, 160);
@@ -440,7 +609,11 @@ export function buildOpenHud(
   const resources = Object.entries(model.resources).map(([id, resource]) => ({
     id,
     label: truncate(resource.name ?? id, 120),
-    value: Math.round(selection.resources[id] ?? resource.initial),
+    value: Math.round(
+      Object.hasOwn(selection.resources, id)
+        ? selection.resources[id]!
+        : resource.initial,
+    ),
     ...(resource.max !== undefined ? { max: resource.max } : {}),
   }));
   let objectives: OpenLogicHud["objectives"] = [];
@@ -451,6 +624,7 @@ export function buildOpenHud(
       kind: entity.kind,
       faction: entity.faction,
       alive: entity.alive,
+      built: entityBuilt(entity),
       x: entity.x,
       y: entity.y,
     }));
@@ -458,7 +632,7 @@ export function buildOpenHud(
       elapsedMs: selection.missionTimeMs,
       variables: mission.variables,
       resources: selection.resources,
-      collectedResources: {},
+      collectedResources: selection.collectedResources ?? {},
       entities: snapshots,
     });
     objectives = mission.objectives.map((objective) => {
@@ -494,6 +668,28 @@ export function buildOpenHud(
     resources,
     objectives,
     lines: lines.slice(0, 64),
+  };
+}
+
+function toStateEntity(entity: OpenLogicEntity): OpenLogicEntityState {
+  const maxHp = Math.max(1, Math.round(entityMaxHp(entity)));
+  const hp = Math.max(0, Math.min(maxHp, Math.round(entity.hp)));
+  return {
+    id: entity.id,
+    type: entity.type,
+    kind: entity.kind,
+    ...(entity.name !== undefined ? { name: entity.name } : {}),
+    faction: entity.faction,
+    x: roundOpenCoordinate(entity.x),
+    y: roundOpenCoordinate(entity.y),
+    width: entity.width,
+    height: entity.height,
+    alive: hp > 0,
+    hp,
+    maxHp,
+    built: entityBuilt(entity),
+    order: entityOrder(entity),
+    cooldownMs: Math.max(0, Math.round(entityCooldownMs(entity))),
   };
 }
 
@@ -533,7 +729,12 @@ function initialStateForMission(
       missionTimeMs: 0,
       entities,
       cursor,
+      collectedResources: {},
     }),
+    entities: entities.map((entity) => toStateEntity(entity)),
+    production: [],
+    spawns: {},
+    collectedResources: {},
   };
 }
 
@@ -544,14 +745,27 @@ export class OpenLogicSession {
   private current: OpenLogicState;
   private currentEntities: OpenLogicEntity[] = [];
   private previousInputMask = 0;
+  private levelFrame = 0;
+  private nextProductionSeq = 1;
+  private nextBuiltSeq = 1;
+  private nextSpawnSeq = 1;
+  private readonly pathCache = new Map<
+    string,
+    {
+      targetCell: { x: number; y: number };
+      cells: Array<{ x: number; y: number }>;
+      failed: boolean;
+    }
+  >();
+  private readonly incomeAccumulators = new Map<string, number>();
 
   constructor(model: GameModel, options: OpenLogicSessionOptions = {}) {
     this.model = model;
-    this.viewport = {
-      width: options.viewport?.width ?? DEFAULT_VIEWPORT.width,
-      height: options.viewport?.height ?? DEFAULT_VIEWPORT.height,
-    };
-    const initial = options.initialState ?? {};
+    this.viewport = validateOpenLogicViewport(options.viewport ?? DEFAULT_VIEWPORT);
+    const initial =
+      options.initialState !== undefined
+        ? validateOpenLogicInitialState(options.initialState)
+        : {};
     const selection = resolveOpenMissionSelection(
       model,
       initial.optionIndex ?? 0,
@@ -570,7 +784,10 @@ export class OpenLogicSession {
         if (Object.hasOwn(model.resources, id)) resources[id] = value;
       }
     }
-    const entities = buildMissionEntities(model, mission);
+    const entities =
+      initial.entities !== undefined
+        ? this.buildInitialEntities(initial.entities, map)
+        : buildMissionEntities(model, mission);
     const state = initialStateForMission(
       model,
       missionId,
@@ -601,7 +818,96 @@ export class OpenLogicSession {
     if (initial.missionTimeMs !== undefined) state.missionTimeMs = initial.missionTimeMs;
     this.current = state;
     this.currentEntities = entities;
+    this.levelFrame = Math.max(0, Math.round(state.missionTimeMs / OPEN_LOGIC_FRAME_MS));
+    // Начальные приказы применяются после сборки всех сущностей (цели могут ссылаться вперёд).
+    if (initial.entities !== undefined) {
+      for (const [index, entry] of initial.entities.entries()) {
+        if (entry.order === undefined) continue;
+        const entity = this.currentEntities.find(
+          (candidate) => candidate.id === (entry.id ?? `${entry.type}_init_${index}`),
+        );
+        if (!entity || !entity.alive) continue;
+        const normalized = issueOpenOrder(
+          entry.order,
+          entity,
+          this.currentEntities,
+          map,
+          this.model,
+        );
+        if (normalized) entity.order = normalized;
+      }
+    }
+    if (initial.production !== undefined) {
+      for (const entry of initial.production) this.startProduction(entry.producerId, entry.type);
+    }
     this.refreshDerived();
+  }
+
+  private buildInitialEntities(
+    entries: readonly OpenLogicInitialEntity[],
+    map: GameModel["maps"][string] | undefined,
+  ): OpenLogicEntity[] {
+    const cellWidth = map?.cellWidth ?? 8;
+    const cellHeight = map?.cellHeight ?? 8;
+    const entities: OpenLogicEntity[] = [];
+    const usedIds = new Set<string>();
+    for (const [index, entry] of entries.entries()) {
+      if (entities.length >= OPEN_LOGIC_MAX_ENTITIES) break;
+      const id = entry.id ?? `${entry.type}_init_${index}`;
+      if (usedIds.has(id)) continue;
+      const unit = getOpenUnitDefinition(this.model, entry.type);
+      const building = unit ? undefined : getOpenBuildingDefinition(this.model, entry.type);
+      if (!unit && !building) continue;
+      const x = entry.cell ? entry.cell.x * cellWidth : entry.x!;
+      const y = entry.cell ? entry.cell.y * cellHeight : entry.y!;
+      if (entry.cell && map) {
+        if (entry.cell.x >= map.width || entry.cell.y >= map.height) continue;
+      }
+      if (map && (x >= map.width * cellWidth || y >= map.height * cellHeight)) continue;
+      if (unit) {
+        const maxHp = Math.max(1, Math.round(unit.hp));
+        const hp = entry.hp !== undefined ? Math.min(maxHp, Math.max(1, entry.hp)) : maxHp;
+        entities.push({
+          id,
+          type: entry.type,
+          kind: "unit",
+          ...(unit.name !== undefined ? { name: unit.name } : {}),
+          faction: entry.faction ?? unit.faction,
+          x: roundOpenCoordinate(x),
+          y: roundOpenCoordinate(y),
+          width: unit.width,
+          height: unit.height,
+          alive: true,
+          hp,
+          maxHp,
+          built: false,
+          order: null,
+          cooldownMs: 0,
+        });
+      } else if (building) {
+        const maxHp = Math.max(1, Math.round(building.hp));
+        const hp = entry.hp !== undefined ? Math.min(maxHp, Math.max(1, entry.hp)) : maxHp;
+        entities.push({
+          id,
+          type: entry.type,
+          kind: "building",
+          ...(building.name !== undefined ? { name: building.name } : {}),
+          faction: entry.faction ?? building.faction,
+          x: roundOpenCoordinate(x),
+          y: roundOpenCoordinate(y),
+          width: building.footprint.width * cellWidth,
+          height: building.footprint.height * cellHeight,
+          alive: true,
+          hp,
+          maxHp,
+          built: false,
+          order: null,
+          cooldownMs: 0,
+        });
+      }
+      usedIds.add(id);
+    }
+    return entities;
   }
 
   /** Безопасный снимок состояния (копия; мутация не влияет на сессию). */
@@ -611,13 +917,19 @@ export class OpenLogicSession {
 
   /** Безопасный снимок сущностей миссии (копии; мутация не влияет на сессию). */
   get entities(): readonly OpenLogicEntity[] {
-    return this.currentEntities.map((entity) => ({ ...entity }));
+    return this.currentEntities.map((entity) => ({
+      ...entity,
+      ...(entity.order !== null && entity.order !== undefined ? { order: { ...entity.order } } : {}),
+    }));
   }
 
   snapshot(): OpenLogicSessionSnapshot {
     return {
       state: structuredCloneState(this.current),
-      entities: this.currentEntities.map((entity) => ({ ...entity })),
+      entities: this.currentEntities.map((entity) => ({
+        ...entity,
+        ...(entity.order !== null && entity.order !== undefined ? { order: { ...entity.order } } : {}),
+      })),
     };
   }
 
@@ -645,6 +957,12 @@ export class OpenLogicSession {
     this.current.missionIndex = selection?.missionIndex ?? 0;
     this.current.missionId = selection?.missionId ?? null;
     this.currentEntities = buildMissionEntities(this.model, this.currentMission());
+    this.current.production = [];
+    this.current.spawns = {};
+    this.current.collectedResources = {};
+    this.pathCache.clear();
+    this.incomeAccumulators.clear();
+    this.levelFrame = 0;
     if (
       this.current.selectedEntityId !== null &&
       !this.currentEntities.some((entity) => entity.id === this.current.selectedEntityId)
@@ -659,6 +977,17 @@ export class OpenLogicSession {
       mission && Object.hasOwn(this.model.maps, mission.mapId)
         ? this.model.maps[mission.mapId]
         : undefined;
+    if (
+      this.current.selectedEntityId !== null &&
+      !this.currentEntities.some(
+        (entity) => entity.id === this.current.selectedEntityId && entity.alive,
+      )
+    ) {
+      this.current.selectedEntityId = null;
+    }
+    this.current.entities = this.currentEntities
+      .slice(0, OPEN_LOGIC_MAX_ENTITIES)
+      .map((entity) => toStateEntity(entity));
     this.current.hud = buildOpenHud(
       this.model,
       mission,
@@ -672,6 +1001,7 @@ export class OpenLogicSession {
         missionTimeMs: this.current.missionTimeMs,
         entities: this.currentEntities,
         cursor: this.current.cursor,
+        collectedResources: this.current.collectedResources,
       },
     );
     const selected =
@@ -714,6 +1044,637 @@ export class OpenLogicSession {
     );
   }
 
+  /** Выдаёт приказ сущности игрока (move/attack/hold/stop). */
+  issueOrder(entityId: string, input: OpenLogicOrder): boolean {
+    const entity = this.currentEntities.find((candidate) => candidate.id === entityId);
+    if (!entity || !entity.alive || entity.faction !== "player") return false;
+    let order: OpenLogicOrder;
+    try {
+      order = validateOpenLogicOrder(input);
+    } catch {
+      return false;
+    }
+    const normalized = issueOpenOrder(
+      order,
+      entity,
+      this.currentEntities,
+      this.activeMap(),
+      this.model,
+    );
+    if (!normalized) return false;
+    entity.order = normalized;
+    this.pathCache.delete(entity.id);
+    this.refreshDerived();
+    return true;
+  }
+
+  /** Приказ выбранной сущности: move/attack в точку или по цели, либо hold/stop. */
+  orderSelected(
+    kind: OpenLogicOrder["kind"],
+    target?: OpenLogicPoint | string,
+  ): boolean {
+    const selectedId = this.current.selectedEntityId;
+    if (selectedId === null) return false;
+    if (kind === "move") {
+      if (typeof target !== "object" || target === null) return false;
+      return this.issueOrder(selectedId, {
+        kind: "move",
+        x: target.x,
+        y: target.y,
+      });
+    }
+    if (kind === "attack") {
+      if (typeof target !== "string") return false;
+      return this.issueOrder(selectedId, { kind: "attack", targetId: target });
+    }
+    return this.issueOrder(selectedId, { kind });
+  }
+
+  /** Ставит производство/постройку в очередь производителя, списывая стоимость. */
+  startProduction(producerId: string, typeId: string): OpenLogicProductionEntry | null {
+    const producer = this.currentEntities.find(
+      (candidate) => candidate.id === producerId && candidate.alive,
+    );
+    if (!producer) return null;
+    const check = canOpenStartProduction(
+      producer,
+      typeId,
+      this.currentEntities,
+      this.model,
+      this.current.resources,
+      this.current.production.length,
+    );
+    if (!check.ok || !check.kind) return null;
+    if (this.current.production.length >= OPEN_LOGIC_MAX_PRODUCTION) return null;
+    for (const [resource, amount] of Object.entries(check.cost ?? {})) {
+      if (!Object.hasOwn(check.cost ?? {}, resource)) continue;
+      const current = Object.hasOwn(this.current.resources, resource)
+        ? this.current.resources[resource]!
+        : 0;
+      this.current.resources[resource] = current - amount;
+    }
+    const usedIds = new Set(this.current.production.map((entry) => entry.id));
+    let id = `prod_${this.nextProductionSeq++}`;
+    while (usedIds.has(id)) id = `prod_${this.nextProductionSeq++}`;
+    const entry: OpenLogicProductionEntry = {
+      id,
+      producerId,
+      type: typeId,
+      kind: check.kind,
+      progressMs: 0,
+      buildTimeMs: check.buildTimeMs ?? 0,
+    };
+    this.current.production.push(entry);
+    this.refreshDerived();
+    return { ...entry };
+  }
+
+  private nextGeneratedId(prefix: string, typeId: string, used: Set<string>): string {
+    let seq = prefix === "built" ? this.nextBuiltSeq++ : this.nextSpawnSeq++;
+    let id = `${typeId}_${prefix}_${seq}`;
+    while (used.has(id)) {
+      seq = prefix === "built" ? this.nextBuiltSeq++ : this.nextSpawnSeq++;
+      id = `${typeId}_${prefix}_${seq}`;
+    }
+    return id;
+  }
+
+  private createEntityForType(
+    kind: "unit" | "building",
+    typeId: string,
+    x: number,
+    y: number,
+    cellWidth: number,
+    cellHeight: number,
+    built: boolean,
+  ): OpenLogicEntity | null {
+    const used = new Set(this.currentEntities.map((entity) => entity.id));
+    if (this.currentEntities.length >= OPEN_LOGIC_MAX_ENTITIES) return null;
+    if (kind === "unit") {
+      const unit = getOpenUnitDefinition(this.model, typeId);
+      if (!unit) return null;
+      const maxHp = Math.max(1, Math.round(unit.hp));
+      const id = this.nextGeneratedId(built ? "built" : "spawn", typeId, used);
+      return {
+        id,
+        type: typeId,
+        kind: "unit",
+        ...(unit.name !== undefined ? { name: unit.name } : {}),
+        faction: unit.faction,
+        x: roundOpenCoordinate(x),
+        y: roundOpenCoordinate(y),
+        width: unit.width,
+        height: unit.height,
+        alive: true,
+        hp: maxHp,
+        maxHp,
+        built,
+        order: null,
+        cooldownMs: 0,
+      };
+    }
+    const building = getOpenBuildingDefinition(this.model, typeId);
+    if (!building) return null;
+    const maxHp = Math.max(1, Math.round(building.hp));
+    const id = this.nextGeneratedId(built ? "built" : "spawn", typeId, used);
+    void cellWidth;
+    void cellHeight;
+    return {
+      id,
+      type: typeId,
+      kind: "building",
+      ...(building.name !== undefined ? { name: building.name } : {}),
+      faction: building.faction,
+      x: roundOpenCoordinate(x),
+      y: roundOpenCoordinate(y),
+      width: building.footprint.width * cellWidth,
+      height: building.footprint.height * cellHeight,
+      alive: true,
+      hp: maxHp,
+      maxHp,
+      built,
+      order: null,
+      cooldownMs: 0,
+    };
+  }
+
+  private stepProduction(dtMs: number): boolean {
+    const map = this.activeMap();
+    if (!map) return false;
+    let changed = false;
+    const remaining: OpenLogicProductionEntry[] = [];
+    for (const entry of this.current.production) {
+      const producer = this.currentEntities.find(
+        (entity) => entity.id === entry.producerId && entity.alive,
+      );
+      if (!producer) {
+        changed = true;
+        continue;
+      }
+      const progress = Math.round(entry.progressMs + dtMs);
+      if (progress < entry.buildTimeMs) {
+        remaining.push({ ...entry, progressMs: progress });
+        continue;
+      }
+      let widthCells = 1;
+      let heightCells = 1;
+      if (entry.kind === "building") {
+        const definition = getOpenBuildingDefinition(this.model, entry.type);
+        if (!definition) {
+          changed = true;
+          continue;
+        }
+        widthCells = definition.footprint.width;
+        heightCells = definition.footprint.height;
+      } else {
+        const definition = getOpenUnitDefinition(this.model, entry.type);
+        if (!definition) {
+          changed = true;
+          continue;
+        }
+        widthCells = Math.max(1, Math.ceil(definition.width / map.cellWidth));
+        heightCells = Math.max(1, Math.ceil(definition.height / map.cellHeight));
+      }
+      const originCell = {
+        x: Math.floor(producer.x / map.cellWidth),
+        y: Math.floor(producer.y / map.cellHeight),
+      };
+      const cell = findOpenPlacementCell(map, this.currentEntities, widthCells, heightCells, originCell, {
+        buildable: entry.kind === "building",
+      });
+      if (!cell) {
+        // Нет свободной клетки — ждём, сохраняя завершённую очередь.
+        remaining.push({ ...entry, progressMs: entry.buildTimeMs });
+        continue;
+      }
+      const created = this.createEntityForType(
+        entry.kind,
+        entry.type,
+        cell.x * map.cellWidth,
+        cell.y * map.cellHeight,
+        map.cellWidth,
+        map.cellHeight,
+        true,
+      );
+      if (!created) {
+        changed = true;
+        continue;
+      }
+      this.currentEntities.push(created);
+      changed = true;
+    }
+    this.current.production = remaining;
+    return changed;
+  }
+
+  private spawnSpecPosition(
+    spec: {
+      x?: number;
+      y?: number;
+      cell?: { x: number; y: number };
+      zoneId?: string;
+    },
+    map: GameModel["maps"][string],
+  ): { x: number; y: number } {
+    if (spec.x !== undefined && spec.y !== undefined) return { x: spec.x, y: spec.y };
+    if (spec.cell) return { x: spec.cell.x * map.cellWidth, y: spec.cell.y * map.cellHeight };
+    if (spec.zoneId) {
+      const zone = map.zones.find((candidate) => candidate.id === spec.zoneId);
+      if (zone) {
+        return {
+          x: zone.x * map.cellWidth + (zone.width * map.cellWidth) / 2,
+          y: zone.y * map.cellHeight + (zone.height * map.cellHeight) / 2,
+        };
+      }
+    }
+    return { x: 0, y: 0 };
+  }
+
+  private spawnWave(spawn: GameModelSpawn): boolean {
+    const map = this.activeMap();
+    if (!map) return false;
+    let spawnedAny = false;
+    const spawnOne = (kind: "unit" | "building", typeId: string, spec: {
+      x?: number;
+      y?: number;
+      cell?: { x: number; y: number };
+      zoneId?: string;
+    }) => {
+      if (this.currentEntities.length >= OPEN_LOGIC_MAX_ENTITIES) return;
+      const definition =
+        kind === "unit"
+          ? getOpenUnitDefinition(this.model, typeId)
+          : getOpenBuildingDefinition(this.model, typeId);
+      if (!definition) return;
+      const widthPx = kind === "unit" ? (definition as { width: number }).width : (definition as { footprint: { width: number } }).footprint.width * map.cellWidth;
+      const heightPx = kind === "unit" ? (definition as { height: number }).height : (definition as { footprint: { height: number } }).footprint.height * map.cellHeight;
+      const widthCells = Math.max(1, Math.ceil(widthPx / map.cellWidth));
+      const heightCells = Math.max(1, Math.ceil(heightPx / map.cellHeight));
+      const base = this.spawnSpecPosition(spec, map);
+      const origin = {
+        x: Math.floor(base.x / map.cellWidth),
+        y: Math.floor(base.y / map.cellHeight),
+      };
+      const cell = findOpenPlacementCell(map, this.currentEntities, widthCells, heightCells, origin, {
+        buildable: kind === "building",
+      });
+      if (!cell) return;
+      const created = this.createEntityForType(
+        kind,
+        typeId,
+        cell.x * map.cellWidth,
+        cell.y * map.cellHeight,
+        map.cellWidth,
+        map.cellHeight,
+        false,
+      );
+      if (!created) return;
+      this.currentEntities.push(created);
+      spawnedAny = true;
+    };
+    for (const entry of spawn.units) {
+      for (let index = 0; index < entry.count; index++) {
+        spawnOne("unit", entry.unitType, entry);
+      }
+    }
+    for (const entry of spawn.buildings) {
+      for (let index = 0; index < entry.count; index++) {
+        spawnOne("building", entry.buildingType, entry);
+      }
+    }
+    return spawnedAny;
+  }
+
+  private spawnContext(mission: GameModelMission): {
+    elapsedMs: number;
+    variables: Record<string, number>;
+    resources: Record<string, number>;
+    collectedResources: Record<string, number>;
+    entities: GameModelEntitySnapshot[];
+  } {
+    return {
+      elapsedMs: this.current.missionTimeMs,
+      variables: mission.variables,
+      resources: this.current.resources,
+      collectedResources: this.current.collectedResources,
+      entities: this.currentEntities.map((entity) => ({
+        id: entity.id,
+        type: entity.type,
+        kind: entity.kind,
+        faction: entity.faction,
+        alive: entity.alive,
+        built: entityBuilt(entity),
+        x: entity.x,
+        y: entity.y,
+      })),
+    };
+  }
+
+  private stepSpawns(mission: GameModelMission): boolean {
+    const context = this.spawnContext(mission);
+    let changed = false;
+    for (const spawn of mission.spawns) {
+      const maxWaves = spawn.repeat?.maxWaves ?? 1;
+      const entry: OpenLogicSpawnState = Object.hasOwn(this.current.spawns, spawn.id)
+        ? { ...this.current.spawns[spawn.id]! }
+        : { waves: 0, nextMs: null };
+      if (entry.waves >= maxWaves) continue;
+      let ready = false;
+      if (spawn.trigger.kind !== "manual") {
+        if (entry.waves === 0) {
+          ready = evaluateGameModelSpawnTrigger(spawn.trigger, context, this.model, mission);
+        } else if (spawn.repeat && entry.nextMs !== null && this.current.missionTimeMs >= entry.nextMs) {
+          ready = true;
+        }
+      }
+      if (!ready) continue;
+      entry.waves += 1;
+      if (spawn.repeat && entry.waves < maxWaves) {
+        const base =
+          entry.waves === 1
+            ? spawn.trigger.kind === "time"
+              ? spawn.trigger.atMs
+              : this.current.missionTimeMs
+            : (entry.nextMs ?? this.current.missionTimeMs);
+        entry.nextMs = Math.min(
+          OPEN_LOGIC_MAX_NEXT_SPAWN_MS,
+          Math.max(0, Math.round(base + spawn.repeat.everyMs)),
+        );
+      } else {
+        entry.nextMs = null;
+      }
+      this.current.spawns[spawn.id] = entry;
+      this.spawnWave(spawn);
+      changed = true;
+    }
+    return changed;
+  }
+
+  private clearEntityPath(entityId: string): void {
+    this.pathCache.delete(entityId);
+  }
+
+  private waypointFor(
+    entity: OpenLogicEntity,
+    targetCell: { x: number; y: number },
+    map: GameModel["maps"][string],
+  ): { x: number; y: number } | null {
+    const fromCell = {
+      x: Math.min(map.width - 1, Math.max(0, Math.floor(entity.x / map.cellWidth))),
+      y: Math.min(map.height - 1, Math.max(0, Math.floor(entity.y / map.cellHeight))),
+    };
+    if (fromCell.x === targetCell.x && fromCell.y === targetCell.y) return null;
+    let cached = this.pathCache.get(entity.id);
+    if (
+      cached &&
+      cached.targetCell.x === targetCell.x &&
+      cached.targetCell.y === targetCell.y &&
+      cached.failed
+    ) {
+      return null;
+    }
+    if (
+      !cached ||
+      cached.targetCell.x !== targetCell.x ||
+      cached.targetCell.y !== targetCell.y ||
+      cached.cells.length === 0
+    ) {
+      const path = planOpenPath(map, fromCell, targetCell);
+      if (!path) {
+        this.pathCache.set(entity.id, { targetCell, cells: [], failed: true });
+        return null;
+      }
+      cached = { targetCell, cells: path.cells, failed: false };
+      this.pathCache.set(entity.id, cached);
+    }
+    while (
+      cached.cells.length > 0 &&
+      cached.cells[0]!.x === fromCell.x &&
+      cached.cells[0]!.y === fromCell.y
+    ) {
+      cached.cells.shift();
+    }
+    const next = cached.cells[0];
+    if (!next) return null;
+    return { x: next.x * map.cellWidth, y: next.y * map.cellHeight };
+  }
+
+  private moveEntity(entity: OpenLogicEntity, destination: { x: number; y: number }, dtMs: number): boolean {
+    const map = this.activeMap();
+    const result = advanceOpenMovement(entity, destination, map, dtMs, this.model);
+    entity.x = result.x;
+    entity.y = result.y;
+    return result.arrived;
+  }
+
+  private stepMovement(dtMs: number): void {
+    const map = this.activeMap();
+    const entityById = new Map(this.currentEntities.map((entity) => [entity.id, entity]));
+    for (const entity of this.currentEntities) {
+      if (!entity.alive || entity.kind !== "unit") continue;
+      const order = entityOrder(entity);
+      if (!order || order.kind === "hold" || order.kind === "stop") continue;
+      const unit = getOpenUnitDefinition(this.model, entity.type);
+      if (!unit || unit.speed <= 0 || unit.movement === "static") continue;
+      if (order.kind === "move") {
+        if (order.x === undefined || order.y === undefined) {
+          entity.order = null;
+          continue;
+        }
+        if (!map) {
+          entity.order = null;
+          continue;
+        }
+        const dest = { x: order.x, y: order.y };
+        if (unit.movement === "air") {
+          if (this.moveEntity(entity, dest, dtMs)) {
+            entity.order = null;
+            this.clearEntityPath(entity.id);
+          }
+          continue;
+        }
+        const targetCell = {
+          x: Math.min(map.width - 1, Math.max(0, Math.floor(order.x / map.cellWidth))),
+          y: Math.min(map.height - 1, Math.max(0, Math.floor(order.y / map.cellHeight))),
+        };
+        const fromCell = {
+          x: Math.min(map.width - 1, Math.max(0, Math.floor(entity.x / map.cellWidth))),
+          y: Math.min(map.height - 1, Math.max(0, Math.floor(entity.y / map.cellHeight))),
+        };
+        if (fromCell.x === targetCell.x && fromCell.y === targetCell.y) {
+          if (this.moveEntity(entity, dest, dtMs)) {
+            entity.order = null;
+            this.clearEntityPath(entity.id);
+          }
+          continue;
+        }
+        const waypoint = this.waypointFor(entity, targetCell, map);
+        if (!waypoint) continue;
+        if (this.moveEntity(entity, waypoint, dtMs)) {
+          const cached = this.pathCache.get(entity.id);
+          if (cached && cached.cells.length > 0) cached.cells.shift();
+        }
+        continue;
+      }
+      // attack
+      if (order.targetId === undefined) {
+        entity.order = null;
+        continue;
+      }
+      const target = entityById.get(order.targetId);
+      if (!target || !target.alive) {
+        entity.order = null;
+        this.clearEntityPath(entity.id);
+        continue;
+      }
+      const attackerCenter = entityCenter(entity);
+      const targetCenter = entityCenter(target);
+      const range = entityAttackRangePx(this.model, entity, map);
+      const distance = Math.hypot(targetCenter.x - attackerCenter.x, targetCenter.y - attackerCenter.y);
+      if (distance <= range + 0.001) continue;
+      if (!map) continue;
+      const dest = {
+        x: target.x + (target.width - entity.width) / 2,
+        y: target.y + (target.height - entity.height) / 2,
+      };
+      if (unit.movement === "air") {
+        this.moveEntity(entity, dest, dtMs);
+        continue;
+      }
+      const targetCell = {
+        x: Math.min(map.width - 1, Math.max(0, Math.floor((target.x + target.width / 2) / map.cellWidth))),
+        y: Math.min(map.height - 1, Math.max(0, Math.floor((target.y + target.height / 2) / map.cellHeight))),
+      };
+      const fromCell = {
+        x: Math.min(map.width - 1, Math.max(0, Math.floor(entity.x / map.cellWidth))),
+        y: Math.min(map.height - 1, Math.max(0, Math.floor(entity.y / map.cellHeight))),
+      };
+      if (fromCell.x === targetCell.x && fromCell.y === targetCell.y) {
+        this.moveEntity(entity, dest, dtMs);
+        continue;
+      }
+      const waypoint = this.waypointFor(entity, targetCell, map);
+      if (!waypoint) continue;
+      if (this.moveEntity(entity, waypoint, dtMs)) {
+        const cached = this.pathCache.get(entity.id);
+        if (cached && cached.cells.length > 0) cached.cells.shift();
+      }
+    }
+  }
+
+  private stepAi(): void {
+    for (const entity of this.currentEntities) {
+      if (!entity.alive || entity.faction !== "enemy" || entity.kind !== "unit") continue;
+      const current = entityOrder(entity);
+      const order = planOpenEnemyAi(entity, this.currentEntities, this.model);
+      if (order.kind === "hold") {
+        if (current !== null) {
+          entity.order = { kind: "hold" };
+          this.clearEntityPath(entity.id);
+        }
+        continue;
+      }
+      if (
+        current &&
+        current.kind === "attack" &&
+        current.targetId === order.targetId
+      ) {
+        continue;
+      }
+      entity.order = order;
+      this.clearEntityPath(entity.id);
+    }
+  }
+
+  private stepCombat(dtMs: number): boolean {
+    const map = this.activeMap();
+    const entityById = new Map(this.currentEntities.map((entity) => [entity.id, entity]));
+    let attackedAny = false;
+    const orderedIds = this.currentEntities.map((entity) => entity.id);
+    for (const id of orderedIds) {
+      const attacker = entityById.get(id);
+      if (!attacker || !attacker.alive) continue;
+      const cooldown = entityCooldownMs(attacker);
+      if (cooldown - dtMs > 0) {
+        attacker.cooldownMs = Math.max(0, Math.round(cooldown - dtMs));
+        continue;
+      }
+      if (!entityHasDamage(this.model, attacker)) {
+        attacker.cooldownMs = 0;
+        continue;
+      }
+      const order = entityOrder(attacker);
+      let target: OpenLogicEntity | undefined;
+      if (order && order.kind === "attack" && order.targetId !== undefined) {
+        const candidate = entityById.get(order.targetId);
+        if (candidate && candidate.alive) target = candidate;
+      }
+      if (!target) {
+        // Авто-поиск цели для обороны ограничиваем интервалом, чтобы не сканировать
+        // всех противников на каждом кадре (произвольный сценарий до 60 000 кадров).
+        if ((this.levelFrame - 1) % 10 !== 0) {
+          attacker.cooldownMs = 0;
+          continue;
+        }
+        const targetId = findOpenAttackTarget(this.currentEntities, attacker, this.model, map);
+        if (targetId !== null) target = entityById.get(targetId);
+      }
+      if (!target) {
+        attacker.cooldownMs = Math.max(
+          0,
+          Math.round(entityCooldownMs(attacker) - Math.max(0, dtMs)),
+        );
+        continue;
+      }
+      const result = resolveOpenCombatTick(attacker, target, this.model, map, dtMs);
+      entityById.set(attacker.id, result.attacker);
+      entityById.set(target.id, result.target);
+      const attackerIndex = this.currentEntities.findIndex((entity) => entity.id === attacker.id);
+      const targetIndex = this.currentEntities.findIndex((entity) => entity.id === target!.id);
+      if (attackerIndex >= 0) this.currentEntities[attackerIndex] = result.attacker;
+      if (targetIndex >= 0) this.currentEntities[targetIndex] = result.target;
+      if (result.attacked) {
+        attackedAny = true;
+        if (result.killed) {
+          this.clearEntityPath(result.target.id);
+          // Цель погибла — все атакующие с приказом attack на неё сбрасывают приказ.
+          for (const other of this.currentEntities) {
+            const otherOrder = entityOrder(other);
+            if (
+              otherOrder &&
+              otherOrder.kind === "attack" &&
+              otherOrder.targetId === result.target.id
+            ) {
+              other.order = null;
+              this.clearEntityPath(other.id);
+            }
+          }
+        }
+      }
+    }
+    return attackedAny;
+  }
+
+  private stepSimulationFrame(): { combat: boolean; production: boolean } {
+    const dtMs = OPEN_LOGIC_FRAME_MS;
+    const mission = this.currentMission();
+    const income = computeOpenPassiveIncome(this.model, this.currentEntities);
+    const storageBonus = computeOpenStorageBonus(this.model, this.currentEntities);
+    accrueOpenIncome(
+      this.model,
+      income,
+      this.incomeAccumulators,
+      this.current.resources,
+      storageBonus,
+    );
+    const production = this.stepProduction(dtMs);
+    if (mission) this.stepSpawns(mission);
+    if ((this.levelFrame - 1) % OPEN_LOGIC_AI_INTERVAL_FRAMES === 0) this.stepAi();
+    this.stepMovement(dtMs);
+    const combat = this.stepCombat(dtMs);
+    return { combat, production };
+  }
+
   /** Один кадр (1/60 с) с маской ввода; кнопки срабатывают по фронту нажатия. */
   step(inputMask: number): OpenLogicStepEvents {
     const mask = inputMask & 0xff;
@@ -725,6 +1686,8 @@ export class OpenLogicSession {
     const accept = (bit: number) => (pressed & bit) !== 0;
     const current = this.current;
     let sfx: OpenLogicStepEvents["sfx"];
+    let combat = false;
+    let production = false;
 
     if (current.phase === "title") {
       if (accept(CONFIRM_BITS)) {
@@ -759,6 +1722,7 @@ export class OpenLogicSession {
       if (accept(CONFIRM_BITS)) {
         current.phase = "level";
         current.missionTimeMs = 0;
+        this.levelFrame = 0;
         sfx = "confirm";
       } else if (accept(INPUT_B)) {
         current.phase = "select";
@@ -769,6 +1733,8 @@ export class OpenLogicSession {
         current.phase = "pause";
         sfx = "confirm";
       } else {
+        const commandCombo = accept(INPUT_A) && accept(INPUT_B);
+        const holdCombo = accept(INPUT_B) && accept(INPUT_C);
         let dx = 0;
         let dy = 0;
         if (accept(INPUT_LEFT)) dx -= CURSOR_MOVE_BIT;
@@ -779,7 +1745,48 @@ export class OpenLogicSession {
           this.moveCursor(dx, dy);
           sfx = "move";
         }
-        if (accept(INPUT_A)) {
+        if (commandCombo) {
+          const selectedId = current.selectedEntityId;
+          if (selectedId !== null) {
+            const selected = this.currentEntities.find(
+              (entity) => entity.id === selectedId && entity.alive,
+            );
+            if (selected && selected.faction === "player") {
+              const cursorCell = {
+                x: Math.floor(current.cursor.x / (this.activeMap()?.cellWidth ?? 8)),
+                y: Math.floor(current.cursor.y / (this.activeMap()?.cellHeight ?? 8)),
+              };
+              const target = this.currentEntities.find(
+                (entity) =>
+                  entity.alive &&
+                  entity.id !== selected.id &&
+                  entity.faction !== selected.faction &&
+                  cursorCell.x >= Math.floor(entity.x / (this.activeMap()?.cellWidth ?? 8)) &&
+                  cursorCell.x <
+                    Math.ceil((entity.x + entity.width) / (this.activeMap()?.cellWidth ?? 8)) &&
+                  cursorCell.y >= Math.floor(entity.y / (this.activeMap()?.cellHeight ?? 8)) &&
+                  cursorCell.y <
+                    Math.ceil((entity.y + entity.height) / (this.activeMap()?.cellHeight ?? 8)),
+              );
+              if (target) {
+                if (this.issueOrder(selected.id, { kind: "attack", targetId: target.id })) {
+                  sfx = "select";
+                }
+              } else if (
+                this.issueOrder(selected.id, {
+                  kind: "move",
+                  x: current.cursor.x,
+                  y: current.cursor.y,
+                })
+              ) {
+                sfx = "move";
+              }
+            }
+          }
+        } else if (holdCombo) {
+          this.orderSelected("hold");
+          sfx = "select";
+        } else if (accept(INPUT_A)) {
           this.selectAtCursor();
           sfx = "select";
         } else if (accept(INPUT_B)) {
@@ -790,6 +1797,10 @@ export class OpenLogicSession {
           sfx = "select";
         }
         current.missionTimeMs = Math.round(current.missionTimeMs + OPEN_LOGIC_FRAME_MS);
+        this.levelFrame += 1;
+        const simulated = this.stepSimulationFrame();
+        combat = simulated.combat;
+        production = simulated.production;
       }
     } else if (current.phase === "pause") {
       if (accept(INPUT_START)) {
@@ -803,6 +1814,7 @@ export class OpenLogicSession {
       if (accept(CONFIRM_BITS)) {
         current.phase = "level";
         current.missionTimeMs = 0;
+        this.levelFrame = 0;
         sfx = "confirm";
       } else if (accept(INPUT_B)) {
         current.phase = "title";
@@ -815,7 +1827,29 @@ export class OpenLogicSession {
       missionChanged: beforeMission !== current.missionId,
       selectionChanged: beforeSelection !== current.selectedEntityId,
       ...(sfx !== undefined ? { sfx } : {}),
+      ...(combat ? { combat: true } : {}),
+      ...(production ? { production: true } : {}),
     };
+  }
+
+  /** Ручной запуск волны спавна (trigger.kind === "manual") и повторных волн. */
+  triggerSpawn(spawnId: string): boolean {
+    const mission = this.currentMission();
+    if (!mission) return false;
+    const spawn = mission.spawns.find((candidate) => candidate.id === spawnId);
+    if (!spawn) return false;
+    const maxWaves = spawn.repeat?.maxWaves ?? 1;
+    const entry: OpenLogicSpawnState = Object.hasOwn(this.current.spawns, spawn.id)
+      ? { ...this.current.spawns[spawn.id]! }
+      : { waves: 0, nextMs: null };
+    if (entry.waves >= maxWaves) return false;
+    entry.waves += 1;
+    // Ручные волны не ставятся на таймер: каждая следующая — отдельный triggerSpawn.
+    entry.nextMs = null;
+    this.current.spawns[spawn.id] = entry;
+    this.spawnWave(spawn);
+    this.refreshDerived();
+    return true;
   }
 
   /** Явное завершение миссии (используется правилами 17.5/тестами). */
@@ -838,6 +1872,15 @@ function structuredCloneState(state: OpenLogicState): OpenLogicState {
       objectives: state.hud.objectives.map((objective) => ({ ...objective })),
       lines: [...state.hud.lines],
     },
+    entities: state.entities.map((entity) => ({
+      ...entity,
+      order: entity.order !== null ? { ...entity.order } : null,
+    })),
+    production: state.production.map((entry) => ({ ...entry })),
+    spawns: Object.fromEntries(
+      Object.entries(state.spawns).map(([id, entry]) => [id, { ...entry }]),
+    ),
+    collectedResources: { ...state.collectedResources },
   });
 }
 
@@ -893,6 +1936,50 @@ export function evaluateOpenStateExpectation(
       compareValue("hud.objectives", hudExpected.objectives, state.hud.objectives, mismatches);
     if (hudExpected.lines !== undefined)
       compareValue("hud.lines", hudExpected.lines, state.hud.lines, mismatches);
+  }
+  if (expected.entityCount !== undefined)
+    compareValue("entityCount", expected.entityCount, state.entities.length, mismatches);
+  if (expected.entities !== undefined) {
+    for (const entityExpectation of expected.entities) {
+      const actual = state.entities.find((entity) => entity.id === entityExpectation.id);
+      if (!actual) {
+        compareValue(`entities.${entityExpectation.id}`, entityExpectation, null, mismatches);
+        continue;
+      }
+      for (const field of [
+        "type",
+        "kind",
+        "faction",
+        "alive",
+        "hp",
+        "x",
+        "y",
+        "built",
+        "order",
+        "cooldownMs",
+      ] as const) {
+        if (entityExpectation[field] !== undefined) {
+          compareValue(
+            `entities.${entityExpectation.id}.${field}`,
+            entityExpectation[field],
+            actual[field],
+            mismatches,
+          );
+        }
+      }
+    }
+  }
+  if (expected.production !== undefined)
+    compareValue("production", expected.production, state.production, mismatches);
+  if (expected.spawns !== undefined)
+    compareValue("spawns", expected.spawns, state.spawns, mismatches);
+  if (expected.collectedResources !== undefined) {
+    for (const [id, value] of Object.entries(expected.collectedResources)) {
+      const actual = Object.hasOwn(state.collectedResources, id)
+        ? state.collectedResources[id]
+        : undefined;
+      compareValue(`collectedResources.${id}`, value, actual, mismatches);
+    }
   }
   return mismatches.slice(0, 64);
 }
@@ -963,6 +2050,21 @@ export function runOpenLogicScenario(
     viewport: scenario.viewport,
     ...(scenario.initialState !== undefined ? { initialState: scenario.initialState } : {}),
   });
+  const warnings: string[] = [];
+  const initialMissionId = session.state.missionId;
+  const initialMission =
+    initialMissionId !== null && Object.hasOwn(model.missions, initialMissionId)
+      ? model.missions[initialMissionId]
+      : undefined;
+  if (
+    scenario.initialState?.entities === undefined &&
+    initialMission &&
+    initialMission.placements.length > OPEN_LOGIC_MAX_ENTITIES
+  ) {
+    warnings.push(
+      `mission '${initialMissionId}' has ${initialMission.placements.length} placements; only first ${OPEN_LOGIC_MAX_ENTITIES} are simulated`,
+    );
+  }
   const masks = inputMasksByFrame(scenario);
   const checkpointsByFrame = new Map<number, OpenLogicCheckpoint>();
   for (const checkpoint of scenario.checkpoints) checkpointsByFrame.set(checkpoint.frame, checkpoint);
@@ -999,6 +2101,6 @@ export function runOpenLogicScenario(
     scenarioId: scenario.id,
     passed,
     checkpoints: reports,
-    warnings: [],
+    warnings,
   });
 }

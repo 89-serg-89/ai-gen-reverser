@@ -1,16 +1,22 @@
-# Открытые функции 17.3: поток меню/миссий, ввод/выделение, камера/карта, HUD
+# Открытые функции 17.3–17.4: поток/ввод/камера/HUD и движение/бой/экономика/ИИ
 
-Читаемые открытые функции поверх `game-model` (без ветвлений по id игры) и скриптовые
-сценарии сверки с эталоном по кадрам/состоянию. Контракт —
-`packages/contracts/src/open-logic.ts` (браузерно-безопасен, только zod), реализация —
-`packages/runtime/src/remake/open-logic.ts`, сверка с оракулом —
+Читаемые открытые функции поверх `game-model` (без ветвлений по id игры):
+- **17.3** — поток меню/миссий, ввод и выделение, камера/карта, HUD;
+- **17.4** — движение и приказы, бой, экономика и постройка, ИИ противника и волны спавна.
+
+Контракт — `packages/contracts/src/open-logic.ts` (браузерно-безопасен, только zod),
+реализация — `packages/runtime/src/remake/open-logic.ts` + чистые функции
+`packages/runtime/src/remake/open-logic-sim.ts`, сверка с оракулом —
 `services/extractor/src/oracle/open-logic-verify.ts`. Документ дополняет
 [game-model.md](game-model.md) и [game-model-extraction.md](game-model-extraction.md).
 
 ## Открытые функции
 
-`OPEN_LOGIC_FUNCTIONS` — каталог из 8 функций по четырём подсистемам
-(`menu-flow`, `input-selection`, `camera-map`, `hud`):
+`OPEN_LOGIC_FUNCTIONS` — каталог функций по восьми подсистемам (`menu-flow`,
+`input-selection`, `camera-map`, `hud`, `movement-orders`, `combat`,
+`economy-build`, `enemy-ai`).
+
+### 17.3: поток, ввод, камера, HUD
 
 - **Поток меню/миссий (`menu-flow`).** `listOpenMissionGroups(model)` группирует миссии
   по дому/префиксу id (`<house>_mission<N>`, иначе `default`) и метке из имени
@@ -28,6 +34,10 @@
   курсором (приоритет игрока, затем стабильный порядок id), `cycleOpenSelection`
   переключает живых юнитов игрока по id. На `level`: `A` — выбрать под курсором,
   `B` — снять выделение, `C` — циклически переключить юнита.
+  - **17.4, комбо-ввод на `level`:** `A+B` — приказ выбранной сущности игрока по
+    клетке курсора: если под курсором враг — `attack` по его id, иначе `move` в
+    точку курсора; `B+C` — `hold` выбранной сущности. Одиночные `A/B/C` сохраняют
+    поведение 17.3.
 - **Камера/карта (`camera-map`).** `computeOpenCamera` центрирует камеру на выбранной
   сущности, иначе на игроке (`playerUnitType` или первый игрок), иначе на курсоре, и
   ограничивает `[0, mapSize - viewport]`; при карте меньше вьюпорта — `{0,0}`.
@@ -37,14 +47,104 @@
   `missionName`, `selectedLabel` (имя/тип + HP юнита), `resources[]` из
   `model.resources` (`value` из состояния, `max` из модели), `objectives[]` со
   статусами через `evaluateGameModelObjectives` (условия/`failCondition` из
-  `game-model`), `lines[]` (миссия, ресурсы, выделение, цели, таймер/выбор); строки
-  очищаются от управляющих символов и ограничены 256 символами, строк ≤64.
+  `game-model`, теперь с `built` и `collectedResources`), `lines[]` (миссия, ресурсы,
+  выделение, цели, таймер/выбор); строки очищаются от управляющих символов и
+  ограничены 256 символами, строк ≤64.
 
-Состояние `OpenLogicState` (`openLogicStateSchema`) —
-`phase`, `optionIndex`, `missionIndex`, `missionId`, `selectedEntityId`, `cursor`,
-`camera`, `resources`, `missionTimeMs`, `hud`. Время миссии идёт только в `level`
-(фиксированный шаг 1/60 с, `missionTimeMs` округляется). Сущности миссии строятся из
-`placements` (`x+y`/`cell`/центр `zoneId`), размеры — из юнита или footprint здания.
+### 17.4: движение/приказы, бой, экономика/постройка, ИИ
+
+- **Движение и приказы (`movement-orders`).** Приказ `OpenLogicOrder`:
+  `{ kind: "move", x, y } | { kind: "attack", targetId } | { kind: "hold" } |
+  { kind: "stop" }` (`openLogicOrderSchema`, `.strict()`, взаимные ограничения полей).
+  - `planOpenPath(map, from, to, maxExpansions?)` — детерминированный Dijkstra по
+    4 соседям: проходимость `terrain.passable`, стоимость шага `movementCost`,
+    стабильный порядок при равной стоимости, лимит расширений `8192` (иначе `null`);
+    `{ cells, cost }` без стартовой клетки.
+  - `issueOpenOrder(order, entity, entities, map, model?)` проверяет и нормализует
+    приказ: `move` — только живой юнит, координаты клампятся к пиксельным границам
+    карты; для наземного юнита путь должен существовать, `air` путь не требует,
+    `static`/speed≤0 — отказ; `attack` — живая цель другой фракции, не сама сущность;
+    `hold`/`stop` — без полей. `OpenLogicSession.issueOrder` выдаёт приказы только
+    живым сущностям игрока, `orderSelected(kind, target?)` — выбранной.
+  - `advanceOpenMovement(entity, destination, map, dtMs, model)` двигает сущность со
+    скоростью `unit.speed` (px/с) к точке; наземный юнит делит скорость на
+    `movementCost` клетки, `air` игнорирует местность; координаты округляются до
+    1/1000 px. Сессия ведёт наземный юнит по клеткам пути (кэш пути на сущность;
+    недостижимая цель кэширует отказ), `air` — напрямую; по достижении `move`
+    приказ сбрасывается в `null`.
+  - `hold`/`stop` останавливают движение (юнит может авто-атаковать в радиусе).
+- **Бой (`combat`).** `computeOpenDamage(attacker, target, model)` =
+  `max(1, round(stats.damage - stats.armor))` при `stats.damage > 0`, иначе `0`.
+  `entityAttackRangePx` = `attackRange` (или `stats.range` здания) в клетках ×
+  `cellWidth`; `reloadTicks` из `stats` трактуется как кадры 60 Гц
+  (`min(10 000 000, max(1, round(reloadTicks * 1000/60)))` мс при `reloadTicks > 0`;
+  ≤0/не задан → 0). `findOpenAttackTarget` выбирает
+  ближайшую живую враждебную сущность (нейтральные не враждебны по умолчанию;
+  при равенстве — меньший id). `resolveOpenCombatTick(attacker, target, model, map,
+  dtMs)` уменьшает кулдаун, при `cooldown <= 0`, дистанции центров ≤ радиуса и
+  ненулевом уроне наносит урон, обнуляет/сбрасывает `alive` и приказ цели при
+  `hp = 0`, ставит кулдаун `reloadMs`. Сессия: приказ `attack` сближает до радиуса
+  (наземный — по пути), затем бьёт цель; без приказа вооружённые сущности/здания
+  авто-атакуют в радиусе (поиск цели ограничен каждым 10-м кадром, чтобы не
+  сканировать всех противников каждый кадр). Гибель цели снимает `attack`-приказы
+  всех, кто её бил, и очищает выделение.
+- **Экономика и постройка (`economy-build`).**
+  - `computeOpenPassiveIncome(model, entities)` — суммарный `incomePerSecond` живых
+    зданий игрока; `computeOpenStorageBonus` — прибавка `storage` к пределу хранения
+    (если у ресурса задан `max`). Начисление в сессии — целочисленный накопитель
+    `1/600000` ресурса (прибавка за кадр `round(income * 10000)`), перевод в целые
+    единицы по мере накопления, ограничение `max + storage` и `1e9`.
+  - `canOpenStartProduction(producer, type, entities, model, resources, queueCount)`:
+    производитель — живая сущность игрока; если у него объявлен `produces`, тип должен
+    входить в список, если `produces` не объявлен (как в извлечённой Dune-модели) —
+    производить может любое живое здание игрока; `requires` должны быть живыми
+    сущностями той же фракции; очередь ограничена `economy.buildQueueMax`; стоимость
+    списывается при постановке. `findOpenPlacementCell(map, entities, widthCells,
+    heightCells, origin, { buildable? })` ищет ближайшую свободную клетку (сетка
+    занятости по живым сущностям; для зданий — `buildable`-местность, для юнитов —
+    проходимую); при отсутствии места завершённая очередь ждёт.
+  - `OpenLogicSession.startProduction(producerId, type)` списывает стоимость,
+    добавляет запись `{ id: "prod_N", producerId, type, kind, progressMs: 0,
+    buildTimeMs }`; за каждый кадр `level` прогресс растёт на `round(1000/60)` мс,
+    при завершении создаётся сущность с `built: true` (учитывается условием
+    `entitiesBuilt`) рядом с производителем; гибель производителя отменяет его
+    очередь. `collectedResources` пока не пополняется (сбор/скрипты — 17.5).
+- **ИИ противника и спавн (`enemy-ai`).**
+  - `planOpenEnemyAi(entity, entities, model)` — для живого enemy-юнита со скоростью
+    > 0 выбирает ближайшую живую сущность игрока (`attack targetId`), иначе `hold`;
+    здания/нейтральные/неподвижные — `hold`. Сессия пересчитывает приказы ИИ каждые
+    `30` кадров `level` (первый — на кадре 1), не сбрасывая уже выданный тот же
+    `attack`-приказ; игрок может перехватить управление своим юнитом приказом.
+  - Волны `mission.spawns`: `time`/`condition`-триггеры проверяются через
+    `evaluateGameModelSpawnTrigger` с контекстом `{ elapsedMs, variables, resources,
+    collectedResources, entities }`; `repeat { everyMs, maxWaves }` планирует
+    `nextMs` (ограничен `10 000 000 000` мс; `waves ≤ 1000`); `manual` запускается
+  `OpenLogicSession.triggerSpawn(spawnId)`, каждая ручная волна — отдельный вызов
+  (`nextMs` для manual остаётся `null`). Спавн
+    соблюдает `count`, `x/y`/`cell`/центр `zoneId`, ищет свободную клетку рядом с
+    точкой (занятые/неподходящие по местности пропускаются), создаёт сущности с
+    `built: false` и стабильными id `<type>_spawn_<N>`; прогресс хранится в
+    `state.spawns[spawnId] = { waves, nextMs }`. `delayMs` записей спавна пока не
+    моделируется (TD-142).
+- **Порядок шага уровня `level` (1/60 с):** приращение `missionTimeMs`
+  (`round(prev + 1000/60)`), доход → производство → спавн волн → ИИ (каждые 30
+  кадров) → движение → бой → HUD/камера. В `title/menu/select/briefing/pause/
+  victory/defeat` симуляция не идёт. `Start` на `level` — пауза без тика.
+  Все списки ограничены: сущности ≤256 (лишние `placements` отбрасываются с warning
+  в отчёте сценария), очередь производства ≤256, записей `spawns` ≤64, размеры
+  сущностей ≤32 768 px (footprint здания × `cellWidth/Height`), `cooldownMs` ≤10 000 000,
+  `nextMs` ≤10 000 000 000. Конструктор `OpenLogicSession` валидирует `viewport` и
+  `initialState` (`validateOpenLogicViewport`/`validateOpenLogicInitialState`,
+  `OpenLogicValidationError`).
+
+Состояние `OpenLogicState` (`openLogicStateSchema`) — `phase`, `optionIndex`,
+`missionIndex`, `missionId`, `selectedEntityId`, `cursor`, `camera`, `resources`,
+`missionTimeMs`, `hud`, а также новые поля 17.4 (со значениями по умолчанию, чтобы
+старые отчёты читались): `entities[]` (`id/type/kind/name?/faction/x/y/width/height/
+alive/hp/maxHp/built/order/cooldownMs`), `production[]`, `spawns{}`,
+`collectedResources{}`. Сущности миссии строятся из `placements` (`x+y`/`cell`/центр
+`zoneId`), размеры — из юнита или footprint здания. Время миссии идёт только в
+`level` (фиксированный шаг 1/60 с, `missionTimeMs` округляется).
 
 ## Скриптовые сценарии (`remake.openLogic`)
 
@@ -52,20 +152,28 @@
 
 - сценарий `{ id, frames (1..60000), region? ("ntsc"|"pal"), viewport? {width,height},
   initialState?, events?, checkpoints (1..64) }`;
-- `events[]` — `{ frame, buttons[] }` с кнопками `up/down/left/right/a/b/c/start`,
-  строго по возрастанию уникальных кадров, без дублей кнопок; состояние держится до
-  следующего события;
-- `initialState` — `phase`, `optionIndex`, `missionIndex`, `cursor`, `selectedEntityId`,
-  `missionTimeMs`, `resources`;
+- `events[]` — `{ frame, buttons[] }` с кнопками `up/down/left/right/a/b/c/start`
+  (комбо `A+B`/`B+C` задаются массивом кнопок), строго по возрастанию уникальных
+  кадров, без дублей кнопок; состояние держится до следующего события;
+- `initialState` — `phase`, `optionIndex`, `missionIndex`, `cursor`,
+  `selectedEntityId`, `missionTimeMs`, `resources`; с 17.4 также `entities?`
+  (`{ id?, type, x+y | cell, hp?, faction?, order? }`, ≤256; заменяют размещения
+  миссии для сценарной сверки, `faction` — переопределение фракции модели) и
+  `production?` (`[{ producerId, type }]` — начальная очередь, стоимость списывается
+  сразу);
 - `checkpoint` — `{ id?, frame, expected, checkFrame? (true), minMatchRatio? (0.99) }`,
   `expected` — частичное строгое ожидание состояния (`OpenLogicStateExpectation`:
-  фазы/индексы/missionId/выделение/координаты курсора и камеры/ресурсы/часть HUD).
+  фазы/индексы/missionId/выделение/координаты курсора и камеры/ресурсы/часть HUD,
+  `entities?` — частичные ожидания по id: `type/kind/faction/alive/hp/x/y/built/
+  order/cooldownMs`, `entityCount?` — точное число, `production?`/`spawns?` —
+  точное сравнение, `collectedResources?` — по ключам).
 
 `runOpenLogicScenario(model, scenario)` прогоняет сценарий без эталона и возвращает
 валидированный отчёт `open-logic` v1 (`openLogicReportSchema`): по каждому checkpoint
-— снимок состояния, `statePassed`, `mismatches[]` (`path: expected ..., got ...`),
-`frameCheck` (по умолчанию `compared: false, passed: true`); `passed` — все проверки
-состояния/кадра и согласованность отчёта.
+— снимок состояния, `statePassed`, `mismatches[]` (`path: expected ..., got ...`,
+усечены до 512 символов), `frameCheck` (по умолчанию `compared: false, passed: true`);
+`passed` — все проверки состояния/кадра и согласованность отчёта. `warnings[]` —
+усечение `placements` до 256 сущностей и прочие предупреждения.
 
 Секция `remake.openLogic` — dev/верификационная конфигурация (скриптовые сценарии
 сверки), а не продуктовая настройка рантайма: она валидируется тестами и
@@ -84,29 +192,49 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
 
 ## Dune и результаты
 
-В `workspace/games-configs/dune.json` добавлен сценарий `dune-flow` (6000 кадров,
-ввод из `remake.screens`, старт в `menu`): checkpoints `menu` (2200), `select` (2400),
-`briefing` (3000), `hud` (5900) с ожиданиями состояния (`atreides_mission1`,
-`optionIndex/missionIndex=0`, курсор/камера `{0,0}`, ресурс `credits=1000`, HUD-имя
-миссии). Локальная сверка (`RUN_DUNE_OPEN_LOGIC=1`, ROM + оракул) даёт
-`passed: true`: состояние совпадает на всех checkpoint, совпадение кадров
-`menu` 0.9998, `select` 1.0, `briefing` 1.0, `hud` 0.9982 (порог 0.99).
+В `workspace/games-configs/dune.json` два сценария `openLogic`:
 
-## Ограничения (17.3)
+- **`dune-flow` (17.3)** — 6000 кадров, ввод из `remake.screens`, старт в `menu`:
+  checkpoints `menu` (2200), `select` (2400), `briefing` (3000), `hud` (5900) с
+  ожиданиями состояния (`atreides_mission1`, `optionIndex/missionIndex=0`, курсор/
+  камера `{0,0}`, ресурс `credits=1000`, HUD-имя миссии). Локальная сверка
+  (`RUN_DUNE_OPEN_LOGIC=1`, ROM + оракул) даёт `passed: true`: состояние совпадает
+  на всех checkpoint, совпадение кадров `menu` 0.9998, `select` 1.0, `briefing` 1.0,
+  `hud` 0.9982 (порог 0.99).
+- **`dune-gameplay` (17.4)** — 5250 кадров, сценарные сущности из реальных таблиц
+  Dune (`const_yard` `yard`, `infantry` `inf1`, `raider_trike` `raid1` с
+  `faction: "enemy"`), стартовая очередь `concrete` (списывает 5 кредитов), вход в
+  `level` по тем же событиям (2500/4100). Checkpoints: `enter` (4100 — только
+  состояние: `level`, `missionTimeMs=0`, `credits=995`, 3 сущности, `prod_1`
+  `concrete` 0/16000), `tick` (4300 — `missionTimeMs=3400`, `inf1.hp=34`,
+  `raid1.x=104` и `attack inf1`, кулдаун 119, прогресс 3400), `built` (5200 —
+  `missionTimeMs=18700`, `inf1` погиб от ИИ, `raid1` переключился на `yard`,
+  `yard.hp=382`, построен `concrete_built_1` (`built: true`, клетка 4×3)). Локальная
+  сверка с оракулом даёт `passed: true`: состояние совпадает на всех checkpoint,
+  кадры `tick`/`built` — 1.0 (порог 0.99), кадр перехода `enter` не сверяется
+  (`checkFrame: false`, совпадение 0.964 из-за переходного кадра).
 
-- Функции 17.3 — высокоуровневый слой (поток, курсор/выделение, камера, HUD) поверх
-  извлечённой модели; движение/приказы, бой, экономика/постройка и ИИ (17.4), скрипты
-  миссий/правила победы/поражения и диспетчер `native/open/override` (17.5) ещё не
-  реализованы. `finishMission` — явная точка входа для будущих правил.
+## Ограничения
+
 - `OpenLogicSession` пока не подключён к браузерному `main.ts`/`GameRuntime` как
-  замена рендера/ввода: это эталонная читаемая реализация для сверки и основа 17.4–17.5;
-  `verifyOpenLogicScenario` и тесты — её потребители.
-- Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом (как
-  в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой логики
-  проверяется по checkpoint-ожиданиям.
-- Извлечённая Dune-модель пока без размещений (`placements: []`), поэтому в
-  `dune-flow` выделение пустое, а камера следует курсору; синтетические тесты
-  покрывают выбор сущностей/игрока и камеру с размещениями.
+  замена рендера/ввода: это эталонная читаемая реализация для сверки и основа
+  17.5–17.6; `verifyOpenLogicScenario` и тесты — её потребители.
+- Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом
+  (как в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой
+  логики проверяется по checkpoint-ожиданиям.
+- Извлечённая Dune-модель без `placements` (17.2), поэтому реальные миссии Dune
+  пока пусты; `dune-gameplay` использует сценарные сущности из реальных таблиц
+  юнитов Dune. `produces`/`storage` в Dune-модели не извлечены — работает fallback
+  «любое живое здание игрока может производить» и `incomePerSecond`/`storage` из
+  конфига.
+- Боевая модель упрощённая: нет снарядов/траекторий/сплэша/брони по типам урона,
+  `attackRange` трактуется в клетках, `reloadTicks` — в кадрах 60 Гц; `collectedResources`
+  и добыча спайса не моделируются (экономика — старт + пассивный доход + постройка).
+  Пути ограничены 8192 расширениями; лимит симуляции — 256 сущностей.
+- `delayMs` записей спавна и ручные триггеры в `step` не обрабатываются (ручные —
+  через `triggerSpawn`); `spawnWaves` не восстановляется из снимка состояния
+  (сессия не поддерживает загрузку снимка). `collectedResources` резервируется под
+  17.5.
 - Ввод по фронту нажатия; автоповтор при удержании и игровые тайминги анимаций/боя —
-  вне 17.3. `missionTimeMs` фиксированный шаг 1/60 с, не привязан к реальному времени
-  оракула.
+  вне 17.3–17.4. `missionTimeMs` фиксированный шаг 1/60 с (`Math.round`), не привязан
+  к реальному времени оракула.

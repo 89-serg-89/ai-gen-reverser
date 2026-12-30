@@ -384,6 +384,34 @@
             { "id": "briefing", "frame": 3000, "expected": { "phase": "briefing", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 },
             { "id": "hud", "frame": 5900, "expected": { "phase": "level", "missionId": "atreides_mission1", "camera": { "x": 0, "y": 0 }, "selectedEntityId": null, "resources": { "credits": 1000 }, "hud": { "missionName": "House Atreides: Mission 1" } }, "checkFrame": true, "minMatchRatio": 0.99 }
           ]
+        },
+        {
+          "id": "dune-gameplay",
+          "frames": 5250,
+          "region": "ntsc",
+          "viewport": { "width": 320, "height": 224 },
+          "initialState": {
+            "phase": "menu",
+            "entities": [
+              { "id": "yard", "type": "const_yard", "cell": { "x": 4, "y": 4 } },
+              { "id": "inf1", "type": "infantry", "cell": { "x": 10, "y": 4 } },
+              { "id": "raid1", "type": "raider_trike", "cell": { "x": 14, "y": 4 }, "faction": "enemy" }
+            ],
+            "production": [{ "producerId": "yard", "type": "concrete" }]
+          },
+          "events": [
+            { "frame": 2300, "buttons": ["start"] },
+            { "frame": 2305, "buttons": [] },
+            { "frame": 2500, "buttons": ["c"] },
+            { "frame": 2505, "buttons": [] },
+            { "frame": 4100, "buttons": ["c"] },
+            { "frame": 4105, "buttons": [] }
+          ],
+          "checkpoints": [
+            { "id": "enter", "frame": 4100, "expected": { "phase": "level", "missionTimeMs": 0, "resources": { "credits": 995 }, "entityCount": 3, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 0, "buildTimeMs": 16000 }], "entities": [{ "id": "yard", "alive": true, "hp": 400 }, { "id": "inf1", "alive": true, "hp": 50, "order": null }, { "id": "raid1", "alive": true, "hp": 80, "faction": "enemy" }] }, "checkFrame": false, "minMatchRatio": 0.99 },
+            { "id": "tick", "frame": 4300, "expected": { "phase": "level", "missionTimeMs": 3400, "resources": { "credits": 995 }, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 3400, "buildTimeMs": 16000 }], "entities": [{ "id": "inf1", "alive": true, "hp": 34, "x": 80, "y": 32 }, { "id": "raid1", "x": 104, "y": 32, "order": { "kind": "attack", "targetId": "inf1" }, "cooldownMs": 119 }] }, "checkFrame": true, "minMatchRatio": 0.99 },
+            { "id": "built", "frame": 5200, "expected": { "phase": "level", "missionTimeMs": 18700, "resources": { "credits": 995 }, "production": [], "entityCount": 4, "entities": [{ "id": "yard", "alive": true, "hp": 382 }, { "id": "inf1", "alive": false, "hp": 0 }, { "id": "raid1", "alive": true, "order": { "kind": "attack", "targetId": "yard" } }, { "id": "concrete_built_1", "type": "concrete", "kind": "building", "built": true, "alive": true, "hp": 20, "x": 32, "y": 24 }] }, "checkFrame": true, "minMatchRatio": 0.99 }
+          ]
         }
       ]
     },

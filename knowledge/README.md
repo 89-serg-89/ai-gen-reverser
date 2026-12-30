@@ -17,7 +17,7 @@
 | [remake-audio.md](remake-audio.md) | Звук ремейка (16.4): конфиг `remake.audio`, треки/SFX из `sound-map` в SoundBank/MIDI, привязка к сценам/событиям, правка звука через слой `bindings` Studio |
 | [game-model.md](game-model.md) | Data-driven игровая модель (17.1): общий контракт `game-model` v1 (карта/сетка, юниты/здания, ресурсы/экономика, цели, победа/поражение, спавн/волны, кооперация сцен), детерминированная оценка условий/миссии и интеграция в пак/рантайм |
 | [game-model-extraction.md](game-model-extraction.md) | Извлечение игровой модели из таблиц ROM (17.2): конфиг `remake.gameModel`, INI-таблицы/каталог файлов/миссии/скрипты/тексты, `data-map` и трассы сценариев ввода, `evidence`/`confidence`, отчёт `game-model-extraction` v1 |
-| [open-logic.md](open-logic.md) | Открытые функции 17.3 поверх `game-model`: поток меню/миссий, ввод/выделение, камера/карта, HUD, контракт `open-logic` v1, скриптовые сценарии `remake.openLogic` и сверка состояния/кадров с оракулом |
+| [open-logic.md](open-logic.md) | Открытые функции 17.3–17.4 поверх `game-model`: поток/ввод/камера/HUD, движение/приказы, бой, экономика/постройка, ИИ и волны спавна, контракт `open-logic` v1, сценарные `remake.openLogic` и сверка состояния/кадров с оракулом |
 | [emulator.md](emulator.md) | Встроенный эмулятор: M68k (полный MC68000), VDP, Z80/YM2612/SN76489/DAC, `HardwareTrace`, `soundTrace`, параметры и ограничения |
 | [oracle.md](oracle.md) | Dev-only headless-эталон Genesis Plus GX: пин версии/хешей, лицензия и границы, `runOracle`, CLI `oracle` |
 | [hardware-trace.md](hardware-trace.md) | Версионируемый формат `HardwareTrace` (дельты VDP/звука, ввод, снимки RAM, покрытие кода) |

@@ -361,9 +361,20 @@ describe("этап 17.3: контракт open-logic", () => {
     ).toThrow(/duplicate checkpoint frame/);
   });
 
-  it("каталог открытых функций покрывает все четыре подсистемы", () => {
-    expect(OPEN_LOGIC_FUNCTIONS.map((entry) => entry.subsystem).sort()).toEqual([
+  it("каталог открытых функций покрывает все подсистемы", () => {
+    const subsystems = OPEN_LOGIC_FUNCTIONS.map((entry) => entry.subsystem).sort();
+    expect(subsystems).toEqual([
       "camera-map",
+      "combat",
+      "combat",
+      "combat",
+      "economy-build",
+      "economy-build",
+      "economy-build",
+      "economy-build",
+      "economy-build",
+      "enemy-ai",
+      "enemy-ai",
       "hud",
       "input-selection",
       "input-selection",
@@ -371,6 +382,11 @@ describe("этап 17.3: контракт open-logic", () => {
       "menu-flow",
       "menu-flow",
       "menu-flow",
+      "movement-orders",
+      "movement-orders",
+      "movement-orders",
+      "movement-orders",
+      "movement-orders",
     ]);
     expect(new Set(OPEN_LOGIC_FUNCTIONS.map((entry) => entry.id)).size).toBe(OPEN_LOGIC_FUNCTIONS.length);
   });
@@ -544,6 +560,8 @@ describe("этап 17.3: ввод, выделение, камера/карта",
 
   it("управляет курсором, выделением и камерой в фазе level", () => {
     const model = makeModel();
+    // ИИ противника (17.4) двигает врага; для проверки выбора по курсору фиксируем его на месте.
+    model.units.raider!.speed = 0;
     const session = new OpenLogicSession(model, { initialState: { phase: "level" } });
     expect(session.state.cursor).toEqual({ x: 0, y: 0 });
     expect(session.state.camera).toEqual({ x: 0, y: 0 });

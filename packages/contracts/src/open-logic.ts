@@ -13,6 +13,11 @@ export const OPEN_LOGIC_MAX_CHECKPOINTS = 64;
 export const OPEN_LOGIC_MAX_SCENARIOS = 16;
 export const OPEN_LOGIC_MAX_COORDINATE = 1_000_000;
 export const OPEN_LOGIC_MAX_RESOURCES = 128;
+export const OPEN_LOGIC_MAX_ENTITIES = 256;
+export const OPEN_LOGIC_MAX_PRODUCTION = 256;
+export const OPEN_LOGIC_MAX_SPAWNS = 64;
+export const OPEN_LOGIC_MAX_COOLDOWN_MS = 10_000_000;
+export const OPEN_LOGIC_MAX_NEXT_SPAWN_MS = 10_000_000_000;
 
 export const OPEN_LOGIC_PHASES = [
   "title",
@@ -26,7 +31,16 @@ export const OPEN_LOGIC_PHASES = [
 ] as const;
 export type OpenLogicPhase = (typeof OPEN_LOGIC_PHASES)[number];
 
-export const OPEN_LOGIC_SUBSYSTEMS = ["menu-flow", "input-selection", "camera-map", "hud"] as const;
+export const OPEN_LOGIC_SUBSYSTEMS = [
+  "menu-flow",
+  "input-selection",
+  "camera-map",
+  "hud",
+  "movement-orders",
+  "combat",
+  "economy-build",
+  "enemy-ai",
+] as const;
 export type OpenLogicSubsystem = (typeof OPEN_LOGIC_SUBSYSTEMS)[number];
 
 export const OPEN_LOGIC_BUTTONS = ["up", "down", "left", "right", "a", "b", "c", "start"] as const;
@@ -34,6 +48,9 @@ export type OpenLogicButton = (typeof OPEN_LOGIC_BUTTONS)[number];
 
 export const OPEN_LOGIC_OBJECTIVE_STATUSES = ["pending", "complete", "failed"] as const;
 export type OpenLogicObjectiveStatus = (typeof OPEN_LOGIC_OBJECTIVE_STATUSES)[number];
+
+export const OPEN_LOGIC_ORDER_KINDS = ["move", "attack", "hold", "stop"] as const;
+export type OpenLogicOrderKind = (typeof OPEN_LOGIC_ORDER_KINDS)[number];
 
 const identifierSchema = z
   .string()
@@ -44,6 +61,7 @@ const identifierSchema = z
 const textSchema = z.string().min(1).max(160);
 const lineSchema = z.string().min(1).max(256);
 const coordinateSchema = z.number().int().min(0).max(OPEN_LOGIC_MAX_COORDINATE);
+const entityCoordinateSchema = z.number().finite().min(0).max(OPEN_LOGIC_MAX_COORDINATE);
 const nonNegativeInt = z.number().int().min(0);
 
 const resourceValueSchema = z.number().int().min(-1_000_000_000).max(1_000_000_000);
@@ -105,6 +123,213 @@ export const openLogicHudSchema = z
   .strict();
 export type OpenLogicHud = z.output<typeof openLogicHudSchema>;
 
+/** Приказ сущности: движение в точку, атака цели, удержание или стоп. */
+export const openLogicOrderSchema = z
+  .object({
+    kind: z.enum(OPEN_LOGIC_ORDER_KINDS),
+    x: entityCoordinateSchema.optional(),
+    y: entityCoordinateSchema.optional(),
+    targetId: identifierSchema.optional(),
+  })
+  .strict()
+  .superRefine((order, ctx) => {
+    if (order.kind === "move") {
+      if (order.x === undefined || order.y === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [],
+          message: "move order requires x and y",
+        });
+      }
+      if (order.targetId !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["targetId"],
+          message: "move order must not have targetId",
+        });
+      }
+    } else if (order.kind === "attack") {
+      if (order.targetId === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["targetId"],
+          message: "attack order requires targetId",
+        });
+      }
+      if (order.x !== undefined || order.y !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [],
+          message: "attack order must not have x/y",
+        });
+      }
+    } else if (
+      order.x !== undefined ||
+      order.y !== undefined ||
+      order.targetId !== undefined
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: `${order.kind} order must not have x, y or targetId`,
+      });
+    }
+  });
+export type OpenLogicOrder = z.output<typeof openLogicOrderSchema>;
+
+export const openLogicEntityStateSchema = z
+  .object({
+    id: identifierSchema,
+    type: identifierSchema,
+    kind: z.enum(["unit", "building"]),
+    name: textSchema.optional(),
+    faction: z.enum(["player", "enemy", "neutral"]),
+    x: entityCoordinateSchema,
+    y: entityCoordinateSchema,
+    width: z.number().int().min(1).max(32_768),
+    height: z.number().int().min(1).max(32_768),
+    alive: z.boolean(),
+    hp: z.number().int().min(0).max(1_000_000_000),
+    maxHp: z.number().int().min(1).max(1_000_000_000),
+    /** Произведена/построена в ходе миссии (для условия entitiesBuilt). */
+    built: z.boolean().default(false),
+    order: openLogicOrderSchema.nullable().default(null),
+    cooldownMs: z.number().int().min(0).max(OPEN_LOGIC_MAX_COOLDOWN_MS).default(0),
+  })
+  .strict()
+  .superRefine((entity, ctx) => {
+    if (entity.hp > entity.maxHp) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["hp"],
+        message: `hp ${entity.hp} must not exceed maxHp ${entity.maxHp}`,
+      });
+    }
+    if (entity.alive !== (entity.hp > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["alive"],
+        message: "alive must equal hp > 0",
+      });
+    }
+  });
+export type OpenLogicEntityState = z.output<typeof openLogicEntityStateSchema>;
+
+export const openLogicProductionEntrySchema = z
+  .object({
+    id: identifierSchema,
+    producerId: identifierSchema,
+    type: identifierSchema,
+    kind: z.enum(["unit", "building"]),
+    progressMs: nonNegativeInt.max(10_000_000),
+    buildTimeMs: nonNegativeInt.max(10_000_000),
+  })
+  .strict();
+export type OpenLogicProductionEntry = z.output<typeof openLogicProductionEntrySchema>;
+
+export const openLogicSpawnStateSchema = z
+  .object({
+    waves: nonNegativeInt.max(1000),
+    nextMs: nonNegativeInt.max(OPEN_LOGIC_MAX_NEXT_SPAWN_MS).nullable(),
+  })
+  .strict();
+export type OpenLogicSpawnState = z.output<typeof openLogicSpawnStateSchema>;
+
+const spawnStatesRecordSchema = z
+  .record(identifierSchema, openLogicSpawnStateSchema)
+  .superRefine((record, ctx) => {
+    if (Object.keys(record).length > OPEN_LOGIC_MAX_SPAWNS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `spawns declares more than ${OPEN_LOGIC_MAX_SPAWNS} entries`,
+      });
+    }
+  });
+
+const nonNegativeResourcesRecordSchema = z
+  .record(identifierSchema, resourceValueSchema)
+  .superRefine((resources, ctx) => {
+    if (Object.keys(resources).length > OPEN_LOGIC_MAX_RESOURCES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `collectedResources declares more than ${OPEN_LOGIC_MAX_RESOURCES} entries`,
+      });
+    }
+    for (const [id, value] of Object.entries(resources)) {
+      if (value < 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [id],
+          message: "collected resource must be non-negative",
+        });
+      }
+    }
+  });
+
+export const openLogicInitialEntitySchema = z
+  .object({
+    id: identifierSchema.optional(),
+    type: identifierSchema,
+    x: entityCoordinateSchema.optional(),
+    y: entityCoordinateSchema.optional(),
+    cell: z
+      .object({
+        x: z.number().int().min(0).max(255),
+        y: z.number().int().min(0).max(255),
+      })
+      .strict()
+      .optional(),
+    hp: z.number().int().min(1).max(1_000_000_000).optional(),
+    /** Переопределение фракции для сценарных сущностей (по умолчанию из модели). */
+    faction: z.enum(["player", "enemy", "neutral"]).optional(),
+    order: openLogicOrderSchema.optional(),
+  })
+  .strict()
+  .superRefine((entity, ctx) => {
+    const hasXY = entity.x !== undefined || entity.y !== undefined;
+    const forms = (hasXY ? 1 : 0) + (entity.cell ? 1 : 0);
+    if (forms !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: "initial entity requires exactly one positioning form: x+y or cell",
+      });
+    }
+    if ((entity.x === undefined) !== (entity.y === undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: "initial entity x and y must be specified together",
+      });
+    }
+  });
+export type OpenLogicInitialEntity = z.output<typeof openLogicInitialEntitySchema>;
+
+export const openLogicInitialProductionSchema = z
+  .object({
+    producerId: identifierSchema,
+    type: identifierSchema,
+  })
+  .strict();
+export type OpenLogicInitialProduction = z.output<typeof openLogicInitialProductionSchema>;
+
+export const openLogicEntityExpectationSchema = z
+  .object({
+    id: identifierSchema,
+    type: identifierSchema.optional(),
+    kind: z.enum(["unit", "building"]).optional(),
+    faction: z.enum(["player", "enemy", "neutral"]).optional(),
+    alive: z.boolean().optional(),
+    hp: z.number().int().min(0).max(1_000_000_000).optional(),
+    x: entityCoordinateSchema.optional(),
+    y: entityCoordinateSchema.optional(),
+    built: z.boolean().optional(),
+    order: openLogicOrderSchema.nullable().optional(),
+    cooldownMs: z.number().int().min(0).max(OPEN_LOGIC_MAX_COOLDOWN_MS).optional(),
+  })
+  .strict();
+export type OpenLogicEntityExpectation = z.output<typeof openLogicEntityExpectationSchema>;
+
 export const openLogicStateSchema = z
   .object({
     phase: z.enum(OPEN_LOGIC_PHASES),
@@ -117,6 +342,10 @@ export const openLogicStateSchema = z
     resources: resourcesRecordSchema,
     missionTimeMs: nonNegativeInt,
     hud: openLogicHudSchema,
+    entities: z.array(openLogicEntityStateSchema).max(OPEN_LOGIC_MAX_ENTITIES).default([]),
+    production: z.array(openLogicProductionEntrySchema).max(OPEN_LOGIC_MAX_PRODUCTION).default([]),
+    spawns: spawnStatesRecordSchema.default({}),
+    collectedResources: nonNegativeResourcesRecordSchema.default({}),
   })
   .strict();
 export type OpenLogicState = z.output<typeof openLogicStateSchema>;
@@ -146,6 +375,11 @@ export const openLogicStateExpectationSchema = z
     resources: resourcesRecordSchema.optional(),
     missionTimeMs: nonNegativeInt.optional(),
     hud: openLogicHudExpectationSchema.optional(),
+    entities: z.array(openLogicEntityExpectationSchema).max(OPEN_LOGIC_MAX_ENTITIES).optional(),
+    entityCount: nonNegativeInt.max(OPEN_LOGIC_MAX_ENTITIES).optional(),
+    production: z.array(openLogicProductionEntrySchema).max(OPEN_LOGIC_MAX_PRODUCTION).optional(),
+    spawns: spawnStatesRecordSchema.optional(),
+    collectedResources: nonNegativeResourcesRecordSchema.optional(),
   })
   .strict();
 export type OpenLogicStateExpectation = z.output<typeof openLogicStateExpectationSchema>;
@@ -172,16 +406,19 @@ export const openLogicInitialStateSchema = z
     selectedEntityId: identifierSchema.nullable().optional(),
     missionTimeMs: nonNegativeInt.optional(),
     resources: resourcesRecordSchema.optional(),
+    entities: z.array(openLogicInitialEntitySchema).max(OPEN_LOGIC_MAX_ENTITIES).optional(),
+    production: z.array(openLogicInitialProductionSchema).max(OPEN_LOGIC_MAX_PRODUCTION).optional(),
   })
   .strict();
 export type OpenLogicInitialState = z.output<typeof openLogicInitialStateSchema>;
 
-const viewportSchema = z
+export const openLogicViewportSchema = z
   .object({
     width: z.number().int().min(8).max(1024),
     height: z.number().int().min(8).max(1024),
   })
   .strict();
+const viewportSchema = openLogicViewportSchema;
 
 export const openLogicScenarioConfigSchema = z
   .object({
@@ -370,6 +607,24 @@ export function validateOpenLogicScenario(input: unknown): OpenLogicScenarioConf
 
 export function validateOpenLogicState(input: unknown): OpenLogicState {
   const parsed = openLogicStateSchema.safeParse(input);
+  if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
+  return parsed.data;
+}
+
+export function validateOpenLogicOrder(input: unknown): OpenLogicOrder {
+  const parsed = openLogicOrderSchema.safeParse(input);
+  if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
+  return parsed.data;
+}
+
+export function validateOpenLogicInitialState(input: unknown): OpenLogicInitialState {
+  const parsed = openLogicInitialStateSchema.safeParse(input);
+  if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
+  return parsed.data;
+}
+
+export function validateOpenLogicViewport(input: unknown): { width: number; height: number } {
+  const parsed = openLogicViewportSchema.safeParse(input);
   if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
   return parsed.data;
 }

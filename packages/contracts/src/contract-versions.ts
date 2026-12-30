@@ -342,7 +342,8 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     currentVersion: OPEN_LOGIC_SCHEMA_VERSION,
     supportedVersions: [OPEN_LOGIC_SCHEMA_VERSION],
     pathHints: ["open_logic.json", "open-logic.json"],
-    description: "Отчёт скриптовой сверки открытых функций 17.3 (состояние/кадры, `open-logic` v1)",
+    description:
+      "Отчёт скриптовой сверки открытых функций 17.3–17.4 (поток/ввод/камера/HUD, движение/бой/экономика/ИИ; состояние/кадры, `open-logic` v1)",
   },
   // Документы, объявленные в Extractor (диагностические/трассовые форматы).
   {
