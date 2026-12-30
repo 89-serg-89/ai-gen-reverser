@@ -28,6 +28,11 @@ import {
 import { QUALITY_PASSPORT_FORMAT, QUALITY_PASSPORT_SCHEMA_VERSION } from "./quality-passport.js";
 import { REMAKE_PACK_SCHEMA_VERSION } from "./remake-pack.js";
 import { REMAKE_SAVE_STATE_FORMAT, REMAKE_SAVE_STATE_SCHEMA_VERSION } from "./remake-save-state.js";
+import { GAME_MODEL_FORMAT, GAME_MODEL_SCHEMA_VERSION } from "./game-model.js";
+import {
+  GAME_MODEL_EXTRACTION_FORMAT,
+  GAME_MODEL_EXTRACTION_SCHEMA_VERSION,
+} from "./game-model-extraction.js";
 import {
   SEMANTIC_COVERAGE_FORMAT,
   SEMANTIC_COVERAGE_SCHEMA_VERSION,
@@ -310,6 +315,24 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     supportedVersions: [REMAKE_SAVE_STATE_SCHEMA_VERSION],
     pathHints: [],
     description: "Save state браузерного ремейка (`remake-save-state` v1)",
+  },
+  {
+    id: "game-model",
+    kind: "artifact",
+    format: GAME_MODEL_FORMAT,
+    currentVersion: GAME_MODEL_SCHEMA_VERSION,
+    supportedVersions: [GAME_MODEL_SCHEMA_VERSION],
+    pathHints: ["game_model.json"],
+    description: "Data-driven игровая модель ремейка (`game-model` v1)",
+  },
+  {
+    id: "game-model-extraction",
+    kind: "report",
+    format: GAME_MODEL_EXTRACTION_FORMAT,
+    currentVersion: GAME_MODEL_EXTRACTION_SCHEMA_VERSION,
+    supportedVersions: [GAME_MODEL_EXTRACTION_SCHEMA_VERSION],
+    pathHints: ["game-model/extraction.json"],
+    description: "Отчёт извлечения игровой модели с evidence/confidence (`game-model-extraction` v1)",
   },
   // Документы, объявленные в Extractor (диагностические/трассовые форматы).
   {

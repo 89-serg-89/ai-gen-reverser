@@ -17,11 +17,11 @@
 | Тип | Кол-во |
 | --- | --- |
 | дефект | 34 |
-| hardening | 41 |
-| тесты | 23 |
+| hardening | 42 |
+| тесты | 24 |
 | улучшение | 17 |
-| доки | 13 |
-| **Всего** | **128** |
+| доки | 12 |
+| **Всего** | **129** |
 
 Реестр собран при инвентаризации 2026-12-28 (HEAD `2ab6386`): просмотрены все 38 отчётов `docs/process/`; закрытые/неактуальные P2 в реестр не занесены, дубликаты слиты. Источники — по стадиям: этапы 3–11, 12.2–14.4, багфиксы fidelity/IR/линкера, шаги 15.0a/15.0b.
 
@@ -241,13 +241,14 @@
 | TD-134 | hardening | `services/extractor/src/core/remake-audio.ts` | Публичный API `extractRemakeAudio` пишет `sound_bank.json`/`remake_audio.json`/`<id>.mid` в переданный `outputDir` без проверки границ `workspace/extracted`/symlink (CLI проверяет `resolveExtractedOutputPath`); паттерн TD-124/TD-126/TD-132. Условие активации: вызов API с произвольным `outputDir`/подменённый symlink. | [security-174536](process/security-opencode-20261229-174536.md) P2-1 |
 | TD-135 | тесты | `tests/remake-audio.test.ts`, `tests/remake-extract-all.test.ts` | Не покрыты: `extractRemakeAudio` с ошибкой MIDI → warning без потери трека, Builder fallback `format: "soundbank"` без MIDI/сцена `kind: "native"`/SFX без SoundBank, fallback `selectMusic`/`briefingMusic` в `GameRuntime`, `extract-all` CLI при ошибке `remake.audio`, верхние границы `tracks/sfx/scenes` сверх лимитов конфига; также `binding-set` с `track:`→`sfx:` и дубликаты SFX из другого источника. | [audit-174029](process/audit-opencode-20261229-174029.md) (пробелы тестов), [security-174536](process/security-opencode-20261229-174536.md) (пробелы тестов) |
 
-## Игровая модель (17.1)
+## Игровая модель (17.1–17.2)
 
 | ID | Тип | Файл(ы) | Суть | Источник |
 | --- | --- | --- | --- | --- |
-| TD-136 | доки | `packages/contracts/src/contract-versions.ts` | Формат `game-model` не заведён в `CONTRACT_DESCRIPTORS`/миграции (как и remake-подконтракты 16.2–16.4); добавить дескриптор и политику версий при следующем обновлении реестра контрактов/17.2. | [audit-181936](process/audit-opencode-20261229-181936.md) P2-4 |
 | TD-137 | тесты | `tests/game-model.test.ts`, `tests/studio-ui.test.ts` | Нет теста warning-фолбэка `loadStudioWorkspace` для битой/чужой/отсутствующей `gameModel` (timeline) — headless-ошибки покрыты; добавить при следующем касании Studio workspace/timeline. | [audit-181936](process/audit-opencode-20261229-181936.md) P2-6 |
 | TD-138 | hardening | `services/builder/src/remake-export.ts` | `readExtractedSource` проверяет realpath только относительно корня `extracted/`, а не каталога конкретной игры (pre-existing для всех ассетов); меж-игровая подмена частично закрыта сверкой `game`, но читать чужие каталоги технически можно. Условие активации: подменённый/связанный каталог внутри локального `extracted/`. | [security-182315](process/security-opencode-20261229-182315.md) P2-4 |
+| TD-139 | тесты | `tests/game-model-extraction.test.ts` | Нет тестов на дубли ключей строк INI-таблиц (warning + пропуск), незавершённое имя файла/невалидный `endAddress` в каталоге файлов и ветку `computeConfidence` `data-map` без трассы (`medium`); покрыты пропуск строки без `hp`, точные счётчики Dune, `fileEnds`-перекрытие, дубль указателя данных, fallback-миссия и невалидный `startMission`. | ревью 17.2 P2 (пробелы тестов) |
+| TD-140 | hardening | `services/extractor/src/core/game-model-extract.ts` | Публичный API `extractGameModel` пишет `game_model.json`/`extraction.json` в переданный `outputDir` без проверки границ `workspace/extracted`/symlink (CLI проверяет `resolveExtractedOutputPath`), как TD-134/TD-132. Условие активации: вызов API с произвольным `outputDir`/подменённый symlink. | [security-094132](process/security-opencode-20261230-094132.md) P2-2 |
 
 ## Закрытые записи (архив)
 
@@ -256,5 +257,6 @@
 | TD-34 | [audit-094736](process/audit-opencode-20261228-094736.md) P2-6 | Закрыто в 15.1: `rebase-project` пишет `project.json` через `writeFileAtomic` (temp с `randomUUID` + `rename`, отказ перезаписывать symlink/не-файл). |
 | TD-64 | [audit-172050](process/audit-opencode-20261228-172050.md) P2-10, [audit-121626](process/audit-opencode-20261228-121626.md) P2-7, [audit-1608](process/audit-opencode-20261224-1608.md) P2-5, [review-1812](process/review-opencode-20261221-1812.md) P2-4 | Закрыто в 16.1: `vitest.config.ts` — `testTimeout: 60000` для spawn-heavy CLI-тестов; тяжёлый Dune-тест `tests/screen-flow.test.ts` включается явно `RUN_DUNE_SCREEN_FLOW=1`. |
 | TD-74 | [audit-115900](process/audit-opencode-20261224-115900.md) P2-1 | Закрыто в 15.1: обход `workspace/roms` в CLI (`corpus`, `corpus-metrics`) сортируется по кодовым точкам вместо `localeCompare`; новая очередь `process-queue` использует тот же детерминированный порядок. |
+| TD-136 | [audit-181936](process/audit-opencode-20261229-181936.md) P2-4 | Закрыто в 17.2: `game-model` и `game-model-extraction` заведены в `CONTRACT_DESCRIPTORS` (`packages/contracts/src/contract-versions.ts`). |
 | TD-47 | [audit-143131](process/audit-opencode-20261228-143131.md) P2-5 | Закрыто в 16.0: критерий «Dune от начала до финала в режиме ремейка с правкой графики/текстов/логики» перенесён в этапы 16–20 ROADMAP и контрольные точки T9–T13. |
 | — | — | P2 из отчётов, которые к HEAD `2ab6386` уже исправлены последующими шагами или потеряли смысл после смены архитектуры (например, P2 шагов 13.6 и 13.7, P1 15.0b про MCP-тесты в `npm test`), в реестр не заносятся — их история остаётся в `docs/process/` и `docs/history.md`. При закрытии записи из таблиц выше переносить сюда одной строкой: `ID`, источник, итог. |

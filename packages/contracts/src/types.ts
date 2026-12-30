@@ -457,6 +457,8 @@ export interface GameRemakeConfig {
   graphics?: import("./remake-graphics.js").RemakeGraphicsConfig;
   /** Этап 16.4: треки/SFX из sound-map, привязка к сценам/событиям и bindings. */
   audio?: import("./remake-audio.js").RemakeAudioConfig;
+  /** Этап 17.2: извлечение data-driven игровой модели (таблицы/миссии/скрипты/тексты). */
+  gameModel?: import("./game-model-extraction.js").GameModelExtractionConfig;
 }
 
 /** Этап 16.2: источник шрифта игры (ROM-тайлы или VRAM-тайлы из кадра эмулятора). */

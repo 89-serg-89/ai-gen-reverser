@@ -89,6 +89,7 @@ import { extractScreenFlow } from "@ai-gen-reverser/extractor/core/screen-flow.j
 import { extractTexts } from "@ai-gen-reverser/extractor/core/texts.js";
 import { extractRemakeGraphics } from "@ai-gen-reverser/extractor/core/remake-graphics.js";
 import { extractRemakeAudio } from "@ai-gen-reverser/extractor/core/remake-audio.js";
+import { extractGameModel } from "@ai-gen-reverser/extractor/core/game-model-extract.js";
 import { parseM68kLinkedProgramJson, type M68kLinkedProgram } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 import { parseLiftedProgram, type LiftedProgram } from "@ai-gen-reverser/contracts/lifted-program.js";
 import { stringifySubsystemMigration } from "@ai-gen-reverser/contracts/subsystem-migration.js";
@@ -6273,6 +6274,35 @@ async function main(): Promise<void> {
           }
         } else {
           console.log("Remake audio: remake.audio is not defined; skipped");
+        }
+
+        // Этап 17.2: data-driven игровая модель из таблиц/файлов ROM
+        // (extracted/<game>/game-model/game_model.json + extraction.json); Builder переносит её в pack.
+        const gameModelConfig = context.gameConfig?.remake?.gameModel;
+        if (gameModelConfig) {
+          try {
+            const absRom = await resolveExistingInsideWorkspace(romPath, "ROM path");
+            const rom = fs.readFileSync(absRom);
+            const gameModelDir = await resolveExtractedOutputPath(
+              path.join("extracted", game, "game-model"),
+            );
+            const gameModelResult = extractGameModel(rom, {
+              game,
+              config: gameModelConfig,
+              outputDir: gameModelDir,
+            });
+            const model = gameModelResult.model;
+            const summary = gameModelResult.report.summary;
+            console.log(
+              `Game model saved: workspace/${formatWorkspacePath(gameModelResult.modelPath)} (units ${Object.keys(model.units).length}, buildings ${Object.keys(model.buildings).length}, missions ${Object.keys(model.missions).length}, scripts ${summary.scripts}, confidence H/M/L ${summary.highConfidence}/${summary.mediumConfidence}/${summary.lowConfidence})`,
+            );
+            for (const warning of gameModelResult.report.warnings) console.log(`Warning: ${warning}`);
+          } catch (error) {
+            failed = true;
+            console.error(`Game model extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else {
+          console.log("Game model: remake.gameModel is not defined; skipped");
         }
 
         try {

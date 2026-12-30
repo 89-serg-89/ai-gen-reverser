@@ -61,3 +61,4 @@ export * from "./remake-save-state.js";
 export * from "./remake-graphics.js";
 export * from "./remake-audio.js";
 export * from "./game-model.js";
+export * from "./game-model-extraction.js";

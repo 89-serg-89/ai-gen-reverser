@@ -102,7 +102,7 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 
 | Что нужно | Команда | Что получается |
 | --- | --- | --- |
-| Всё сразу | `extract-all <rom>` | `manifest.json`, `report.md`, графика/звук/логика/уровни/gameplay, `core/` (AOT), `analysis/mutability_markup.json`, `lifted/`, `gameplay/generated-rules.json`, `remake/pack.json` |
+| Всё сразу | `extract-all <rom>` | `manifest.json`, `report.md`, графика/уровни/тексты/звук/логика/gameplay/игровая модель, `core/` (AOT), `analysis/mutability_markup.json`, `lifted/`, `gameplay/generated-rules.json`, `remake/pack.json` |
 | Заголовок/конфиг | `inspect <rom>` | `header.md`, сопоставление с `games-configs/<game>.json` |
 | Графика и уровни | `extract-graphics`, `extract-sprites`, `extract-levels`, `extract-palette` | `graphics/`, `levels/` (PNG + JSON) |
 | Звук | `extract-sounds`, `extract-midi`, `extract-music`, `extract-audio` | `sounds/{driver.json,*.mid,sound_bank.json,rendered/*.wav}` |
@@ -127,16 +127,20 @@ workspace/extracted/dune/
 ├── report.md / manifest.json # полный реверс (full-reverse)
 ├── graphics/
 │   ├── title_screen.png, palette.json
+│   ├── screens/screens.json + <scene>.png
+│   ├── tilesets/tilesets.json + <id>.json
 │   └── sprites/<name>.{png,json}
 ├── levels/<name>.{json,png}
+├── texts/{texts.json,font.json}  # строки и шрифт игры (16.2)
 ├── sounds/
 │   ├── driver.json, main_theme.mid
 │   ├── sound_bank.json, rendered/*.wav
-│   ├── sound_map.json, trace_audio.wav
+│   ├── remake_audio.json, sound_map.json, trace_audio.wav
 │   └── midi/*.mid            # GEMS-песни из sound-map
 ├── logic/
 │   ├── <name>.ts, program.json, data_tables.json
 ├── gameplay/gameplay.json, generated-rules.json  # данные игры + автогенерация правил (14.3)
+├── game-model/{game_model.json,extraction.json}  # data-driven модель + evidence/confidence (17.2)
 ├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig, mutability_markup, semantic-coverage)
 ├── corpus/metrics.json       # метрики авторазбора по корпусу (corpus-metrics)
 ├── core/                     # AOT M68k-ядро: *.core.{ir.json,ts,wasm} + native-core.json; program.linked.{json,ts,wasm} + program.linked.rom + linked-core.json + exact-core.json (recompile / --link)

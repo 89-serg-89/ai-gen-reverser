@@ -233,6 +233,107 @@
   "remake": {
     "title": "Dune: The Battle for Arrakis — Remake",
     "titleMusic": "mainTheme",
+    "gameModel": {
+      "dataMap": { "maxTables": 512, "maxTexts": 2048, "maxRules": 512, "minTextLength": 4, "fuzz": false },
+      "scenarios": [
+        { "id": "boot", "frames": 120, "region": "ntsc", "maxMemoryRecords": 500000 }
+      ],
+      "files": { "directoryAddress": "0x52C34", "endAddress": "0x60E8C", "maxEntries": 64, "fileEnds": { "UNIT.EMC": "0x52C34" } },
+      "tables": [
+        { "id": "house_harkonnen", "file": "HOUSE.INI", "section": "Harkonnen", "mode": "key-value", "role": "houses" },
+        { "id": "house_atreides", "file": "HOUSE.INI", "section": "Atreides", "mode": "key-value", "role": "houses" },
+        { "id": "house_ordos", "file": "HOUSE.INI", "section": "Ordos", "mode": "key-value", "role": "houses" },
+        { "id": "construct", "file": "PROFILE.INI", "section": "CONSTRUCT", "role": "construct",
+          "columns": { "cost": 0, "buildTimeTicks": 1, "hp": 2, "armor": 3, "techLevel": 4, "weaponCode": 5, "power": 6, "size": 7 } },
+        { "id": "combat", "file": "PROFILE.INI", "section": "COMBAT", "role": "combat",
+          "columns": { "range": 0, "damage": 1, "reloadTicks": 2, "speed": 3 } },
+        { "id": "ranking", "file": "PROFILE.INI", "section": "RANKING", "role": "ranking",
+          "columns": { "threshold": 0 } }
+      ],
+      "entities": {
+        "defaultFaction": "player",
+        "defaultKind": "unit",
+        "costResource": "credits",
+        "buildTimeMsPerTick": 1000,
+        "speedScale": 1,
+        "overrides": {
+          "Const Yard": { "id": "const_yard", "kind": "building" },
+          "Barracks": { "kind": "building" },
+          "Concrete4": { "kind": "building" },
+          "Concrete": { "kind": "building" },
+          "Heavy Fctry": { "kind": "building" },
+          "Hi-Tech": { "kind": "building" },
+          "IX": { "kind": "building" },
+          "Light Fctry": { "kind": "building" },
+          "Outpost": { "kind": "building" },
+          "Palace": { "kind": "building" },
+          "R-Turret": { "kind": "building" },
+          "Refinery": { "kind": "building" },
+          "Repair": { "kind": "building" },
+          "Spice Silo": { "kind": "building" },
+          "Starport": { "kind": "building" },
+          "Turret": { "kind": "building" },
+          "Wall": { "kind": "building" },
+          "Windtrap": { "kind": "building" },
+          "WOR": { "kind": "building" },
+          "Infantry": { "sprite": "unit_infantry", "tags": ["infantry"] },
+          "Trooper": { "sprite": "unit_infantry", "tags": ["infantry"] },
+          "Troopers": { "sprite": "unit_infantry", "tags": ["infantry"] },
+          "Raider Trike": { "sprite": "unit_raider", "tags": ["vehicle"] },
+          "Trike": { "sprite": "unit_raider", "tags": ["vehicle"] },
+          "Carryall": { "movement": "air" },
+          "'Thopter": { "movement": "air" },
+          "Sandworm": { "faction": "neutral", "tags": ["sandworm"] }
+        }
+      },
+      "resources": {
+        "credits": { "name": "Credits", "initial": 1000, "max": 1000000, "color": "#d9a441" }
+      },
+      "economy": { "buildQueueMax": 8 },
+      "maps": {
+        "arrakis": {
+          "name": "Arrakis",
+          "width": 64,
+          "height": 32,
+          "cellWidth": 8,
+          "cellHeight": 8,
+          "defaultTerrain": "sand",
+          "terrain": {
+            "sand": { "name": "Sand", "passable": true, "buildable": true, "movementCost": 1 },
+            "spice": { "name": "Spice", "passable": true, "buildable": false, "movementCost": 1 },
+            "rock": { "name": "Rock", "passable": false, "buildable": false, "movementCost": 1 }
+          },
+          "zones": [
+            { "id": "player-start", "kind": "start", "x": 0, "y": 0, "width": 8, "height": 8 },
+            { "id": "spice-field", "kind": "resource", "resource": "credits", "x": 24, "y": 12, "width": 8, "height": 8 },
+            { "id": "enemy-base", "kind": "spawn", "x": 52, "y": 20, "width": 12, "height": 12 }
+          ]
+        }
+      },
+      "missions": {
+        "houses": [
+          { "id": "atreides", "label": "House Atreides", "filePrefix": "SCENA", "textRange": { "start": "0x1B51D", "end": "0x1CAA1" } },
+          { "id": "ordos", "label": "House Ordos", "filePrefix": "SCENO", "textRange": { "start": "0x1CAA1", "end": "0x1E035" } },
+          { "id": "harkonnen", "label": "House Harkonnen", "filePrefix": "SCENH", "textRange": { "start": "0x1E035", "end": "0x1F344" } }
+        ],
+        "mapId": "arrakis",
+        "missionDurationMs": 600000,
+        "quotaKeyword": "credits",
+        "quotaResource": "credits",
+        "minTextLength": 4
+      },
+      "scenes": {
+        "title": "title",
+        "menu": "menu",
+        "select": "house-select",
+        "briefing": "briefing",
+        "hud": "hud",
+        "victory": "victory",
+        "defeat": "defeat"
+      },
+      "startMission": "atreides_mission1",
+      "scriptPatterns": ["*.EMC", "*.INI"]
+    },
     "audio": {
       "soundMap": { "trace": false, "maxSongs": 256, "maxPatchTables": 32 },
       "tracks": {
