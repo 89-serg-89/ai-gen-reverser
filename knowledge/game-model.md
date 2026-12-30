@@ -43,6 +43,15 @@
   - `victory`/`defeat`: `{ mode: all|any (по умолчанию all), conditions[] }`.
     `mode` для `defeat` по умолчанию `all` в схеме; для семантики «любое поражение»
     укажите `"any"` явно. Поражение приоритетнее победы.
+  - `scripts[]` (этап 17.5): `{ id, trigger, repeat? { everyMs, maxRuns }, actions[] }`
+    (≤64 скриптов, ≤16 действий, уникальные id). `trigger` — `time { atMs }` |
+    `condition { condition }` | `manual`; действия: `setVariable { name, op: set|add|sub,
+    value }`, `addResource { resource, amount }` (отрицательный расход), `collectResource
+    { resource, amount }` (пополняет `collectedResources` и ресурс с учётом предела
+    хранения), `spawn { spawnId }` (ссылается на `spawns[]`), `message { text }` (≤256),
+    `finishMission { outcome: victory|defeat }`. Условия триггеров проверяются теми же
+    правилами (`visitCondition`), ссылки на spawn/resource — перекрёстно; глубина/узлы
+    условий проверяются preflight-ом и для скриптов. Исполнение — в `knowledge/open-logic.md`.
   - `spawns[]`: `{ id, trigger, units[]?, buildings[]?, repeat? }`. `trigger`:
     `{ kind: "time", atMs }` | `{ kind: "condition", condition }` |
     `{ kind: "manual" }`. Записи волны — `unitType`/`buildingType`, `count`,

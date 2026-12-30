@@ -596,7 +596,8 @@ function isSafeAssetPath(value: string): boolean {
   return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
-function compareHexAddress(a: string, b: string): number {
+/** Сравнение hex-адресов по числовому значению (для детерминированной сортировки/сопоставления). */
+export function compareHexAddress(a: string, b: string): number {
   return Number.parseInt(a.slice(2), 16) - Number.parseInt(b.slice(2), 16);
 }
 

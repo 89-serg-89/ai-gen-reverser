@@ -6,6 +6,7 @@ import {
   GAME_MODEL_SCHEMA_VERSION,
   parseGameModel,
   parseGameModelJson,
+  validateGameModel,
   type GameModel,
 } from "@ai-gen-reverser/contracts/game-model.js";
 import {
@@ -713,6 +714,7 @@ describe("этап 17.4: пошаговая симуляция в сессии",
     const producerModel = makeSimModel();
     producerModel.units.raider!.speed = 0;
     const dying = new OpenLogicSession(producerModel, {
+      rules: "manual",
       initialState: {
         phase: "level",
         entities: [
@@ -732,6 +734,7 @@ describe("этап 17.4: пошаговая симуляция в сессии",
     const model = makeSimModel();
     model.units.raider!.speed = 0;
     const session = new OpenLogicSession(model, {
+      rules: "manual",
       initialState: {
         phase: "level",
         entities: [
@@ -1060,6 +1063,333 @@ describe.skipIf(!runDuneOpenLogic || !fs.existsSync(DUNE_PATH) || !isOracleAvail
         );
       },
       180_000,
+    );
+  },
+);
+
+function makeRulesModel(): GameModel {
+  const base = makeSimModel();
+  const mission = base.missions.mission1!;
+  return parseGameModel({
+    ...base,
+    missions: {
+      ...base.missions,
+      mission1: {
+        ...mission,
+        spawns: [
+          {
+            id: "wave1",
+            trigger: { kind: "manual" },
+            repeat: { everyMs: 1000, maxWaves: 2 },
+            units: [{ unitType: "raider", count: 1, cell: { x: 9, y: 1 } }],
+          },
+        ],
+        scripts: [
+          {
+            id: "s-time",
+            trigger: { kind: "time", atMs: 100 },
+            repeat: { everyMs: 100, maxRuns: 2 },
+            actions: [
+              { kind: "setVariable", name: "stage", op: "set", value: 1 },
+              { kind: "message", text: "Go" },
+              { kind: "collectResource", resource: "credits", amount: 25 },
+              { kind: "spawn", spawnId: "wave1" },
+            ],
+          },
+          {
+            id: "s-cond",
+            trigger: {
+              kind: "condition",
+              condition: { kind: "variable", name: "stage", op: ">=", value: 1 },
+            },
+            actions: [
+              { kind: "addResource", resource: "credits", amount: -5 },
+              { kind: "message", text: "spent" },
+            ],
+          },
+          {
+            id: "s-manual",
+            trigger: { kind: "manual" },
+            repeat: { everyMs: 100, maxRuns: 2 },
+            actions: [{ kind: "setVariable", name: "counter", op: "add", value: 1 }],
+          },
+        ],
+      },
+    },
+  });
+}
+
+describe("этап 17.5: скрипты миссий и правила победы/поражения", () => {
+  it("валидирует скрипты миссии (дубли id, неизвестные spawn/resource)", () => {
+    const base = makeSimModel();
+    const mission = base.missions.mission1!;
+    const rawWithScripts = (scripts: unknown[]) => ({
+      ...base,
+      missions: { ...base.missions, mission1: { ...mission, scripts } },
+    });
+    const withScripts = (scripts: unknown[]) => parseGameModel(rawWithScripts(scripts));
+    expect(
+      withScripts([
+        { id: "s1", trigger: { kind: "manual" }, actions: [{ kind: "setVariable", name: "x", value: 1 }] },
+      ]).missions.mission1!.scripts,
+    ).toEqual([
+      {
+        id: "s1",
+        trigger: { kind: "manual" },
+        actions: [{ kind: "setVariable", name: "x", op: "set", value: 1 }],
+      },
+    ]);
+    const duplicate = validateGameModel(
+      rawWithScripts([
+        { id: "s1", trigger: { kind: "manual" }, actions: [{ kind: "message", text: "a" }] },
+        { id: "s1", trigger: { kind: "manual" }, actions: [{ kind: "message", text: "b" }] },
+      ]),
+    );
+    expect(duplicate.success).toBe(false);
+    expect(!duplicate.success && duplicate.errors.join(" ")).toContain("duplicate script id 's1'");
+    const badSpawn = validateGameModel(
+      rawWithScripts([
+        { id: "s2", trigger: { kind: "manual" }, actions: [{ kind: "spawn", spawnId: "missing" }] },
+      ]),
+    );
+    expect(badSpawn.success).toBe(false);
+    expect(!badSpawn.success && badSpawn.errors.join(" ")).toContain("spawn 'missing'");
+    const badResource = validateGameModel(
+      rawWithScripts([
+        { id: "s3", trigger: { kind: "manual" }, actions: [{ kind: "collectResource", resource: "gold", amount: 1 }] },
+      ]),
+    );
+    expect(badResource.success).toBe(false);
+    expect(!badResource.success && badResource.errors.join(" ")).toContain("resource 'gold'");
+  });
+
+  it("исполняет time/condition/manual скрипты, repeat, setVariable/resource/message/spawn", () => {
+    const model = makeRulesModel();
+    const session = new OpenLogicSession(model, {
+      rules: "manual",
+      initialState: {
+        phase: "level",
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+    });
+    for (let i = 0; i < 6; i++) session.step(0);
+    let state = session.state;
+    expect(state.missionTimeMs).toBe(102);
+    expect(state.variables).toEqual({ missionMs: 60000, stage: 1 });
+    expect(state.resources.credits).toBe(520);
+    expect(state.collectedResources).toEqual({ credits: 25 });
+    expect(state.messages).toEqual(["Go", "spent"]);
+    expect(state.scripts).toEqual({
+      "s-time": { runs: 1, nextMs: 200 },
+      "s-cond": { runs: 1, nextMs: null },
+    });
+    expect(state.spawns).toEqual({ wave1: { waves: 1, nextMs: null } });
+    expect(state.entities.some((entity) => entity.type === "raider")).toBe(true);
+    expect(state.hud.lines).toContain("Msg: Go");
+    expect(state.hud.lines).toContain("Msg: spent");
+
+    expect(session.triggerScript("s-manual")).toBe(true);
+    expect(session.triggerScript("s-manual")).toBe(true);
+    expect(session.triggerScript("s-manual")).toBe(false);
+    expect(session.triggerScript("missing")).toBe(false);
+    expect(session.triggerScript("s-time")).toBe(false);
+    expect(session.state.variables.counter).toBe(2);
+
+    const notInLevel = new OpenLogicSession(model, {
+      rules: "manual",
+      initialState: { phase: "title" },
+    });
+    expect(notInLevel.triggerScript("s-manual")).toBe(false);
+    expect(notInLevel.state.variables.counter).toBeUndefined();
+
+    const initial = new OpenLogicSession(model, {
+      rules: "manual",
+      initialState: {
+        phase: "level",
+        variables: { stage: 1, extra: 2 },
+        collectedResources: { credits: 7 },
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+    });
+    expect(initial.state.variables).toEqual({ missionMs: 60000, stage: 1, extra: 2 });
+    expect(initial.state.collectedResources).toEqual({ credits: 7 });
+    initial.step(0);
+    expect(initial.state.collectedResources).toEqual({ credits: 7 });
+    expect(initial.state.variables.counter).toBeUndefined();
+
+    for (let i = 0; i < 6; i++) session.step(0);
+    state = session.state;
+    expect(state.missionTimeMs).toBe(204);
+    expect(state.resources.credits).toBe(545);
+    expect(state.collectedResources).toEqual({ credits: 50 });
+    expect(state.messages).toEqual(["Go", "spent", "Go"]);
+    expect(state.scripts["s-time"]).toEqual({ runs: 2, nextMs: null });
+    expect(state.scripts["s-cond"]).toEqual({ runs: 1, nextMs: null });
+    expect(state.spawns.wave1).toEqual({ waves: 2, nextMs: null });
+
+    // Сценарный отчёт сверяет variables/messages/scripts как часть состояния.
+    const report = runOpenLogicScenario(model, {
+      id: "scripts",
+      frames: 8,
+      rules: "manual",
+      initialState: {
+        phase: "level",
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+      checkpoints: [
+        {
+          frame: 7,
+          expected: {
+            phase: "level",
+            variables: { stage: 1 },
+            collectedResources: { credits: 25 },
+            messages: ["Go", "spent"],
+            scripts: {
+              "s-time": { runs: 1, nextMs: 200 },
+              "s-cond": { runs: 1, nextMs: null },
+            },
+          },
+        },
+      ],
+    });
+    expect(report.passed, JSON.stringify(report.checkpoints[0]!.mismatches)).toBe(true);
+  });
+
+  it("автоматически завершает миссию по victory/defeat правилам с приоритетом поражения", () => {
+    const base = makeSimModel();
+    const mission = base.missions.mission1!;
+    const model = parseGameModel({
+      ...base,
+      missions: {
+        ...base.missions,
+        mission1: {
+          ...mission,
+          victory: { mode: "all", conditions: [{ kind: "resourceAtLeast", resource: "credits", amount: 500 }] },
+          defeat: { mode: "any", conditions: [{ kind: "timeElapsed", ms: 0 }] },
+        },
+      },
+    });
+    const victoryModel = parseGameModel({
+      ...base,
+      missions: {
+        ...base.missions,
+        mission1: {
+          ...mission,
+          victory: { mode: "all", conditions: [{ kind: "resourceAtLeast", resource: "credits", amount: 500 }] },
+          defeat: { mode: "any", conditions: [{ kind: "timeElapsed", ms: 1_000_000 }] },
+        },
+      },
+    });
+    const victory = new OpenLogicSession(victoryModel, {
+      initialState: {
+        phase: "level",
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+    });
+    const event = victory.step(0);
+    expect(event.outcome).toBe("victory");
+    expect(victory.state.phase).toBe("victory");
+    const defeat = new OpenLogicSession(model, {
+      initialState: {
+        phase: "level",
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+    });
+    const defeatEvent = defeat.step(0);
+    expect(defeatEvent.outcome).toBe("defeat");
+    expect(defeat.state.phase).toBe("defeat");
+    // В ручном режиме правил фаза остаётся level.
+    const manual = new OpenLogicSession(victoryModel, {
+      rules: "manual",
+      initialState: {
+        phase: "level",
+        entities: [{ id: "hero", type: "infantry", cell: { x: 0, y: 0 } }],
+      },
+    });
+    manual.step(0);
+    expect(manual.state.phase).toBe("level");
+    // Скрипт finishMission завершает миссию в том же кадре.
+    const finishModel = parseGameModel({
+      ...base,
+      missions: {
+        ...base.missions,
+        mission1: {
+          ...mission,
+          victory: { mode: "all", conditions: [{ kind: "timeElapsed", ms: 1_000_000 }] },
+          defeat: { mode: "any", conditions: [{ kind: "timeElapsed", ms: 1_000_000 }] },
+          scripts: [
+            {
+              id: "finish",
+              trigger: { kind: "time", atMs: 0 },
+              actions: [
+                { kind: "message", text: "before" },
+                { kind: "finishMission", outcome: "victory" },
+                { kind: "message", text: "after" },
+              ],
+            },
+            {
+              id: "later",
+              trigger: { kind: "time", atMs: 0 },
+              actions: [{ kind: "message", text: "next-script" }],
+            },
+          ],
+        },
+      },
+    });
+    const finish = new OpenLogicSession(finishModel, { initialState: { phase: "level" } });
+    const finishEvent = finish.step(0);
+    expect(finishEvent.outcome).toBe("victory");
+    expect(finish.state.phase).toBe("victory");
+    expect(finish.state.messages).toEqual(["before"]);
+  });
+
+  it("Dune-конфиг задаёт сценарии правил dune-victory/dune-defeat и модель проходит их без оракула", () => {
+    const config = JSON.parse(fs.readFileSync(path.resolve("workspace/games-configs/dune.json"), "utf-8")) as {
+      remake: { openLogic?: unknown };
+    };
+    const openLogic = validateOpenLogicConfig(config.remake.openLogic);
+    const modelPath = path.resolve("workspace/extracted/dune/game-model/game_model.json");
+    if (!fs.existsSync(modelPath)) return;
+    const model = parseGameModelJson(fs.readFileSync(modelPath, "utf-8"));
+    for (const [id, phase] of [
+      ["dune-victory", "victory"],
+      ["dune-defeat", "defeat"],
+    ] as const) {
+      const scenario = openLogic.scenarios.find((candidate) => candidate.id === id);
+      expect(scenario).toBeDefined();
+      const report = runOpenLogicScenario(model, scenario!);
+      expect(report.passed, JSON.stringify(report.checkpoints.map((c) => c.mismatches))).toBe(true);
+      expect(report.checkpoints[0]!.state.phase).toBe(phase);
+    }
+  });
+});
+
+describe.skipIf(!runDuneOpenLogic || !fs.existsSync(DUNE_PATH) || !isOracleAvailable())(
+  "этап 17.5: Dune-правила — сверка с оракулом (локально, RUN_DUNE_OPEN_LOGIC=1)",
+  () => {
+    it(
+      "dune-victory и dune-defeat совпадают с эталоном по checkpoint и кадру",
+      async () => {
+        const config = JSON.parse(fs.readFileSync(path.resolve("workspace/games-configs/dune.json"), "utf-8")) as {
+          remake: { openLogic?: unknown };
+        };
+        const scenarios = validateOpenLogicConfig(config.remake.openLogic).scenarios;
+        const modelPath = path.resolve("workspace/extracted/dune/game-model/game_model.json");
+        const model = fs.existsSync(modelPath)
+          ? parseGameModelJson(fs.readFileSync(modelPath, "utf-8"))
+          : makeSimModel();
+        for (const id of ["dune-victory", "dune-defeat"]) {
+          const scenario = scenarios.find((candidate) => candidate.id === id)!;
+          const report = await verifyOpenLogicScenario({
+            rom: fs.readFileSync(DUNE_PATH),
+            model,
+            scenario,
+          });
+          expect(report.passed, `${id}: ${JSON.stringify(report.checkpoints[0])}`).toBe(true);
+          expect(report.checkpoints[0]!.frameCheck.compared).toBe(true);
+        }
+      },
+      120_000,
     );
   },
 );

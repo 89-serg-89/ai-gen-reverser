@@ -100,6 +100,10 @@
   `ScriptProcessorNode`; CSP `/remake/<game>/` включает `'wasm-unsafe-eval'` для WASM
   и `blob:` для AudioWorklet-модуля `attachBrowserAudioOutput`),
   `pumpNativeAudio(audio, output)` (забирает захваченный PCM HLE-железа и кладёт в очередь).
+- `packages/runtime/src/remake/function-dispatcher.ts` (17.5) — диспетчер функций
+  `native/open/override`: `createFunctionDispatcher(plan, { handlers, nativeProvider? })`;
+  `native` доступен только в `local-oracle` (локальный оракул точного ядра), в
+  `published-remake` — только `open`/`override` (`knowledge/function-dispatch.md`).
 - `packages/runtime/src/remake/main.ts`:
   - `?mode=fidelity|remake` (и `?fidelity=1`) выбирает стартовый режим; по умолчанию
     `remake`; кнопка `#mode-button` в `index.html` переключает режимы на лету

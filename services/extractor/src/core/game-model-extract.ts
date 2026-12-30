@@ -1074,6 +1074,7 @@ function extractMissions(
         ],
       },
       spawns: [],
+      scripts: [],
     };
     const evidence: GameModelExtractionEvidence[] = [
       { kind: "config", ref: "remake.gameModel.missions", detail: "no mission plan configured" },
@@ -1242,6 +1243,7 @@ function extractMissions(
           ],
         },
         spawns: [],
+        scripts: [],
       };
       missionReports.push({
         id: missionId,

@@ -61,6 +61,7 @@
   - остальные функции ядра добавляются как `implementation: "native"` с уникальными `id`/`key` (ID функции ядра, иначе `function:0x...`), отсортированными адресами;
   - `resolveBasePackFunctionMap(pack)` возвращает массив `{ id, key, name, address, endAddress?, implementation, openLogicId?, openLogicAsset?, coreImplementation?, coreArtifact? }`, отсортированный по адресу и ID.
 - `openLogic.functions[]` остаётся для открытых функций; при отсутствии `exact-core.json` (старые извлечения/синтетическая фикстура) Base Pack строится как раньше (`core.mode: "none"`).
+- Этап 17.5: политика диспетчера `native/open/override` вынесена в `resolveFunctionDispatchPlan` (`function-dispatch` v1, `knowledge/function-dispatch.md`): `native` — только локальный оракул (`local-oracle`), в публикуемой `remake-project`-сборке все игровые функции обязаны быть `open` (override — только поверх open), `native`/`unresolved` отклоняют сборку.
 
 ## CLI-поток
 

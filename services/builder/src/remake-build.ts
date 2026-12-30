@@ -24,6 +24,11 @@ import {
   type LegalBuildDeclaration,
   type LegalBuildPublication,
 } from "@ai-gen-reverser/contracts/legal-contour.js";
+import {
+  resolveFunctionDispatchPlan,
+  type FunctionDispatchMode,
+  type FunctionDispatchSummary,
+} from "@ai-gen-reverser/contracts/function-dispatch.js";
 import { getWorkspaceRoot, isInside, resolveRealPath } from "@ai-gen-reverser/contracts/node/path-guard.js";
 
 /** Этап 12.5: бюджеты размера статической web-сборки (например, `remake/web/`). */
@@ -141,6 +146,13 @@ export interface RemakeWebBuildManifest {
   budgets: RemakeWebBudgetReport;
   /** Этап 15.4: правовой контур сборки (local-only / remake-project / own-rom-build). */
   legal: LegalBuildDeclaration;
+  /** Этап 17.5: диспетчер функций (native/open/override) и политика сборки. */
+  functionDispatch: {
+    mode: FunctionDispatchMode;
+    ok: boolean;
+    summary: FunctionDispatchSummary;
+    violations: string[];
+  };
   warnings: string[];
 }
 
@@ -401,6 +413,20 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
     throw new Error(`Legal contour violation: ${legalEvaluation.violations.join("; ")}`);
   }
   const legal = validateLegalBuildDeclaration(legalEvaluation.declaration);
+  // Этап 17.5: в публикуемой remake-сборке все игровые функции — open (override поверх open);
+  // exact-core/native допустим только локально (local-build/own-rom-build, локальный оракул).
+  const dispatchMode: FunctionDispatchMode =
+    publication === "remake-project" ? "published-remake" : "local-oracle";
+  const dispatchPlan = resolveFunctionDispatchPlan(exported.basePack, {
+    mode: dispatchMode,
+    overrides: pack.overrides ?? [],
+  });
+  if (publication === "remake-project" && dispatchPlan.violations.length > 0) {
+    throw new Error(`Function dispatch violation: ${dispatchPlan.violations.join("; ")}`);
+  }
+  for (const violation of dispatchPlan.violations) {
+    warnings.push(`Function dispatch: ${violation}`);
+  }
   const bundle = { pack, assets: { ...collected.assets, ...baseCore.assets } };
   const runtimeCode = await bundleRemakeRuntime(bundle);
 
@@ -471,6 +497,12 @@ export async function buildRemakeWeb(options: RemakeBuildOptions = {}): Promise<
     },
     budgets: budgetReport,
     legal,
+    functionDispatch: {
+      mode: dispatchMode,
+      ok: dispatchPlan.ok,
+      summary: dispatchPlan.summary,
+      violations: dispatchPlan.violations,
+    },
     warnings,
   };
   const manifestBuffer = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");

@@ -555,6 +555,71 @@ export const gameModelOutcomeSchema = z
   .strict();
 export type GameModelOutcome = z.output<typeof gameModelOutcomeSchema>;
 
+export const GAME_MODEL_MAX_MISSION_SCRIPTS = 64;
+export const GAME_MODEL_MAX_SCRIPT_ACTIONS = 16;
+
+/** Действие скрипта миссии: переменная, ресурс/сбор, спавн волны, сообщение или конец миссии. */
+export const gameModelScriptActionSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("setVariable"),
+      name: identifierSchema,
+      op: z.enum(["set", "add", "sub"]).default("set"),
+      value: finiteNumberSchema.min(-1_000_000_000).max(1_000_000_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("addResource"),
+      resource: identifierSchema,
+      amount: z.number().int().min(-1_000_000_000).max(1_000_000_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("collectResource"),
+      resource: identifierSchema,
+      amount: z.number().int().min(1).max(1_000_000_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("spawn"),
+      spawnId: identifierSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("message"),
+      text: z.string().min(1).max(256),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("finishMission"),
+      outcome: z.enum(["victory", "defeat"]),
+    })
+    .strict(),
+]);
+export type GameModelScriptAction = z.output<typeof gameModelScriptActionSchema>;
+
+/** Скрипт миссии 17.5: триггер (time/condition/manual), опциональный повтор и действия. */
+export const gameModelMissionScriptSchema = z
+  .object({
+    id: identifierSchema,
+    trigger: gameModelSpawnTriggerSchema,
+    repeat: z
+      .object({
+        everyMs: z.number().int().min(1).max(10_000_000),
+        maxRuns: z.number().int().min(1).max(1000),
+      })
+      .strict()
+      .optional(),
+    actions: z.array(gameModelScriptActionSchema).min(1).max(GAME_MODEL_MAX_SCRIPT_ACTIONS),
+  })
+  .strict();
+export type GameModelMissionScript = z.output<typeof gameModelMissionScriptSchema>;
+
 /** Кооперация сцен: какие сцены пака обслуживают фазы модели/миссии. */
 export const gameModelSceneCooperationSchema = z
   .object({
@@ -581,6 +646,8 @@ export const gameModelMissionSchema = z
     victory: gameModelOutcomeSchema,
     defeat: gameModelOutcomeSchema,
     spawns: z.array(gameModelSpawnSchema).max(64).default([]),
+    /** Этап 17.5: скрипты миссии (триггеры времени/условий/ручные и действия). */
+    scripts: z.array(gameModelMissionScriptSchema).max(GAME_MODEL_MAX_MISSION_SCRIPTS).default([]),
     scenes: gameModelSceneCooperationSchema.optional(),
   })
   .strict();
@@ -933,6 +1000,35 @@ export const gameModelSchema = z
           placementPositionValid(entry, map, entryPath);
         });
       });
+
+      const scriptIds = new Set<string>();
+      mission.scripts.forEach((script, index) => {
+        const path = ["missions", missionId, "scripts", index];
+        if (scriptIds.has(script.id)) {
+          add([...path, "id"], `duplicate script id '${script.id}'`);
+        }
+        scriptIds.add(script.id);
+        if (script.trigger.kind === "condition") {
+          visitCondition(script.trigger.condition, [...path, "trigger", "condition"], outcomeInfo, 0, {
+            nodes: 0,
+          });
+        }
+        script.actions.forEach((action, actionIndex) => {
+          const actionPath = [...path, "actions", actionIndex];
+          if (action.kind === "spawn" && !spawnIds.has(action.spawnId)) {
+            add([...actionPath, "spawnId"], `spawn '${action.spawnId}' is not declared in mission spawns`);
+          }
+          if (
+            (action.kind === "addResource" || action.kind === "collectResource") &&
+            !resourceIds.has(action.resource)
+          ) {
+            add(
+              [...actionPath, "resource"],
+              `resource '${action.resource}' is not declared in resources`,
+            );
+          }
+        });
+      });
     }
   });
 
@@ -1021,6 +1117,17 @@ function preflightGameModel(input: unknown): string[] {
           inspectCondition(
             spawn.trigger.condition,
             `missions.${missionId}.spawns[${index}].trigger.condition`,
+          );
+        }
+      });
+    }
+    if (Array.isArray(mission.scripts)) {
+      mission.scripts.forEach((script, index) => {
+        if (!isPlainRecord(script) || !isPlainRecord(script.trigger)) return;
+        if (script.trigger.kind === "condition") {
+          inspectCondition(
+            script.trigger.condition,
+            `missions.${missionId}.scripts[${index}].trigger.condition`,
           );
         }
       });

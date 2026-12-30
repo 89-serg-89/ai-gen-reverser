@@ -63,3 +63,4 @@ export * from "./remake-audio.js";
 export * from "./game-model.js";
 export * from "./game-model-extraction.js";
 export * from "./open-logic.js";
+export * from "./function-dispatch.js";

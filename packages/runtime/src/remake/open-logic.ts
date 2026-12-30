@@ -4,20 +4,27 @@
 // Переиспользует контракт game-model (условия/цели) и input (биты кнопок).
 
 import {
+  evaluateGameModelMission,
   evaluateGameModelObjectives,
   evaluateGameModelSpawnTrigger,
   type GameModel,
   type GameModelEntitySnapshot,
   type GameModelMission,
+  type GameModelMissionScript,
   type GameModelPlacement,
+  type GameModelScriptAction,
   type GameModelSpawn,
 } from "@ai-gen-reverser/contracts/game-model.js";
 import {
   OPEN_LOGIC_FORMAT,
   OPEN_LOGIC_MAX_COOLDOWN_MS,
   OPEN_LOGIC_MAX_ENTITIES,
+  OPEN_LOGIC_MAX_MESSAGES,
+  OPEN_LOGIC_MAX_MISSION_SCRIPTS,
   OPEN_LOGIC_MAX_NEXT_SPAWN_MS,
   OPEN_LOGIC_MAX_PRODUCTION,
+  OPEN_LOGIC_MAX_VARIABLE_VALUE,
+  OPEN_LOGIC_MAX_VARIABLES,
   OPEN_LOGIC_SCHEMA_VERSION,
   validateOpenLogicInitialState,
   validateOpenLogicOrder,
@@ -38,6 +45,7 @@ import {
   type OpenLogicProductionEntry,
   type OpenLogicReport,
   type OpenLogicScenarioConfig,
+  type OpenLogicScriptState,
   type OpenLogicSpawnState,
   type OpenLogicState,
   type OpenLogicStateExpectation,
@@ -280,6 +288,36 @@ export const OPEN_LOGIC_FUNCTIONS: readonly OpenLogicFunctionDescriptor[] = [
     signature: "session.orderSelected(kind, target?): boolean",
     description: "Приказ выбранной сущности (move/attack в цель или hold/stop).",
   },
+  {
+    id: "open:step-mission-scripts",
+    name: "OpenLogicSession.stepMissionScripts",
+    subsystem: "mission-scripts",
+    signature: "session.stepMissionScripts(mission): void",
+    description:
+      "Скрипты миссии (time/condition/manual, repeat) исполняют setVariable/addResource/collectResource/spawn/message/finishMission.",
+  },
+  {
+    id: "open:trigger-script",
+    name: "OpenLogicSession.triggerScript",
+    subsystem: "mission-scripts",
+    signature: "session.triggerScript(scriptId): boolean",
+    description: "Ручной запуск скрипта миссии (trigger.kind === manual) с учётом repeat.maxRuns.",
+  },
+  {
+    id: "open:evaluate-mission-rules",
+    name: "evaluateGameModelMission",
+    subsystem: "mission-scripts",
+    signature: "session-level rules → phase victory/defeat (defeat priority)",
+    description:
+      "Автоматическая оценка целей и правил mission.victory/defeat в фазе level (приоритет поражения).",
+  },
+  {
+    id: "open:finish-mission",
+    name: "OpenLogicSession.finishMission",
+    subsystem: "mission-scripts",
+    signature: "session.finishMission(outcome: victory | defeat): void",
+    description: "Явное завершение миссии из скрипта/правил (переход level/pause → victory/defeat).",
+  },
 ];
 
 const DEFAULT_VIEWPORT = { width: 320, height: 224 };
@@ -306,6 +344,7 @@ export interface OpenMissionSelection {
 
 export interface OpenLogicSessionOptions {
   viewport?: OpenViewport;
+  rules?: "auto" | "manual";
   initialState?: OpenLogicScenarioConfig["initialState"];
 }
 
@@ -316,6 +355,8 @@ export interface OpenLogicStepEvents {
   sfx?: "select" | "confirm" | "cancel" | "move";
   combat?: boolean;
   production?: boolean;
+  /** Миссия завершена правилами/скриптом в этом кадре. */
+  outcome?: "victory" | "defeat";
 }
 
 export interface OpenLogicSessionSnapshot {
@@ -331,6 +372,30 @@ function clamp(value: number, min: number, max: number): number {
 function wrapIndex(index: number, count: number): number {
   if (count <= 0) return 0;
   return ((index % count) + count) % count;
+}
+
+function ownNumber(record: Record<string, number>, key: string): number {
+  return Object.hasOwn(record, key) ? record[key]! : 0;
+}
+
+function setOwnNumber(record: Record<string, number>, key: string, value: number): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function copyNumberRecord(record: Record<string, number>): Record<string, number> {
+  const copy: Record<string, number> = {};
+  for (const key of Object.keys(record)) setOwnNumber(copy, key, record[key]!);
+  return copy;
+}
+
+function clampVariableValue(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(OPEN_LOGIC_MAX_VARIABLE_VALUE, Math.max(-OPEN_LOGIC_MAX_VARIABLE_VALUE, value));
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -592,10 +657,12 @@ export function buildOpenHud(
     missionIndex: number;
     selectedEntityId: string | null;
     resources: Record<string, number>;
+    variables?: Record<string, number>;
     missionTimeMs: number;
     entities: readonly OpenLogicEntity[];
     cursor: OpenLogicPoint;
     collectedResources?: Record<string, number>;
+    messages?: readonly string[];
   },
 ): OpenLogicHud {
   const title = truncate(model.game, 160);
@@ -630,7 +697,7 @@ export function buildOpenHud(
     }));
     const statuses = evaluateGameModelObjectives(model, mission, {
       elapsedMs: selection.missionTimeMs,
-      variables: mission.variables,
+      variables: selection.variables ?? mission.variables,
       resources: selection.resources,
       collectedResources: selection.collectedResources ?? {},
       entities: snapshots,
@@ -654,6 +721,9 @@ export function buildOpenHud(
   for (const objective of objectives.slice(0, 8)) {
     const mark = objective.status === "complete" ? "[x]" : objective.status === "failed" ? "[!]" : "[ ]";
     lines.push(truncate(`${mark} ${objective.title ?? objective.id}`, 256));
+  }
+  for (const message of (selection.messages ?? []).slice(-4)) {
+    lines.push(truncate(`Msg: ${message}`, 256));
   }
   if (phase === "level" || phase === "pause") {
     lines.push(`Time: ${Math.floor(selection.missionTimeMs / 1000)}s`);
@@ -699,6 +769,7 @@ function initialStateForMission(
   selection: { optionIndex: number; missionIndex: number },
   map: GameModel["maps"][string] | undefined,
   resources: Record<string, number>,
+  variables: Record<string, number>,
   entities: OpenLogicEntity[],
 ): OpenLogicState {
   const mission = missionId !== null && Object.hasOwn(model.missions, missionId) ? model.missions[missionId] : undefined;
@@ -726,15 +797,20 @@ function initialStateForMission(
       missionIndex: selection.missionIndex,
       selectedEntityId: null,
       resources,
+      variables,
       missionTimeMs: 0,
       entities,
       cursor,
       collectedResources: {},
+      messages: [],
     }),
     entities: entities.map((entity) => toStateEntity(entity)),
     production: [],
     spawns: {},
     collectedResources: {},
+    variables,
+    messages: [],
+    scripts: {},
   };
 }
 
@@ -742,6 +818,7 @@ function initialStateForMission(
 export class OpenLogicSession {
   readonly model: GameModel;
   readonly viewport: OpenViewport;
+  private readonly rulesMode: "auto" | "manual";
   private current: OpenLogicState;
   private currentEntities: OpenLogicEntity[] = [];
   private previousInputMask = 0;
@@ -762,6 +839,7 @@ export class OpenLogicSession {
   constructor(model: GameModel, options: OpenLogicSessionOptions = {}) {
     this.model = model;
     this.viewport = validateOpenLogicViewport(options.viewport ?? DEFAULT_VIEWPORT);
+    this.rulesMode = options.rules === "manual" ? "manual" : "auto";
     const initial =
       options.initialState !== undefined
         ? validateOpenLogicInitialState(options.initialState)
@@ -784,6 +862,18 @@ export class OpenLogicSession {
         if (Object.hasOwn(model.resources, id)) resources[id] = value;
       }
     }
+    const variables = copyNumberRecord(mission?.variables ?? {});
+    if (initial.variables) {
+      for (const [id, value] of Object.entries(initial.variables)) {
+        if (
+          !Object.hasOwn(variables, id) &&
+          Object.keys(variables).length >= OPEN_LOGIC_MAX_VARIABLES
+        ) {
+          continue;
+        }
+        setOwnNumber(variables, id, value);
+      }
+    }
     const entities =
       initial.entities !== undefined
         ? this.buildInitialEntities(initial.entities, map)
@@ -797,8 +887,12 @@ export class OpenLogicSession {
       },
       map,
       resources,
+      variables,
       entities,
     );
+    if (initial.collectedResources !== undefined) {
+      state.collectedResources = { ...initial.collectedResources };
+    }
     if (initial.phase !== undefined) state.phase = initial.phase;
     if (initial.cursor !== undefined) {
       state.cursor = moveOpenCursor(
@@ -956,10 +1050,14 @@ export class OpenLogicSession {
     this.current.optionIndex = selection?.optionIndex ?? 0;
     this.current.missionIndex = selection?.missionIndex ?? 0;
     this.current.missionId = selection?.missionId ?? null;
-    this.currentEntities = buildMissionEntities(this.model, this.currentMission());
+    const mission = this.currentMission();
+    this.currentEntities = buildMissionEntities(this.model, mission);
     this.current.production = [];
     this.current.spawns = {};
     this.current.collectedResources = {};
+    this.current.variables = copyNumberRecord(mission?.variables ?? {});
+    this.current.messages = [];
+    this.current.scripts = {};
     this.pathCache.clear();
     this.incomeAccumulators.clear();
     this.levelFrame = 0;
@@ -998,10 +1096,12 @@ export class OpenLogicSession {
         missionIndex: this.current.missionIndex,
         selectedEntityId: this.current.selectedEntityId,
         resources: this.current.resources,
+        variables: this.current.variables,
         missionTimeMs: this.current.missionTimeMs,
         entities: this.currentEntities,
         cursor: this.current.cursor,
         collectedResources: this.current.collectedResources,
+        messages: this.current.messages,
       },
     );
     const selected =
@@ -1352,9 +1452,10 @@ export class OpenLogicSession {
     collectedResources: Record<string, number>;
     entities: GameModelEntitySnapshot[];
   } {
+    void mission;
     return {
       elapsedMs: this.current.missionTimeMs,
-      variables: mission.variables,
+      variables: this.current.variables,
       resources: this.current.resources,
       collectedResources: this.current.collectedResources,
       entities: this.currentEntities.map((entity) => ({
@@ -1403,7 +1504,12 @@ export class OpenLogicSession {
       } else {
         entry.nextMs = null;
       }
-      this.current.spawns[spawn.id] = entry;
+      Object.defineProperty(this.current.spawns, spawn.id, {
+        value: entry,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
       this.spawnWave(spawn);
       changed = true;
     }
@@ -1655,6 +1761,138 @@ export class OpenLogicSession {
     return attackedAny;
   }
 
+  private storageLimit(resource: string): number | undefined {
+    const baseMax = Object.hasOwn(this.model.resources, resource)
+      ? this.model.resources[resource]!.max
+      : undefined;
+    if (baseMax === undefined) return undefined;
+    const bonus = computeOpenStorageBonus(this.model, this.currentEntities);
+    const storage = Object.hasOwn(bonus, resource) ? bonus[resource]! : 0;
+    return Math.min(1_000_000_000, baseMax + Math.max(0, storage));
+  }
+
+  private adjustResource(resource: string, amount: number): void {
+    if (!Object.hasOwn(this.model.resources, resource) || amount === 0) return;
+    const current = ownNumber(this.current.resources, resource);
+    let next = Math.max(-1_000_000_000, Math.min(1_000_000_000, current + amount));
+    if (amount > 0) {
+      const max = this.storageLimit(resource);
+      if (max !== undefined) next = Math.min(max, next);
+    }
+    setOwnNumber(this.current.resources, resource, next);
+  }
+
+  private applyScriptAction(action: GameModelScriptAction): boolean {
+    switch (action.kind) {
+      case "setVariable": {
+        const exists = Object.hasOwn(this.current.variables, action.name);
+        if (!exists && Object.keys(this.current.variables).length >= OPEN_LOGIC_MAX_VARIABLES) {
+          return false;
+        }
+        const current = ownNumber(this.current.variables, action.name);
+        const next =
+          action.op === "set"
+            ? action.value
+            : action.op === "add"
+              ? current + action.value
+              : current - action.value;
+        setOwnNumber(this.current.variables, action.name, clampVariableValue(next));
+        return true;
+      }
+      case "addResource":
+        this.adjustResource(action.resource, action.amount);
+        return true;
+      case "collectResource": {
+        if (!Object.hasOwn(this.model.resources, action.resource)) return false;
+        const current = ownNumber(this.current.collectedResources, action.resource);
+        const next = Math.max(0, Math.min(1_000_000_000, current + action.amount));
+        setOwnNumber(this.current.collectedResources, action.resource, next);
+        this.adjustResource(action.resource, action.amount);
+        return true;
+      }
+      case "spawn":
+        return this.triggerSpawnInternal(action.spawnId);
+      case "message": {
+        this.current.messages.push(truncate(action.text, 256));
+        while (this.current.messages.length > OPEN_LOGIC_MAX_MESSAGES) {
+          this.current.messages.shift();
+        }
+        return true;
+      }
+      case "finishMission": {
+        if (this.current.phase !== "level" && this.current.phase !== "pause") return false;
+        this.current.phase = action.outcome;
+        return true;
+      }
+    }
+  }
+
+  private runScriptActions(script: GameModelMissionScript): void {
+    for (const action of script.actions) {
+      this.applyScriptAction(action);
+      if (this.current.phase === "victory" || this.current.phase === "defeat") break;
+    }
+  }
+
+  private stepMissionScripts(mission: GameModelMission): void {
+    if (mission.scripts.length === 0) return;
+    for (const script of mission.scripts) {
+      if (this.current.phase !== "level") return;
+      const maxRuns = script.repeat?.maxRuns ?? 1;
+      const entry: OpenLogicScriptState = Object.hasOwn(this.current.scripts, script.id)
+        ? { ...this.current.scripts[script.id]! }
+        : { runs: 0, nextMs: null };
+      if (entry.runs >= maxRuns) continue;
+      let ready = false;
+      if (script.trigger.kind !== "manual") {
+        if (entry.runs === 0) {
+          // Контекст пересобирается на каждый скрипт: условия видят действия предыдущих скриптов кадра.
+          const context = this.spawnContext(mission);
+          ready = evaluateGameModelSpawnTrigger(script.trigger, context, this.model, mission);
+        } else if (
+          script.repeat &&
+          entry.nextMs !== null &&
+          this.current.missionTimeMs >= entry.nextMs
+        ) {
+          ready = true;
+        }
+      }
+      if (!ready) continue;
+      entry.runs += 1;
+      if (script.repeat && entry.runs < maxRuns) {
+        const base =
+          entry.runs === 1
+            ? script.trigger.kind === "time"
+              ? script.trigger.atMs
+              : this.current.missionTimeMs
+            : (entry.nextMs ?? this.current.missionTimeMs);
+        entry.nextMs = Math.min(
+          OPEN_LOGIC_MAX_NEXT_SPAWN_MS,
+          Math.max(0, Math.round(base + script.repeat.everyMs)),
+        );
+      } else {
+        entry.nextMs = null;
+      }
+      Object.defineProperty(this.current.scripts, script.id, {
+        value: entry,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      this.runScriptActions(script);
+    }
+  }
+
+  private evaluateMissionRules(mission: GameModelMission): void {
+    if (this.rulesMode !== "auto" || this.current.phase !== "level") return;
+    const missionId = this.current.missionId;
+    if (missionId === null || !Object.hasOwn(this.model.missions, missionId)) return;
+    const evaluation = evaluateGameModelMission(this.model, missionId, this.spawnContext(mission));
+    if (evaluation.status === "victory" || evaluation.status === "defeat") {
+      this.current.phase = evaluation.status;
+    }
+  }
+
   private stepSimulationFrame(): { combat: boolean; production: boolean } {
     const dtMs = OPEN_LOGIC_FRAME_MS;
     const mission = this.currentMission();
@@ -1672,6 +1910,10 @@ export class OpenLogicSession {
     if ((this.levelFrame - 1) % OPEN_LOGIC_AI_INTERVAL_FRAMES === 0) this.stepAi();
     this.stepMovement(dtMs);
     const combat = this.stepCombat(dtMs);
+    if (mission) {
+      this.stepMissionScripts(mission);
+      this.evaluateMissionRules(mission);
+    }
     return { combat, production };
   }
 
@@ -1822,6 +2064,11 @@ export class OpenLogicSession {
       }
     }
     this.refreshDerived();
+    const outcome =
+      (current.phase === "victory" || current.phase === "defeat") &&
+      beforePhase !== current.phase
+        ? current.phase
+        : undefined;
     return {
       phaseChanged: beforePhase !== current.phase,
       missionChanged: beforeMission !== current.missionId,
@@ -1829,11 +2076,11 @@ export class OpenLogicSession {
       ...(sfx !== undefined ? { sfx } : {}),
       ...(combat ? { combat: true } : {}),
       ...(production ? { production: true } : {}),
+      ...(outcome !== undefined ? { outcome } : {}),
     };
   }
 
-  /** Ручной запуск волны спавна (trigger.kind === "manual") и повторных волн. */
-  triggerSpawn(spawnId: string): boolean {
+  private triggerSpawnInternal(spawnId: string): boolean {
     const mission = this.currentMission();
     if (!mission) return false;
     const spawn = mission.spawns.find((candidate) => candidate.id === spawnId);
@@ -1846,8 +2093,44 @@ export class OpenLogicSession {
     entry.waves += 1;
     // Ручные волны не ставятся на таймер: каждая следующая — отдельный triggerSpawn.
     entry.nextMs = null;
-    this.current.spawns[spawn.id] = entry;
+    Object.defineProperty(this.current.spawns, spawn.id, {
+      value: entry,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
     this.spawnWave(spawn);
+    return true;
+  }
+
+  /** Ручной запуск волны спавна (trigger.kind === "manual") и повторных волн. */
+  triggerSpawn(spawnId: string): boolean {
+    if (!this.triggerSpawnInternal(spawnId)) return false;
+    this.refreshDerived();
+    return true;
+  }
+
+  /** Ручной запуск manual-скрипта миссии в фазах level/pause; каждая волна — отдельный вызов. */
+  triggerScript(scriptId: string): boolean {
+    if (this.current.phase !== "level" && this.current.phase !== "pause") return false;
+    const mission = this.currentMission();
+    if (!mission) return false;
+    const script = mission.scripts.find((candidate) => candidate.id === scriptId);
+    if (!script || script.trigger.kind !== "manual") return false;
+    const maxRuns = script.repeat?.maxRuns ?? 1;
+    const entry: OpenLogicScriptState = Object.hasOwn(this.current.scripts, script.id)
+      ? { ...this.current.scripts[script.id]! }
+      : { runs: 0, nextMs: null };
+    if (entry.runs >= maxRuns) return false;
+    entry.runs += 1;
+    entry.nextMs = null;
+    Object.defineProperty(this.current.scripts, script.id, {
+      value: entry,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    this.runScriptActions(script);
     this.refreshDerived();
     return true;
   }
@@ -1881,6 +2164,11 @@ function structuredCloneState(state: OpenLogicState): OpenLogicState {
       Object.entries(state.spawns).map(([id, entry]) => [id, { ...entry }]),
     ),
     collectedResources: { ...state.collectedResources },
+    variables: { ...state.variables },
+    messages: [...state.messages],
+    scripts: Object.fromEntries(
+      Object.entries(state.scripts).map(([id, entry]) => [id, { ...entry }]),
+    ),
   });
 }
 
@@ -1981,6 +2269,16 @@ export function evaluateOpenStateExpectation(
       compareValue(`collectedResources.${id}`, value, actual, mismatches);
     }
   }
+  if (expected.variables !== undefined) {
+    for (const [id, value] of Object.entries(expected.variables)) {
+      const actual = Object.hasOwn(state.variables, id) ? state.variables[id] : undefined;
+      compareValue(`variables.${id}`, value, actual, mismatches);
+    }
+  }
+  if (expected.messages !== undefined)
+    compareValue("messages", expected.messages, state.messages, mismatches);
+  if (expected.scripts !== undefined)
+    compareValue("scripts", expected.scripts, state.scripts, mismatches);
   return mismatches.slice(0, 64);
 }
 
@@ -2048,6 +2346,7 @@ export function runOpenLogicScenario(
   const scenario = validateOpenLogicScenario(scenarioInput);
   const session = new OpenLogicSession(model, {
     viewport: scenario.viewport,
+    rules: scenario.rules,
     ...(scenario.initialState !== undefined ? { initialState: scenario.initialState } : {}),
   });
   const warnings: string[] = [];

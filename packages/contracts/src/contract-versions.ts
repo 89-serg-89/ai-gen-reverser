@@ -34,6 +34,7 @@ import {
   GAME_MODEL_EXTRACTION_SCHEMA_VERSION,
 } from "./game-model-extraction.js";
 import { OPEN_LOGIC_FORMAT, OPEN_LOGIC_SCHEMA_VERSION } from "./open-logic.js";
+import { FUNCTION_DISPATCH_FORMAT, FUNCTION_DISPATCH_SCHEMA_VERSION } from "./function-dispatch.js";
 import {
   SEMANTIC_COVERAGE_FORMAT,
   SEMANTIC_COVERAGE_SCHEMA_VERSION,
@@ -343,7 +344,17 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     supportedVersions: [OPEN_LOGIC_SCHEMA_VERSION],
     pathHints: ["open_logic.json", "open-logic.json"],
     description:
-      "Отчёт скриптовой сверки открытых функций 17.3–17.4 (поток/ввод/камера/HUD, движение/бой/экономика/ИИ; состояние/кадры, `open-logic` v1)",
+      "Отчёт скриптовой сверки открытых функций 17.3–17.5 (поток/ввод/камера/HUD, движение/бой/экономика/ИИ, скрипты миссий и правила победы/поражения; состояние/кадры, `open-logic` v1)",
+  },
+  {
+    id: "function-dispatch",
+    kind: "report",
+    format: FUNCTION_DISPATCH_FORMAT,
+    currentVersion: FUNCTION_DISPATCH_SCHEMA_VERSION,
+    supportedVersions: [FUNCTION_DISPATCH_SCHEMA_VERSION],
+    pathHints: ["function-dispatch.json"],
+    description:
+      "Карта диспетчера функций native/open/override и политика публикуемой remake-сборки (`function-dispatch` v1)",
   },
   // Документы, объявленные в Extractor (диагностические/трассовые форматы).
   {

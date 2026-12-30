@@ -1,8 +1,10 @@
-# Открытые функции 17.3–17.4: поток/ввод/камера/HUD и движение/бой/экономика/ИИ
+# Открытые функции 17.3–17.5: поток/ввод/камера/HUD, движение/бой/экономика/ИИ и скрипты миссий
 
 Читаемые открытые функции поверх `game-model` (без ветвлений по id игры):
 - **17.3** — поток меню/миссий, ввод и выделение, камера/карта, HUD;
-- **17.4** — движение и приказы, бой, экономика и постройка, ИИ противника и волны спавна.
+- **17.4** — движение и приказы, бой, экономика и постройка, ИИ противника и волны спавна;
+- **17.5** — скрипты миссий, правила победы/поражения; диспетчер `native/open/override`
+  описан в [function-dispatch.md](function-dispatch.md).
 
 Контракт — `packages/contracts/src/open-logic.ts` (браузерно-безопасен, только zod),
 реализация — `packages/runtime/src/remake/open-logic.ts` + чистые функции
@@ -12,9 +14,9 @@
 
 ## Открытые функции
 
-`OPEN_LOGIC_FUNCTIONS` — каталог функций по восьми подсистемам (`menu-flow`,
+`OPEN_LOGIC_FUNCTIONS` — каталог функций по девяти подсистемам (`menu-flow`,
 `input-selection`, `camera-map`, `hud`, `movement-orders`, `combat`,
-`economy-build`, `enemy-ai`).
+`economy-build`, `enemy-ai`, `mission-scripts`).
 
 ### 17.3: поток, ввод, камера, HUD
 
@@ -27,7 +29,7 @@
   подтверждение — `A`/`Start`/`C` (Dune использует `C`), отмена — `B`; в `select`
   `left/right` меняют дом, `up/down` — миссию внутри дома; на `level` `Start` — пауза;
   кнопки срабатывают по фронту нажатия (`mask & ~prevMask`), удержание не повторяет
-  переход. `finishMission(outcome)` завершает миссию (правила победы/поражения — 17.5).
+  переход. `finishMission(outcome)` и автоматические правила победы/поражения — 17.5.
 - **Ввод и выделение (`input-selection`).** Курсор — клетка карты в пиксельных
   координатах (`cursor.x/y = cell * cellWidth/Height`), `moveOpenCursor` двигает его
   на клетку и ограничивает картой, `selectOpenEntityAt` выбирает живую сущность под
@@ -108,7 +110,7 @@
     buildTimeMs }`; за каждый кадр `level` прогресс растёт на `round(1000/60)` мс,
     при завершении создаётся сущность с `built: true` (учитывается условием
     `entitiesBuilt`) рядом с производителем; гибель производителя отменяет его
-    очередь. `collectedResources` пока не пополняется (сбор/скрипты — 17.5).
+    очередь. `collectedResources` пополняется скриптами `collectResource` (17.5).
 - **ИИ противника и спавн (`enemy-ai`).**
   - `planOpenEnemyAi(entity, entities, model)` — для живого enemy-юнита со скоростью
     > 0 выбирает ближайшую живую сущность игрока (`attack targetId`), иначе `hold`;
@@ -126,10 +128,39 @@
     `built: false` и стабильными id `<type>_spawn_<N>`; прогресс хранится в
     `state.spawns[spawnId] = { waves, nextMs }`. `delayMs` записей спавна пока не
     моделируется (TD-142).
-- **Порядок шага уровня `level` (1/60 с):** приращение `missionTimeMs`
-  (`round(prev + 1000/60)`), доход → производство → спавн волн → ИИ (каждые 30
-  кадров) → движение → бой → HUD/камера. В `title/menu/select/briefing/pause/
-  victory/defeat` симуляция не идёт. `Start` на `level` — пауза без тика.
+- **Скрипты миссий и правила победы/поражения (`mission-scripts`, 17.5).**
+  - Скрипты миссии (`mission.scripts[]` из `game-model`, см. `knowledge/game-model.md`)
+    исполняются каждый кадр `level` в порядке объявления: для `time`/`condition`-триггера
+    первая волна срабатывает по `evaluateGameModelSpawnTrigger` с контекстом `{ elapsedMs,
+    variables, resources, collectedResources, entities }`; `repeat { everyMs, maxRuns }`
+    планирует `nextMs` (ограничен `10 000 000 000` мс), `manual` в `step` не запускается —
+    только `OpenLogicSession.triggerScript(scriptId)` в фазах `level`/`pause` и только для
+    `trigger.kind === "manual"` (для time/condition-скриптов метод возвращает `false`;
+    каждая ручная волна — отдельный вызов, `nextMs: null`, лимит `maxRuns`). Условия
+    каждого скрипта кадра пересобираются по актуальному состоянию (видят действия
+    предыдущих скриптов того же кадра). Прогресс — `state.scripts[scriptId] = {
+    runs, nextMs }`.
+  - Действия скрипта применяются по порядку: `setVariable` (`set`/`add`/`sub`, кламп
+    ±`1 000 000 000`, ≤128 переменных), `addResource` (кламп ±`1 000 000 000`; при
+    положительном приросте — предел `max + storage`), `collectResource` (пополняет
+    `collectedResources` до `1 000 000 000` и ресурс с пределом хранения),
+    `spawn` (запускает волну `mission.spawns[spawnId]` с учётом `repeat.maxWaves`),
+    `message` (строка ≤256, хранятся последние 32 в `state.messages`, последние 4 идут
+    в HUD `Msg: ...`), `finishMission` (переводит `level` → `victory`/`defeat` и
+    прерывает оставшиеся действия/скрипты кадра).
+  - **Правила миссии:** при `rules: "auto"` (по умолчанию) после симуляции кадра
+    (доход → производство → спавн → ИИ → движение → бой → скрипты → правила)
+    `evaluateGameModelMission` считает цели и `mission.victory/defeat` по текущим
+    `variables/resources/collectedResources/entities`; `defeat` приоритетнее `victory`,
+    фаза становится `victory`/`defeat`, событие шага возвращает `outcome`. При
+    `rules: "manual"` авто-проверка отключена (полезно сценарным прогонам механики и
+    отложенным правилам); `finishMission(outcome)` и скрипт `finishMission` работают в
+    обоих режимах.
+  - Порядок шага уровня `level` (1/60 с): приращение `missionTimeMs`
+    (`round(prev + 1000/60)`), доход → производство → спавн волн → ИИ (каждые 30
+    кадров) → движение → бой → скрипты миссий → правила → HUD/камера. В `title/menu/
+    select/briefing/pause/victory/defeat` симуляция не идёт. `Start` на `level` — пауза
+    без тика.
   Все списки ограничены: сущности ≤256 (лишние `placements` отбрасываются с warning
   в отчёте сценария), очередь производства ≤256, записей `spawns` ≤64, размеры
   сущностей ≤32 768 px (footprint здания × `cellWidth/Height`), `cooldownMs` ≤10 000 000,
@@ -139,19 +170,21 @@
 
 Состояние `OpenLogicState` (`openLogicStateSchema`) — `phase`, `optionIndex`,
 `missionIndex`, `missionId`, `selectedEntityId`, `cursor`, `camera`, `resources`,
-`missionTimeMs`, `hud`, а также новые поля 17.4 (со значениями по умолчанию, чтобы
+`missionTimeMs`, `hud`, а также поля 17.4 (со значениями по умолчанию, чтобы
 старые отчёты читались): `entities[]` (`id/type/kind/name?/faction/x/y/width/height/
 alive/hp/maxHp/built/order/cooldownMs`), `production[]`, `spawns{}`,
-`collectedResources{}`. Сущности миссии строятся из `placements` (`x+y`/`cell`/центр
-`zoneId`), размеры — из юнита или footprint здания. Время миссии идёт только в
-`level` (фиксированный шаг 1/60 с, `missionTimeMs` округляется).
+`collectedResources{}`; поля 17.5: `variables{}` (из `mission.variables` + скрипты),
+`messages[]` (≤32), `scripts{}` (`{ runs, nextMs }`). Сущности миссии строятся из
+`placements` (`x+y`/`cell`/центр `zoneId`), размеры — из юнита или footprint здания.
+Время миссии идёт только в `level` (фиксированный шаг 1/60 с, `missionTimeMs`
+округляется).
 
 ## Скриптовые сценарии (`remake.openLogic`)
 
 `GameRemakeConfig.openLogic` (`openLogicConfigSchema`, до 16 сценариев):
 
 - сценарий `{ id, frames (1..60000), region? ("ntsc"|"pal"), viewport? {width,height},
-  initialState?, events?, checkpoints (1..64) }`;
+  rules? ("auto"|"manual", по умолчанию auto), initialState?, events?, checkpoints (1..64) }`;
 - `events[]` — `{ frame, buttons[] }` с кнопками `up/down/left/right/a/b/c/start`
   (комбо `A+B`/`B+C` задаются массивом кнопок), строго по возрастанию уникальных
   кадров, без дублей кнопок; состояние держится до следующего события;
@@ -160,13 +193,15 @@ alive/hp/maxHp/built/order/cooldownMs`), `production[]`, `spawns{}`,
   (`{ id?, type, x+y | cell, hp?, faction?, order? }`, ≤256; заменяют размещения
   миссии для сценарной сверки, `faction` — переопределение фракции модели) и
   `production?` (`[{ producerId, type }]` — начальная очередь, стоимость списывается
-  сразу);
+  сразу); с 17.5 — `variables?` (переопределение переменных миссии, ≤128) и
+  `collectedResources?` (начальные собранные ресурсы);
 - `checkpoint` — `{ id?, frame, expected, checkFrame? (true), minMatchRatio? (0.99) }`,
   `expected` — частичное строгое ожидание состояния (`OpenLogicStateExpectation`:
   фазы/индексы/missionId/выделение/координаты курсора и камеры/ресурсы/часть HUD,
   `entities?` — частичные ожидания по id: `type/kind/faction/alive/hp/x/y/built/
   order/cooldownMs`, `entityCount?` — точное число, `production?`/`spawns?` —
-  точное сравнение, `collectedResources?` — по ключам).
+  точное сравнение, `collectedResources?`/`variables?` — по ключам, `messages?`/
+  `scripts?` — точное сравнение).
 
 `runOpenLogicScenario(model, scenario)` прогоняет сценарий без эталона и возвращает
 валидированный отчёт `open-logic` v1 (`openLogicReportSchema`): по каждому checkpoint
@@ -177,7 +212,7 @@ alive/hp/maxHp/built/order/cooldownMs`), `production[]`, `spawns{}`,
 
 Секция `remake.openLogic` — dev/верификационная конфигурация (скриптовые сценарии
 сверки), а не продуктовая настройка рантайма: она валидируется тестами и
-`verifyOpenLogicScenario`, продуктовый потребитель (17.5/17.6) появится позже.
+`verifyOpenLogicScenario`, продуктовый потребитель (17.6) появится позже.
 
 `verifyOpenLogicScenario({ rom, model, scenario })` (dev-only, Extractor/oracle)
 дополняет отчёт сверкой кадров: запускает встроенный `runM68kEmulator` и
@@ -192,7 +227,9 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
 
 ## Dune и результаты
 
-В `workspace/games-configs/dune.json` два сценария `openLogic`:
+В `workspace/games-configs/dune.json` сценарии `openLogic` (рабочие сценарии механики
+`dune-flow`/`dune-gameplay` используют `rules: "manual"`, новые `dune-victory`/`dune-defeat`
+— `rules: "auto"`):
 
 - **`dune-flow` (17.3)** — 6000 кадров, ввод из `remake.screens`, старт в `menu`:
   checkpoints `menu` (2200), `select` (2400), `briefing` (3000), `hud` (5900) с
@@ -213,12 +250,19 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
   сверка с оракулом даёт `passed: true`: состояние совпадает на всех checkpoint,
   кадры `tick`/`built` — 1.0 (порог 0.99), кадр перехода `enter` не сверяется
   (`checkFrame: false`, совпадение 0.964 из-за переходного кадра).
+- **`dune-victory` и `dune-defeat` (17.5)** — 10 кадров, `rules: "auto"`, старт в `level`
+  на реальной миссии `atreides_mission1` (`credits=1000` удовлетворяет цели
+  `resourceAtLeast`, `timeElapsed=600000` — поражению): `dune-victory` на кадре 1
+  переходит в `victory`, `dune-defeat` (старт `missionTimeMs=599990`) — в `defeat`
+  (приоритет поражения при одновременно выполненных условиях). Локальная сверка с
+  оракулом (`RUN_DUNE_OPEN_LOGIC=1`) даёт `passed: true`, кадр 1 совпадает (порог 0.99).
 
 ## Ограничения
 
 - `OpenLogicSession` пока не подключён к браузерному `main.ts`/`GameRuntime` как
   замена рендера/ввода: это эталонная читаемая реализация для сверки и основа
-  17.5–17.6; `verifyOpenLogicScenario` и тесты — её потребители.
+  17.6; `verifyOpenLogicScenario` и тесты — её потребители. Диспетчер функций
+  `native/open/override` и политика публикуемой сборки — `knowledge/function-dispatch.md`.
 - Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом
   (как в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой
   логики проверяется по checkpoint-ожиданиям.
@@ -229,12 +273,15 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
   конфига.
 - Боевая модель упрощённая: нет снарядов/траекторий/сплэша/брони по типам урона,
   `attackRange` трактуется в клетках, `reloadTicks` — в кадрах 60 Гц; `collectedResources`
-  и добыча спайса не моделируются (экономика — старт + пассивный доход + постройка).
-  Пути ограничены 8192 расширениями; лимит симуляции — 256 сущностей.
+  пополняется скриптами `collectResource` (добыча спайса юнитами не моделируется;
+  экономика — старт + пассивный доход + постройка). Пути ограничены 8192 расширениями;
+  лимит симуляции — 256 сущностей.
 - `delayMs` записей спавна и ручные триггеры в `step` не обрабатываются (ручные —
-  через `triggerSpawn`); `spawnWaves` не восстановляется из снимка состояния
-  (сессия не поддерживает загрузку снимка). `collectedResources` резервируется под
-  17.5.
+  через `triggerSpawn`/`triggerScript`); `spawnWaves` не восстановляется из снимка
+  состояния (сессия не поддерживает загрузку снимка). Скрипты миссий — декларативные
+  (без ветвлений/циклов), только действия из `game-model`; извлечённые Dune-скрипты
+  (`.EMC`/`SCEN*.INI`) в `game-model` пока не транслируются (17.2 сохраняет их как
+  исходные файлы с evidence).
 - Ввод по фронту нажатия; автоповтор при удержании и игровые тайминги анимаций/боя —
   вне 17.3–17.4. `missionTimeMs` фиксированный шаг 1/60 с (`Math.round`), не привязан
   к реальному времени оракула.

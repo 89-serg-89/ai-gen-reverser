@@ -18,6 +18,10 @@ export const OPEN_LOGIC_MAX_PRODUCTION = 256;
 export const OPEN_LOGIC_MAX_SPAWNS = 64;
 export const OPEN_LOGIC_MAX_COOLDOWN_MS = 10_000_000;
 export const OPEN_LOGIC_MAX_NEXT_SPAWN_MS = 10_000_000_000;
+export const OPEN_LOGIC_MAX_MISSION_SCRIPTS = 64;
+export const OPEN_LOGIC_MAX_MESSAGES = 32;
+export const OPEN_LOGIC_MAX_VARIABLES = 128;
+export const OPEN_LOGIC_MAX_VARIABLE_VALUE = 1_000_000_000;
 
 export const OPEN_LOGIC_PHASES = [
   "title",
@@ -40,6 +44,7 @@ export const OPEN_LOGIC_SUBSYSTEMS = [
   "combat",
   "economy-build",
   "enemy-ai",
+  "mission-scripts",
 ] as const;
 export type OpenLogicSubsystem = (typeof OPEN_LOGIC_SUBSYSTEMS)[number];
 
@@ -65,6 +70,11 @@ const entityCoordinateSchema = z.number().finite().min(0).max(OPEN_LOGIC_MAX_COO
 const nonNegativeInt = z.number().int().min(0);
 
 const resourceValueSchema = z.number().int().min(-1_000_000_000).max(1_000_000_000);
+const variableValueSchema = z
+  .number()
+  .finite()
+  .min(-OPEN_LOGIC_MAX_VARIABLE_VALUE)
+  .max(OPEN_LOGIC_MAX_VARIABLE_VALUE);
 
 const resourcesRecordSchema = z
   .record(identifierSchema, resourceValueSchema)
@@ -76,6 +86,19 @@ const resourcesRecordSchema = z
       });
     }
   });
+
+const variablesRecordSchema = z
+  .record(identifierSchema, variableValueSchema)
+  .superRefine((variables, ctx) => {
+    if (Object.keys(variables).length > OPEN_LOGIC_MAX_VARIABLES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `variables declares more than ${OPEN_LOGIC_MAX_VARIABLES} entries`,
+      });
+    }
+  });
+
+const messagesSchema = z.array(lineSchema).max(OPEN_LOGIC_MAX_MESSAGES);
 
 export const openLogicPointSchema = z
   .object({
@@ -246,6 +269,25 @@ const spawnStatesRecordSchema = z
     }
   });
 
+export const openLogicScriptStateSchema = z
+  .object({
+    runs: nonNegativeInt.max(1000),
+    nextMs: nonNegativeInt.max(OPEN_LOGIC_MAX_NEXT_SPAWN_MS).nullable(),
+  })
+  .strict();
+export type OpenLogicScriptState = z.output<typeof openLogicScriptStateSchema>;
+
+const scriptStatesRecordSchema = z
+  .record(identifierSchema, openLogicScriptStateSchema)
+  .superRefine((record, ctx) => {
+    if (Object.keys(record).length > OPEN_LOGIC_MAX_MISSION_SCRIPTS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `scripts declares more than ${OPEN_LOGIC_MAX_MISSION_SCRIPTS} entries`,
+      });
+    }
+  });
+
 const nonNegativeResourcesRecordSchema = z
   .record(identifierSchema, resourceValueSchema)
   .superRefine((resources, ctx) => {
@@ -346,6 +388,12 @@ export const openLogicStateSchema = z
     production: z.array(openLogicProductionEntrySchema).max(OPEN_LOGIC_MAX_PRODUCTION).default([]),
     spawns: spawnStatesRecordSchema.default({}),
     collectedResources: nonNegativeResourcesRecordSchema.default({}),
+    /** Этап 17.5: переменные миссии (из mission.variables и скриптов setVariable). */
+    variables: variablesRecordSchema.default({}),
+    /** Этап 17.5: сообщения скриптов миссии (последние до 32). */
+    messages: messagesSchema.default([]),
+    /** Этап 17.5: состояние выполнения скриптов миссии по id. */
+    scripts: scriptStatesRecordSchema.default({}),
   })
   .strict();
 export type OpenLogicState = z.output<typeof openLogicStateSchema>;
@@ -380,6 +428,9 @@ export const openLogicStateExpectationSchema = z
     production: z.array(openLogicProductionEntrySchema).max(OPEN_LOGIC_MAX_PRODUCTION).optional(),
     spawns: spawnStatesRecordSchema.optional(),
     collectedResources: nonNegativeResourcesRecordSchema.optional(),
+    variables: variablesRecordSchema.optional(),
+    messages: messagesSchema.optional(),
+    scripts: scriptStatesRecordSchema.optional(),
   })
   .strict();
 export type OpenLogicStateExpectation = z.output<typeof openLogicStateExpectationSchema>;
@@ -406,6 +457,8 @@ export const openLogicInitialStateSchema = z
     selectedEntityId: identifierSchema.nullable().optional(),
     missionTimeMs: nonNegativeInt.optional(),
     resources: resourcesRecordSchema.optional(),
+    variables: variablesRecordSchema.optional(),
+    collectedResources: nonNegativeResourcesRecordSchema.optional(),
     entities: z.array(openLogicInitialEntitySchema).max(OPEN_LOGIC_MAX_ENTITIES).optional(),
     production: z.array(openLogicInitialProductionSchema).max(OPEN_LOGIC_MAX_PRODUCTION).optional(),
   })
@@ -426,6 +479,8 @@ export const openLogicScenarioConfigSchema = z
     frames: z.number().int().min(1).max(OPEN_LOGIC_MAX_FRAMES),
     region: z.enum(["ntsc", "pal"]).default("ntsc"),
     viewport: viewportSchema.default({ width: 320, height: 224 }),
+    /** Этап 17.5: авто-проверка victory/defeat в level (auto) или только finishMission/скрипты (manual). */
+    rules: z.enum(["auto", "manual"]).default("auto"),
     initialState: openLogicInitialStateSchema.optional(),
     events: z.array(openLogicInputEventSchema).max(OPEN_LOGIC_MAX_EVENTS).default([]),
     checkpoints: z.array(openLogicCheckpointSchema).min(1).max(OPEN_LOGIC_MAX_CHECKPOINTS),

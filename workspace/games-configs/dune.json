@@ -376,6 +376,7 @@
           "frames": 6000,
           "region": "ntsc",
           "viewport": { "width": 320, "height": 224 },
+          "rules": "manual",
           "initialState": { "phase": "menu" },
           "events": [{"frame":2300,"buttons":["start"]},{"frame":2305,"buttons":[]},{"frame":2500,"buttons":["c"]},{"frame":2505,"buttons":[]},{"frame":4100,"buttons":["c"]},{"frame":4105,"buttons":[]},{"frame":4250,"buttons":["c"]},{"frame":4255,"buttons":[]},{"frame":4400,"buttons":["c"]},{"frame":4405,"buttons":[]},{"frame":4550,"buttons":["c"]},{"frame":4555,"buttons":[]},{"frame":4700,"buttons":["c"]},{"frame":4705,"buttons":[]},{"frame":4850,"buttons":["c"]},{"frame":4855,"buttons":[]},{"frame":5000,"buttons":["c"]},{"frame":5005,"buttons":[]},{"frame":5150,"buttons":["c"]},{"frame":5155,"buttons":[]},{"frame":5300,"buttons":["c"]},{"frame":5305,"buttons":[]},{"frame":5450,"buttons":["c"]},{"frame":5455,"buttons":[]},{"frame":5600,"buttons":["c"]},{"frame":5605,"buttons":[]},{"frame":5750,"buttons":["c"]},{"frame":5755,"buttons":[]},{"frame":5900,"buttons":["c"]},{"frame":5905,"buttons":[]}],
           "checkpoints": [
@@ -390,6 +391,7 @@
           "frames": 5250,
           "region": "ntsc",
           "viewport": { "width": 320, "height": 224 },
+          "rules": "manual",
           "initialState": {
             "phase": "menu",
             "entities": [
@@ -411,6 +413,30 @@
             { "id": "enter", "frame": 4100, "expected": { "phase": "level", "missionTimeMs": 0, "resources": { "credits": 995 }, "entityCount": 3, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 0, "buildTimeMs": 16000 }], "entities": [{ "id": "yard", "alive": true, "hp": 400 }, { "id": "inf1", "alive": true, "hp": 50, "order": null }, { "id": "raid1", "alive": true, "hp": 80, "faction": "enemy" }] }, "checkFrame": false, "minMatchRatio": 0.99 },
             { "id": "tick", "frame": 4300, "expected": { "phase": "level", "missionTimeMs": 3400, "resources": { "credits": 995 }, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 3400, "buildTimeMs": 16000 }], "entities": [{ "id": "inf1", "alive": true, "hp": 34, "x": 80, "y": 32 }, { "id": "raid1", "x": 104, "y": 32, "order": { "kind": "attack", "targetId": "inf1" }, "cooldownMs": 119 }] }, "checkFrame": true, "minMatchRatio": 0.99 },
             { "id": "built", "frame": 5200, "expected": { "phase": "level", "missionTimeMs": 18700, "resources": { "credits": 995 }, "production": [], "entityCount": 4, "entities": [{ "id": "yard", "alive": true, "hp": 382 }, { "id": "inf1", "alive": false, "hp": 0 }, { "id": "raid1", "alive": true, "order": { "kind": "attack", "targetId": "yard" } }, { "id": "concrete_built_1", "type": "concrete", "kind": "building", "built": true, "alive": true, "hp": 20, "x": 32, "y": 24 }] }, "checkFrame": true, "minMatchRatio": 0.99 }
+          ]
+        },
+        {
+          "id": "dune-victory",
+          "frames": 10,
+          "region": "ntsc",
+          "viewport": { "width": 320, "height": 224 },
+          "rules": "auto",
+          "initialState": { "phase": "level", "resources": { "credits": 1000 } },
+          "events": [],
+          "checkpoints": [
+            { "id": "victory", "frame": 1, "expected": { "phase": "victory", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 }
+          ]
+        },
+        {
+          "id": "dune-defeat",
+          "frames": 10,
+          "region": "ntsc",
+          "viewport": { "width": 320, "height": 224 },
+          "rules": "auto",
+          "initialState": { "phase": "level", "missionTimeMs": 599990, "resources": { "credits": 1000 } },
+          "events": [],
+          "checkpoints": [
+            { "id": "defeat", "frame": 1, "expected": { "phase": "defeat", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 }
           ]
         }
       ]

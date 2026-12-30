@@ -49,6 +49,12 @@ publishable-сборка с производными допустима толь
 - **`own-rom-build` (`--own-rom`)** — пользовательская сборка из своего ROM
   (`scope: "publishable"`, `ownRomAttestation` с текстом
   `LEGAL_OWN_ROM_ATTESTATION`): может встраивать exact-core/ROM-образ для native-сцены.
+- Этап 17.5: дополнительно к правовому контуру `buildRemakeWeb` проверяет диспетчер
+  функций (`function-dispatch`, `knowledge/function-dispatch.md`): `remake-project`
+  требует, чтобы все игровые функции были `open` (override только поверх open; `native`
+  — локальный оракул), иначе ошибка `Function dispatch violation`; `local-build`/
+  `own-rom-build` работают в режиме `local-oracle`, а план пишется в
+  `build.json.functionDispatch`.
 - Флаги CLI `--local`/`--publish`/`--own-rom` взаимоисключающие; по умолчанию `--local`.
   `build.json.legal` всегда присутствует и дублируется в выводе CLI.
 
