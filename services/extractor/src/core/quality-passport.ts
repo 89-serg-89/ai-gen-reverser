@@ -34,7 +34,6 @@ import {
   type QualityPassportSummary,
 } from "@ai-gen-reverser/contracts/quality-passport.js";
 import {
-  DEFAULT_CORPUS_FRAMES,
   MAX_CORPUS_FRAMES,
   runCorpus,
   type CorpusEntry,
@@ -58,6 +57,11 @@ export class QualityPassportError extends Error {
 }
 
 export { QUALITY_PASSPORT_SCORE_BY_GRADE };
+
+// Реальные игры показывают первый видимый экран (меню/титул) после ~100–140 кадров;
+// 30 кадров из corpus по умолчанию дают им corpus.no-display → D. Для паспорта по
+// умолчанию берём 240 кадров, сохраняя возможность переопределить `--frames`.
+export const DEFAULT_QUALITY_PASSPORT_FRAMES = 240;
 
 interface FixedCauseDefinition {
   category: QualityCauseCategory;
@@ -1026,7 +1030,7 @@ export function computeQualityPassportCorpusDigest(
 }
 
 export function computeQualityPassportFingerprint(input: QualityPassportFingerprintInput = {}): string {
-  const frames = input.frames ?? DEFAULT_CORPUS_FRAMES;
+  const frames = input.frames ?? DEFAULT_QUALITY_PASSPORT_FRAMES;
   const region = input.region ?? "ntsc";
   const compareOracle = input.compareOracle === true;
   const toolFingerprint = input.toolFingerprint?.trim() || "builtin";
@@ -1228,7 +1232,7 @@ export async function runQualityPassport(
   if (!Array.isArray(options.entries) || options.entries.length === 0) {
     throw new QualityPassportError("quality passport requires at least one entry");
   }
-  const frames = options.frames ?? DEFAULT_CORPUS_FRAMES;
+  const frames = options.frames ?? DEFAULT_QUALITY_PASSPORT_FRAMES;
   if (!Number.isInteger(frames) || frames < 1 || frames > MAX_CORPUS_FRAMES || frames > QUALITY_PASSPORT_MAX_FRAMES) {
     throw new QualityPassportError(`frames must be an integer in 1..${QUALITY_PASSPORT_MAX_FRAMES}`);
   }

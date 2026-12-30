@@ -138,14 +138,16 @@ describe("CLI smoke: extract-all / play", () => {
     expect(playMissing.stderr).toMatch(/Play failed/);
   });
 
-  it("extract-all продолжает спрайты и экспорт пака даже при ошибке секции логики (без r2)", () => {
+  it("extract-all продолжает спрайты и экспорт пака при недоступной опциональной логике (без r2) и завершается кодом 0", () => {
     const run = spawnSync(process.execPath, [distEntry, "extract-all", ws.romPath], {
       cwd: repoRoot,
       env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
       encoding: "utf-8",
     });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain("Extract all completed with errors");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain("Full reverse optional sections incomplete");
+    expect(run.stderr).not.toContain("Extract all completed with errors");
+    expect(run.stdout).toContain("Extract all completed");
     expect(run.stdout).toContain("Title screen: workspace/extracted/test-all/graphics/title_screen.png");
     expect(run.stdout).toContain("Sprite atlas saved: workspace/extracted/test-all/graphics/sprites/unit.png");
     expect(run.stdout).toContain("Remake pack: workspace/extracted/test-all/remake/pack.json");
@@ -175,8 +177,8 @@ describe("CLI smoke: extract-all / play", () => {
       env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
       encoding: "utf-8",
     });
-    expect(repeat.status).toBe(1);
-    expect(repeat.stderr).toContain("Extract all completed with errors");
+    expect(repeat.status, repeat.stderr).toBe(0);
+    expect(repeat.stderr).toContain("Full reverse optional sections incomplete");
     // Повторный extract-all идемпотентен: собственный автогенерат не становится ручным патчем.
     expect(fs.readFileSync(generatedReportPath, "utf-8")).toBe(firstGeneratedJson);
     expect(fs.readFileSync(generatedGameplayPath, "utf-8")).toBe(JSON.stringify(generated.gameplay, null, 2) + "\n");
@@ -191,6 +193,23 @@ describe("CLI smoke: extract-all / play", () => {
     const pack = JSON.parse(fs.readFileSync(path.join(base, "remake", "pack.json"), "utf-8"));
     expect(pack.sprites).toHaveLength(1);
     expect(pack.scenes[0].sprites).toHaveLength(1);
+  });
+
+  it("extract-all возвращает код 1 при отказе обязательной графики (заглавный экран)", () => {
+    const configPath = path.join(ws.root, "games-configs", "test-all.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf-8")) as {
+      graphics: { titleScreen: { tiles: { address: string } } };
+    };
+    config.graphics.titleScreen.tiles.address = "0x7F000";
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const run = spawnSync(process.execPath, [distEntry, "extract-all", ws.romPath], {
+      cwd: repoRoot,
+      env: { ...process.env, WORKSPACE_PATH: ws.root, OPENAI_API_KEY: "" },
+      encoding: "utf-8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Full reverse graphics failed");
+    expect(run.stderr).toContain("Extract all completed with errors");
   });
 });
 

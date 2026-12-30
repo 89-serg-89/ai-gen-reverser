@@ -20,7 +20,9 @@ import { parseLinkedCoreManifestJson } from "./m68k-linked-core.js";
 import { redactQualityPaths } from "./quality-passport-sanitize.js";
 import { parseEquivalenceReportJson } from "../oracle/differential-equivalence.js";
 
-export const QUALITY_PASSPORT_MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
+// Реальные lifted-program.json для ROM масштаба Dune/Sonic достигают 20–40 МиБ;
+// лимит ограничивает чтение сверху (64 МиБ), не отбрасывая валидные артефакты.
+export const QUALITY_PASSPORT_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 export const QUALITY_PASSPORT_MAX_ARTIFACT_ARRAY = 25_000;
 export const QUALITY_PASSPORT_MAX_ARTIFACT_NODES = 500_000;
 export const QUALITY_PASSPORT_MAX_ARTIFACT_DEPTH = 48;

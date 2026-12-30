@@ -14,6 +14,7 @@ import {
   type QualityPassportReport,
 } from "@ai-gen-reverser/contracts/quality-passport.js";
 import {
+  DEFAULT_QUALITY_PASSPORT_FRAMES,
   buildQualityPassportEntry,
   buildQualityPassportReport,
   classifyQualityErrorCause,
@@ -703,6 +704,47 @@ describe("quality-passport contract and engine", () => {
     expect(forced.reason).toBe("force-rerun");
     expect(forced.report.rerun.history).toHaveLength(4);
   });
+
+  it("defaults quality-passport corpus runs to 240 frames so real titles reach the menu", async () => {
+    let seenFrames: number | undefined;
+    const report = await runQualityPassport(
+      { entries: [{ id: "rom-a", kind: "local", rom: new Uint8Array([1, 2, 3]), game: "game-a" }] },
+      {
+        runCorpus: (async (options: { frames: number }) => {
+          seenFrames = options.frames;
+          return {
+            schemaVersion: 1,
+            format: "rom-corpus",
+            source: { tool: "ai-gen-reverser", version: "0.1.0" },
+            config: {
+              defaultFrames: options.frames,
+              region: "ntsc",
+              oracleComparison: false,
+              thresholds: { stableFrames: 4, dynamicFrames: 4, inputResponseFrames: 3 },
+              artifactsDirectory: null,
+            },
+            summary: {
+              total: 1,
+              byKind: { synthetic: 0, homebrew: 0, local: 1 },
+              started: 1,
+              menu: 1,
+              gameplay: 1,
+              failed: 0,
+              oracleCompared: 0,
+              oracleFramesMatched: 0,
+              oracleAudioEqual: 0,
+            },
+            entries: [{ ...corpusById.get("synthetic-menu-gameplay")!, id: "rom-a" }],
+            warnings: [],
+          };
+        }) as unknown as typeof runCorpus,
+        collectArtifacts: () => fullArtifacts(),
+      },
+    );
+    expect(seenFrames).toBe(DEFAULT_QUALITY_PASSPORT_FRAMES);
+    expect(DEFAULT_QUALITY_PASSPORT_FRAMES).toBe(240);
+    expect(report.report.config.frames).toBe(240);
+  });
 });
 
 describe("quality-passport artifact collector", () => {
@@ -731,6 +773,34 @@ describe("quality-passport artifact collector", () => {
       expect(huge.remake.present).toBe(true);
       expect(huge.remake.valid).toBe(false);
       expect(huge.remake.error).toMatch(/array exceeds|artifact JSON/);
+
+      // Глубокая вложенность при валидном размере отклоняется до zod-парсеров.
+      let deep: unknown = 0;
+      for (let depth = 0; depth < 50; depth++) deep = [deep];
+      fs.writeFileSync(path.join(gameDir, "remake", "pack.json"), JSON.stringify(deep));
+      const deepResult = await collectQualityPassportArtifacts({ workspaceRoot: ws.root, game: "game-a" });
+      expect(deepResult.remake.present).toBe(true);
+      expect(deepResult.remake.valid).toBe(false);
+      expect(deepResult.remake.error).toMatch(/nesting exceeds 48/);
+
+      // Валидный по размеру реальный lifted-program.json бывает 20–40 МиБ: лимит 64 МиБ
+      // не отбрасывает такой JSON как «слишком большой» (ошибка уже не про размер).
+      fs.writeFileSync(
+        path.join(gameDir, "remake", "pack.json"),
+        `${JSON.stringify({ schemaVersion: 1 })}${" ".repeat(17 * 1024 * 1024)}`,
+      );
+      const large = await collectQualityPassportArtifacts({ workspaceRoot: ws.root, game: "game-a" });
+      expect(large.remake.present).toBe(true);
+      expect(large.remake.valid).toBe(false);
+      expect(large.remake.error).not.toMatch(/exceeds \d+ bytes/);
+
+      // Сверх лимита файл отклоняется по размеру до чтения (разреженный файл дешёв).
+      fs.writeFileSync(path.join(gameDir, "remake", "pack.json"), "{}");
+      fs.truncateSync(path.join(gameDir, "remake", "pack.json"), 64 * 1024 * 1024 + 1);
+      const tooLarge = await collectQualityPassportArtifacts({ workspaceRoot: ws.root, game: "game-a" });
+      expect(tooLarge.remake.present).toBe(true);
+      expect(tooLarge.remake.valid).toBe(false);
+      expect(tooLarge.remake.error).toMatch(/exceeds 67108864 bytes/);
       fs.writeFileSync(path.join(gameDir, "remake", "pack.json"), "{not json");
 
       // Каталог вместо файла/пустой файл не читаются как JSON.

@@ -5922,7 +5922,22 @@ async function main(): Promise<void> {
         const result = await agent.reverse(romPath);
         const manifest = result.manifest;
         printFullReverseOutput(result);
-        if (!manifest.ok) failed = true;
+        if (manifest.graphics.status !== "ok") {
+          // Графика (заглавный экран/палитра) — обязательная секция: без неё Remake Pack
+          // может остаться без сцен, поэтому это ошибка конвейера, а не предупреждение.
+          failed = true;
+          console.error(
+            `Full reverse graphics failed: ${manifest.graphics.error ?? "unknown error"}`,
+          );
+        }
+        if (manifest.sound.status !== "ok" || manifest.logic.status !== "ok") {
+          // Музыка/логика в full-reverse опциональны (например, SMPS без MIDI-экстрактора
+          // или ROM без ручного logic.functions). Для extract-all это предупреждение, а не
+          // ошибка: конвейер ремейка (ядро, markup, lifted, rules, pack) продолжает работу.
+          console.warn(
+            `Full reverse optional sections incomplete (sound: ${manifest.sound.status}, logic: ${manifest.logic.status}); continuing extract-all`,
+          );
+        }
 
         const game = manifest.game;
         // Этап 11.1: AOT-сборка M68k-ядра (IR + TS + WASM) на этапе сборки пака.
