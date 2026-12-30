@@ -33,7 +33,11 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
 
 ## Общая обвязка (`scripts/browser-harness.mjs` + `scripts/browser-harness.d.mts`)
 
-- `detectBrowser()` / `launchBrowser()` — проверка доступности и запуск headless Chromium.
+- `detectBrowser()` / `launchBrowser()` — проверка доступности и запуск headless Chromium
+  (по умолчанию с `--autoplay-policy=no-user-gesture-required`, чтобы E2E без пользовательского
+  жеста не получал ложное предупреждение Chromium о приостановленном `AudioContext`; реальное
+  автовоспроизведение звука до жеста пользователя в продукте — вне периметра этого гейта,
+  звук проверяется косвенно через отсутствие ошибок и `getAudioState`).
 - `openBrowserPage(browser)` — страница с единым сбором отчёта:
   `consoleErrors`, `consoleWarnings`, `pageErrors`, `unhandledRejections` (через
   `window.addEventListener('unhandledrejection')`), `securityPolicyViolations`
@@ -43,9 +47,12 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
   завершения boot (включая headless-режим).
 - `getRemakeDebugState(page)` — сериализованный снимок `__remakeDebug.*`: режим,
   `getHeadlessReport`, `getNativeState`, `getSnapshot`, статус/ошибка, события, аудио,
-  моды, bindings/overrides.
+  моды, bindings/overrides, кампания (`campaignState/campaignProgress/campaignMissions/`
+  `campaignHud/openLogicState/lastLoadError` — этап 18.2).
 - `getCanvasDigest(page)` — размеры Canvas 2D, число непустых/непрозрачных пикселей,
   число цветов и FNV-1a 64 по RGBA (только дайджест/метаданные, без байтов реальных ассетов).
+  Чтение идёт через offscreen-копию с `willReadFrequently`, чтобы дайджест-проверки не
+  порождали предупреждение Chromium о множественных `getImageData`.
 - `takeElementScreenshot(page)` — PNG-скриншот элемента в памяти (допустим только для
   синтетической фикстуры; в git не сохраняется).
 - `startStudioServer({ workspaceRoot, extractedRoot, publishService })` — HTTP-сервер
@@ -82,6 +89,18 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
    `output.url = /remake/<game>/` и `output.legal` соответствует выбранному режиму →
    открыть `/remake/<game>/` в том же браузере и увидеть изменение на Canvas
    (сдвиг спрайта по пикселям внутреннего кадра).
+5. **Кампания целиком (этап 18.2).** Синтетический workspace с `game-model` кампании
+   (`buildSyntheticCampaignModel`: 2 дома, 3 миссии, достижимые цели) и **без** `core/`/native-сцены
+   собирается с `publication: "remake-project"`. Проверяются: правовой контур (`publishable`,
+   `containsRomImage: false`, `nativeScenes: 0`, без `embedded.baseCore`), диспетчер функций
+   (`published-remake`, `ok`, без `native`/`unresolved`), бюджеты (`withinBudget`, `violations: []`,
+   фактические размеры совпадают с `runtime`/`index`), `warnings: []`. Затем в Chromium
+   клавиатурой (`Enter`/`ArrowDown`) проходится титул → меню → выбор (закрытая миссия не
+   выбирается) → брифинг → миссия 1 → победа → брифинг миссии 2 → победа → финал; проверяются
+   прогресс по домам, финальный HUD (`getCampaignHud`), события фаз/`missionComplete`/`finale`,
+   save/load кампании (`engine: "open-logic"`, негатив чужой игры через `getLastLoadError`),
+   выход из финала с сохранением прогресса, независимость второго дома и **ноль**
+   `consoleErrors`/`consoleWarnings`/`pageErrors`/`unhandledRejections`/CSP/неудачных запросов.
 
 ## API отладки рантайма
 

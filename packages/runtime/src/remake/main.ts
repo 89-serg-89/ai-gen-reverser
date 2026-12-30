@@ -727,6 +727,7 @@ async function boot(): Promise<void> {
     getCampaignState: () => (campaign ? campaign.snapshot() : null),
     getCampaignProgress: () => (campaign ? campaign.progressView : null),
     getCampaignMissions: () => (campaign ? campaign.missions() : null),
+    getCampaignHud: () => (campaign ? campaign.hud() : null),
     getOpenLogicState: () => (campaign ? campaign.stateView() : null),
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;

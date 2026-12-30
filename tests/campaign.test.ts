@@ -578,6 +578,30 @@ describe("Этап 18.1: save/load кампании (remake-save-state)", () => 
     expect(fromFinale.progressView.houses.solo?.finaleReached).toBe(true);
   });
 
+  it("сохраняет фронт нажатия кампании в victory/finale, даже если сессия не шагала на отпускании", () => {
+    const model = makeCampaignModel({
+      houses: [{ id: "solo", label: "Solo", missions: 1 }],
+    });
+    const campaign = new OpenLogicCampaign(model);
+    tap(campaign, INPUT_C); // menu
+    tap(campaign, INPUT_C); // select
+    tap(campaign, INPUT_C); // briefing
+    expect(campaign.step(INPUT_C).phase).toBe("level");
+    // Кнопка остаётся удержанной: симуляция уровня завершает миссию в victory,
+    // поэтому session.previousInputMask остаётся INPUT_C.
+    expect(campaign.step(INPUT_C).phase).toBe("victory");
+    expect(campaign.step(0).phase).toBe("victory");
+    const toFinale = tap(campaign, INPUT_C);
+    expect(toFinale.press.phase).toBe("finale");
+    const saved = campaign.saveState();
+    // Кампания уже отпустила кнопку (previousInputMask = 0), хотя сессия — нет.
+    expect(saved.session.previousInputMask).toBe(0);
+    const restored = new OpenLogicCampaign(model);
+    restored.loadState(saved);
+    expect(restored.phase).toBe("finale");
+    expect(restored.step(INPUT_C).phase).toBe("title");
+  });
+
   it("валидирует save state кампании и отклоняет чужую игру/невалидный прогресс/залоченную миссию", () => {
     const model = makeLongModel();
     const campaign = new OpenLogicCampaign(model);

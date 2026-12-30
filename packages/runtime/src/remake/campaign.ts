@@ -710,6 +710,7 @@ export class OpenLogicCampaign {
 
   /** Снимок `remake-save-state` v1 (engine: "open-logic") с прогрессом и сессией. */
   saveState(): RemakeCampaignSaveState {
+    const session = this.session.exportSessionState();
     return validateRemakeCampaignSaveState({
       schemaVersion: REMAKE_SAVE_STATE_SCHEMA_VERSION,
       format: REMAKE_SAVE_STATE_FORMAT,
@@ -717,7 +718,10 @@ export class OpenLogicCampaign {
       game: this.model.game,
       frame: this.frame,
       timeMs: this.timeMs,
-      session: this.session.exportSessionState(),
+      // В фазах victory/defeat/finale кампания обрабатывает подтверждение сама и не
+      // вызывает session.step(), поэтому в сессии мог остаться устаревший
+      // previousInputMask; для фронта нажатия после загрузки авторитетен счётчик кампании.
+      session: { ...session, previousInputMask: this.previousInputMask },
       progress: cloneProgress(this.progress),
       finale: this.finale,
       finaleHouseId: this.finaleHouseId,

@@ -54,6 +54,12 @@ export interface RemakeDebugState {
   modsState?: unknown;
   bindingsState?: unknown;
   overridesState?: unknown;
+  campaignState?: unknown;
+  campaignProgress?: unknown;
+  campaignMissions?: unknown;
+  campaignHud?: unknown;
+  openLogicState?: unknown;
+  lastLoadError?: unknown;
 }
 
 export interface CanvasDigest {

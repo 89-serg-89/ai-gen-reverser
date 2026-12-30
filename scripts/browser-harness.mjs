@@ -88,7 +88,11 @@ export async function launchBrowser(options = {}) {
   if (!playwrightCore) playwrightCore = require("playwright-core");
   return playwrightCore.chromium.launch({
     headless: options.headless !== false,
-    args: options.args ?? [],
+    // E2E проверяет продукт без пользовательского жеста: авто-политика Chromium
+    // не должна давать ложное предупреждение о приостановленном AudioContext.
+    // Явно зафиксировано в knowledge/browser-testing.md: реальное автовоспроизведение
+    // звука до жеста пользователя в продукте вне периметра этого гейта.
+    args: ["--autoplay-policy=no-user-gesture-required", ...(options.args ?? [])],
   });
 }
 
@@ -249,6 +253,12 @@ export async function getRemakeDebugState(page) {
       modsState: call("getModsState"),
       bindingsState: call("getBindingsState"),
       overridesState: call("getOverridesState"),
+      campaignState: call("getCampaignState"),
+      campaignProgress: call("getCampaignProgress"),
+      campaignMissions: call("getCampaignMissions"),
+      campaignHud: call("getCampaignHud"),
+      openLogicState: call("getOpenLogicState"),
+      lastLoadError: call("getLastLoadError"),
     };
   });
 }
@@ -267,7 +277,15 @@ export async function getCanvasDigest(page, selector = "#screen") {
     try {
       const context = canvas.getContext("2d");
       if (!context) return { found: true, width, height, error: "Canvas 2D unavailable" };
-      data = context.getImageData(0, 0, width, height).data;
+      // Чтение через копию с willReadFrequently: дайджест не вызывает у Canvas
+      // продукта предупреждение Chromium о множественных getImageData.
+      const copy = document.createElement("canvas");
+      copy.width = width;
+      copy.height = height;
+      const copyContext = copy.getContext("2d", { willReadFrequently: true });
+      if (!copyContext) return { found: true, width, height, error: "Canvas 2D unavailable" };
+      copyContext.drawImage(canvas, 0, 0);
+      data = copyContext.getImageData(0, 0, width, height).data;
     } catch (error) {
       return { found: true, width, height, error: String(error) };
     }

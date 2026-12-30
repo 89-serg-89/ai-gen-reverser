@@ -4,6 +4,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { BasePack } from "@ai-gen-reverser/contracts/base-pack.js";
+import {
+  GAME_MODEL_FORMAT,
+  GAME_MODEL_SCHEMA_VERSION,
+  parseGameModel,
+  type GameModel,
+} from "@ai-gen-reverser/contracts/game-model.js";
 import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { buildExactCoreArtifact } from "@ai-gen-reverser/extractor/core/exact-core.js";
 import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
@@ -51,12 +57,122 @@ export function writeExtracted(wsRoot: string, relPath: string, content: string 
 }
 
 /**
+ * Синтетическая data-driven модель для браузерного E2E кампании (этап 18.2):
+ * два дома (alpha — 2 миссии, beta — 1 миссия), стартовые ресурсы сразу
+ * удовлетворяют цели миссии, поэтому каждая миссия завершается на первом кадре
+ * уровня — сценарий проверяет поток кампании, а не механику боя.
+ */
+export function buildSyntheticCampaignModel(game = "dune"): GameModel {
+  const width = 12;
+  const height = 8;
+  const cells = Array.from({ length: width * height }, () => "sand");
+  const missions: Record<string, unknown> = {};
+  const houses = [
+    { id: "alpha", label: "House Alpha", missions: 2 },
+    { id: "beta", label: "House Beta", missions: 1 },
+  ];
+  for (const house of houses) {
+    for (let index = 1; index <= house.missions; index++) {
+      missions[`${house.id}_mission${index}`] = {
+        name: `${house.label}: Mission ${index}`,
+        mapId: "arena",
+        playerUnitType: "hero",
+        placements: [
+          { id: "hero", type: "hero", cell: { x: 1, y: 1 } },
+          { id: "foe", type: "foe", cell: { x: 6, y: 1 } },
+        ],
+        variables: { missionMs: 600000 },
+        objectives: [
+          {
+            id: "primary",
+            title: `Mission ${index} goal`,
+            kind: "primary",
+            condition: { kind: "resourceAtLeast", resource: "credits", amount: 10 },
+          },
+        ],
+        victory: { mode: "all", conditions: [{ kind: "objectiveComplete", objectiveId: "primary" }] },
+        defeat: {
+          mode: "any",
+          conditions: [
+            { kind: "entityDefeated", faction: "player", count: 1 },
+            { kind: "timeElapsed", ms: 600000 },
+          ],
+        },
+        spawns: [],
+      };
+    }
+  }
+  return parseGameModel({
+    schemaVersion: GAME_MODEL_SCHEMA_VERSION,
+    format: GAME_MODEL_FORMAT,
+    game,
+    maps: {
+      arena: {
+        name: "Arena",
+        width,
+        height,
+        cellWidth: 8,
+        cellHeight: 8,
+        terrain: {
+          sand: { name: "Sand", passable: true, buildable: true, movementCost: 1 },
+        },
+        cells,
+        zones: [{ id: "base", kind: "start", x: 0, y: 0, width: 2, height: 2 }],
+      },
+    },
+    resources: {
+      credits: { name: "Credits", initial: 10, max: 1000000 },
+    },
+    economy: { buildQueueMax: 2 },
+    units: {
+      hero: {
+        name: "Hero",
+        faction: "player",
+        hp: 50,
+        stats: { damage: 5, armor: 1, reloadTicks: 30 },
+        speed: 40,
+        attackRange: 2,
+        width: 8,
+        height: 8,
+        cost: { credits: 5 },
+        buildTimeMs: 1000,
+      },
+      foe: {
+        name: "Foe",
+        faction: "enemy",
+        hp: 30,
+        stats: { damage: 4, armor: 0, reloadTicks: 30 },
+        speed: 30,
+        attackRange: 2,
+        width: 8,
+        height: 8,
+        cost: { credits: 5 },
+        buildTimeMs: 1000,
+      },
+    },
+    buildings: {},
+    missions,
+    startMission: "alpha_mission1",
+    scenes: {
+      title: "title",
+      menu: "title",
+      select: "title",
+      briefing: "title",
+      hud: "mission",
+      victory: "title",
+      defeat: "title",
+    },
+    warnings: [],
+  });
+}
+
+/**
  * Собирает synthetic extracted/<game>/: графика, палитра, спрайты, уровень, gameplay,
- * манифест, games-configs и (опционально) core/exact-core, затем exportRemakePack.
+ * манифест, games-configs и (опционально) game-model/core/exact-core, затем exportRemakePack.
  */
 export async function setupSyntheticWorkspace(
   game: string,
-  options: { withNative: boolean },
+  options: { withNative: boolean; gameModel?: GameModel },
 ): Promise<SyntheticWorkspace> {
   const ws = makeTmpWorkspace();
   const fixture = buildSyntheticRemakeFixture();
@@ -168,6 +284,9 @@ export async function setupSyntheticWorkspace(
       warnings: [],
     }),
   );
+  if (options.gameModel !== undefined) {
+    writeExtracted(ws.root, `${game}/game-model/game_model.json`, JSON.stringify(options.gameModel));
+  }
   fs.mkdirSync(path.join(ws.root, "games-configs"), { recursive: true });
   fs.writeFileSync(
     path.join(ws.root, "games-configs", `${game}.json`),

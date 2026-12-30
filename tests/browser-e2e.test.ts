@@ -3,12 +3,17 @@
 // Все сценарии — на синтетической фикстуре (без реального ROM/ассетов Dune).
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { PNG } from "pngjs";
 import { runNativeHeadless } from "@ai-gen-reverser/runtime/index.js";
 import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
-import { setupSyntheticWorkspace, type SyntheticWorkspace } from "./helpers/synthetic-remake-workspace.js";
+import {
+  buildSyntheticCampaignModel,
+  setupSyntheticWorkspace,
+  type SyntheticWorkspace,
+} from "./helpers/synthetic-remake-workspace.js";
 import {
   detectBrowser,
   getCanvasDigest,
@@ -311,6 +316,273 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
       await session.close();
     }
   }, 90000);
+
+  describe("Этап 18.2: сквозная кампания в настоящем браузере без ROM/точного ядра", () => {
+    let campaignWs: SyntheticWorkspace;
+    let campaignBuild: Awaited<ReturnType<typeof buildRemakeWeb>>;
+    let campaignApp: Awaited<ReturnType<typeof startStaticServer>>;
+    let campaignPack: Record<string, any>;
+
+    async function waitCampaignPhase(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      phase: string,
+    ): Promise<void> {
+      await page.waitForFunction(
+        (expected) => window.__remakeDebug.getCampaignState()?.phase === expected,
+        phase,
+        { timeout: 15000 },
+      );
+    }
+
+    async function waitCampaignSteps(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      delta: number,
+    ): Promise<void> {
+      const current = await page.evaluate(() => window.__remakeDebug.getFixedSteps());
+      await page.waitForFunction(
+        ({ start, steps }) => window.__remakeDebug.getFixedSteps() >= start + steps,
+        { start: current, steps: delta },
+        { timeout: 10000 },
+      );
+    }
+
+    async function confirmPhase(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      nextPhase: string,
+    ): Promise<void> {
+      await page.keyboard.down("Enter");
+      await waitCampaignPhase(page, nextPhase);
+      await page.keyboard.up("Enter");
+      // Отпускание кнопки должно попасть хотя бы в один фиксированный шаг,
+      // иначе следующий Enter не даст фронта нажатия.
+      await waitCampaignSteps(page, 2);
+    }
+
+    beforeAll(async () => {
+      campaignWs = await setupSyntheticWorkspace("dune", {
+        withNative: false,
+        gameModel: buildSyntheticCampaignModel("dune"),
+      });
+      campaignBuild = await buildRemakeWeb({
+        workspaceRoot: campaignWs.ws.root,
+        game: "dune",
+        publication: "remake-project",
+      });
+      campaignPack = JSON.parse(
+        fs.readFileSync(path.join(campaignWs.ws.root, campaignBuild.packPath), "utf-8"),
+      ) as Record<string, any>;
+      campaignApp = await startStaticServer({ rootDir: campaignBuild.absoluteOutputDir });
+    }, 120000);
+
+    afterAll(async () => {
+      await campaignApp?.close();
+      campaignWs?.ws.cleanup();
+    });
+
+    it("сборка кампании publishable без ROM/точного ядра, в бюджетах и без предупреждений", () => {
+      expect(campaignPack.gameModel).toBe("assets/game-model/game_model.json");
+      expect(
+        (campaignPack.scenes as Array<{ kind: string }>).some((scene) => scene.kind === "native"),
+      ).toBe(false);
+      expect(campaignBuild.manifest.legal).toMatchObject({
+        publication: "remake-project",
+        scope: "publishable",
+        containsRomDerivatives: false,
+        containsRomImage: false,
+        containsRecompiledCore: false,
+        nativeScenes: 0,
+      });
+      expect(campaignBuild.manifest.embedded.baseCore).toBeUndefined();
+      expect(campaignBuild.manifest.functionDispatch).toMatchObject({
+        mode: "published-remake",
+        ok: true,
+      });
+      expect(campaignBuild.manifest.functionDispatch.summary).toMatchObject({
+        native: 0,
+        override: 0,
+        unresolved: 0,
+      });
+      expect(campaignBuild.manifest.budgets.violations).toEqual([]);
+      expect(campaignBuild.manifest.budgets.withinBudget).toBe(true);
+      expect(campaignBuild.manifest.budgets.actual.runtimeBytes).toBeLessThanOrEqual(
+        campaignBuild.manifest.budgets.limits.maxRuntimeBytes,
+      );
+      expect(campaignBuild.manifest.budgets.actual.embeddedDataUrlBytes).toBeLessThanOrEqual(
+        campaignBuild.manifest.budgets.limits.maxEmbeddedDataUrlBytes,
+      );
+      expect(campaignBuild.manifest.budgets.actual.runtimeBytes).toBe(
+        campaignBuild.manifest.runtime.bytes,
+      );
+      expect(campaignBuild.manifest.budgets.actual.indexBytes).toBe(
+        campaignBuild.manifest.index.bytes,
+      );
+      expect(campaignBuild.manifest.warnings).toEqual([]);
+      expect(campaignBuild.warnings).toEqual([]);
+    });
+
+    it("проходит титул → меню → все миссии дома → финал клавиатурой, save/load кампании, ноль ошибок/предупреждений", async () => {
+      const session = await openBrowserPage(browser);
+      try {
+        const page = session.page;
+        page.setDefaultTimeout(30000);
+        await page.goto(`${campaignApp.url}/`, { waitUntil: "load" });
+        await waitForRemakeReady(page);
+        const initial = await getRemakeDebugState(page);
+        expect(initial.present).toBe(true);
+        expect(initial.error).toBe("");
+        expect(initial.phase).toBe("title");
+        const initialCampaign = initial.campaignState as Record<string, any>;
+        expect(initialCampaign.phase).toBe("title");
+        expect(initialCampaign.missionId).toBe("alpha_mission1");
+        expect(initialCampaign.houseId).toBe("alpha");
+        expect(initialCampaign.progress.houses.alpha).toMatchObject({
+          completedMissions: [],
+          unlockedMissionIndex: 0,
+          finaleReached: false,
+        });
+        const missions = initial.campaignMissions as Array<Record<string, any>>;
+        expect(missions.map((mission) => mission.missionId)).toEqual([
+          "alpha_mission1",
+          "alpha_mission2",
+          "beta_mission1",
+        ]);
+        expect(
+          missions.filter((mission) => mission.unlocked).map((mission) => mission.missionId),
+        ).toEqual(["alpha_mission1", "beta_mission1"]);
+        expectNonEmptyCanvas(await getCanvasDigest(page));
+
+        // title → menu → select → briefing.
+        await confirmPhase(page, "menu");
+        await confirmPhase(page, "select");
+        expect((await getRemakeDebugState(page)).campaignState).toMatchObject({
+          phase: "select",
+          missionId: "alpha_mission1",
+          houseId: "alpha",
+        });
+        // Закрытая миссия alpha_mission2 недоступна стрелками.
+        await page.keyboard.down("ArrowDown");
+        await waitCampaignSteps(page, 2);
+        await page.keyboard.up("ArrowDown");
+        await waitCampaignSteps(page, 2);
+        expect(((await getRemakeDebugState(page)).campaignState as Record<string, any>).missionId).toBe(
+          "alpha_mission1",
+        );
+        await confirmPhase(page, "briefing");
+        expect((await getRemakeDebugState(page)).campaignState).toMatchObject({
+          phase: "briefing",
+          missionId: "alpha_mission1",
+        });
+
+        // Миссия 1: briefing → level → victory; подтверждение ведёт в брифинг миссии 2.
+        await confirmPhase(page, "victory");
+        let campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
+        expect(campaignState).toMatchObject({ phase: "victory", missionId: "alpha_mission1" });
+        expect(campaignState.progress.houses.alpha).toMatchObject({
+          completedMissions: ["alpha_mission1"],
+          unlockedMissionIndex: 1,
+          finaleReached: false,
+        });
+        await confirmPhase(page, "briefing");
+        campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
+        expect(campaignState).toMatchObject({
+          phase: "briefing",
+          missionId: "alpha_mission2",
+          houseId: "alpha",
+        });
+
+        // Миссия 2 (последняя в доме): victory → finale.
+        await confirmPhase(page, "victory");
+        campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
+        expect(campaignState).toMatchObject({ phase: "victory", missionId: "alpha_mission2" });
+        expect(campaignState.progress.houses.alpha).toMatchObject({
+          completedMissions: ["alpha_mission1", "alpha_mission2"],
+          finaleReached: true,
+        });
+        await confirmPhase(page, "finale");
+        campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
+        expect(campaignState).toMatchObject({
+          phase: "finale",
+          finale: true,
+          finaleHouseId: "alpha",
+        });
+        const finaleState = await getRemakeDebugState(page);
+        expect(finaleState.campaignHud).toMatchObject({
+          phase: "finale",
+          lines: ["Campaign complete: House Alpha", "Missions: 2/2"],
+        });
+        expect(String(finaleState.status)).toContain("Phase: finale");
+        // События прошли титул → меню → выбор → брифинг → уровень → победа → финал.
+        const events = (await getRemakeDebugState(page)).events as Array<Record<string, any>>;
+        const eventPhases = new Set(
+          events.filter((event) => event.type === "phase").map((event) => String(event.phase)),
+        );
+        for (const phase of ["title", "menu", "select", "briefing", "level", "victory", "finale"]) {
+          expect(eventPhases.has(phase), `phase event ${phase}`).toBe(true);
+        }
+        expect(
+          events
+            .filter((event) => event.type === "missionComplete")
+            .map((event) => event.missionId),
+        ).toEqual(["alpha_mission1", "alpha_mission2"]);
+        expect(events).toContainEqual({ type: "finale", houseId: "alpha" });
+        expectNonEmptyCanvas(await getCanvasDigest(page));
+
+        // Save/load кампании в браузере: open-logic save state и контракт ошибок загрузки.
+        const saved = await page.evaluate(() => window.__remakeDebug.saveState());
+        expect(saved).toMatchObject({
+          schemaVersion: 1,
+          format: "remake-save-state",
+          engine: "open-logic",
+          game: "dune",
+          finale: true,
+          finaleHouseId: "alpha",
+        });
+        const loadResult = await page.evaluate((state) => {
+          const foreign = window.__remakeDebug.loadState({ ...state, game: "other-game" });
+          const foreignError = window.__remakeDebug.getLastLoadError();
+          const ok = window.__remakeDebug.loadState(state);
+          return {
+            foreign,
+            foreignError,
+            ok,
+            lastError: window.__remakeDebug.getLastLoadError(),
+            state: window.__remakeDebug.getCampaignState(),
+          };
+        }, saved);
+        expect(loadResult.foreign).toBe(false);
+        expect(String(loadResult.foreignError)).toMatch(/does not match/);
+        expect(loadResult.ok).toBe(true);
+        expect(loadResult.lastError).toBeNull();
+        expect(loadResult.state).toMatchObject({ phase: "finale", finaleHouseId: "alpha" });
+
+        // Выход из финала в титул сохраняет прогресс дома.
+        await confirmPhase(page, "title");
+        campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
+        expect(campaignState.phase).toBe("title");
+        expect(campaignState.progress.houses.alpha).toMatchObject({
+          completedMissions: ["alpha_mission1", "alpha_mission2"],
+          finaleReached: true,
+        });
+
+        // Второй дом независим: его первая миссия открыта, вторая (закрытая) отсутствует.
+        const betaMissions = (campaignState.progress.houses.beta as Record<string, any>)
+          .completedMissions;
+        expect(betaMissions).toEqual([]);
+        expect(
+          (await getRemakeDebugState(page)).campaignProgress as Record<string, any>,
+        ).toMatchObject({
+          houses: {
+            beta: { completedMissions: [], unlockedMissionIndex: 0, finaleReached: false },
+          },
+        });
+        const report = session.snapshotReport();
+        expectCleanReport(report);
+        expect(report.consoleWarnings).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    }, 120000);
+  });
 
   describe("сквозной сценарий Studio: правка → revision → POST publish → /remake/ в том же браузере", () => {
     let studioWs: SyntheticWorkspace;
