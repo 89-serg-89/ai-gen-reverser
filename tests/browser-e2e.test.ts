@@ -1001,6 +1001,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         });
         expect(publishBody.manifest.budgets.withinBudget).toBe(true);
         expect(publishBody.manifest.budgets.violations).toEqual([]);
+        expect(publishBody.manifest.warnings).toEqual([]);
         await page.waitForFunction(
           (url) => {
             const node = document.querySelector("[data-publish-result]");
@@ -1291,6 +1292,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           });
           expect(publishBody.manifest.budgets.withinBudget).toBe(true);
           expect(publishBody.manifest.budgets.violations).toEqual([]);
+          expect(publishBody.manifest.warnings).toEqual([]);
 
           // Опубликованный пак содержит изменённую палитру сцены.
           const builtPack = JSON.parse(
@@ -1577,6 +1579,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           });
           expect(publishBody.manifest.budgets.withinBudget).toBe(true);
           expect(publishBody.manifest.budgets.violations).toEqual([]);
+          expect(publishBody.manifest.warnings).toEqual([]);
 
           // Изменённая игра: правило поражения срабатывает на первом кадре уровня,
           // а скрипт успевает изменить переменную и сообщение.

@@ -11,7 +11,10 @@ import {
   type GameModel,
   type GameModelMissionScript,
 } from "@ai-gen-reverser/contracts/game-model.js";
-import type { OpenLogicConfig } from "@ai-gen-reverser/contracts/open-logic.js";
+import {
+  validateOpenLogicConfig,
+  type OpenLogicConfig,
+} from "@ai-gen-reverser/contracts/open-logic.js";
 import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { buildExactCoreArtifact } from "@ai-gen-reverser/extractor/core/exact-core.js";
 import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
@@ -192,6 +195,8 @@ export async function setupSyntheticWorkspace(
     openLogic?: OpenLogicConfig;
   },
 ): Promise<SyntheticWorkspace> {
+  const openLogic =
+    options.openLogic !== undefined ? validateOpenLogicConfig(options.openLogic) : undefined;
   const ws = makeTmpWorkspace();
   const fixture = buildSyntheticRemakeFixture();
 
@@ -325,7 +330,7 @@ export async function setupSyntheticWorkspace(
             playing: true,
           },
         ],
-        ...(options.openLogic !== undefined ? { openLogic: options.openLogic } : {}),
+        ...(openLogic !== undefined ? { openLogic } : {}),
       },
       levels: {
         arena: { sceneId: "mission", title: "Synthetic Arena" },
