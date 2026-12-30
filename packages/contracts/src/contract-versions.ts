@@ -316,7 +316,7 @@ export const CONTRACT_DESCRIPTORS: readonly ContractDescriptor[] = [
     currentVersion: REMAKE_SAVE_STATE_SCHEMA_VERSION,
     supportedVersions: [REMAKE_SAVE_STATE_SCHEMA_VERSION],
     pathHints: [],
-    description: "Save state браузерного ремейка (`remake-save-state` v1)",
+    description: "Save state браузерного ремейка (`remake-save-state` v1: GameRuntime и кампания open-logic)",
   },
   {
     id: "game-model",

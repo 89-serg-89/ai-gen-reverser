@@ -15,9 +15,13 @@ import {
   type SpriteAtlas,
 } from "@ai-gen-reverser/contracts/remake-pack.js";
 import { parseGameplayAssetJson, type GameplayAsset } from "@ai-gen-reverser/contracts/gameplay.js";
-import { parseGameModelJson, type GameModel } from "@ai-gen-reverser/contracts/game-model.js";
+import {
+  parseGameModelJson,
+  resolveGameModelScenes,
+  type GameModel,
+} from "@ai-gen-reverser/contracts/game-model.js";
 import { FixedStepLoop } from "./game-loop.js";
-import { attachKeyboardInput, gamepadMask, InputState } from "./input.js";
+import { attachKeyboardInput, gamepadMask, INPUT_C, InputState } from "./input.js";
 import { parseSoundBankJson, type SoundBank } from "@ai-gen-reverser/contracts/sound-bank.js";
 import {
   attachBrowserAudioOutput,
@@ -44,9 +48,17 @@ import {
   GameRuntime,
   replayInputAt,
   replayLength,
+  type GameEntityState,
   type GameEvent,
   type GamePhase,
 } from "./game-runtime.js";
+import {
+  OpenLogicCampaign,
+  type CampaignEvent,
+  type CampaignPhase,
+  type CampaignSfxCue,
+  type OpenLogicCampaignSnapshot,
+} from "./campaign.js";
 import { drawRuntimeEntities, drawRuntimeProjectiles } from "./entity-renderer.js";
 import { drawHudOverlay } from "./overlay.js";
 import { drawSceneTexts } from "./font-renderer.js";
@@ -201,6 +213,7 @@ async function boot(): Promise<void> {
       getFixedSteps: () => Number(report.framesRun ?? 0),
       saveState: () => null,
       loadState: () => false,
+      getLastLoadError: () => null,
       getLogicState: () => null,
       getAudioState: () => null,
       getModsState: () => null,
@@ -551,54 +564,104 @@ async function boot(): Promise<void> {
   const mods = createRemakeMods({ pack, assets: store });
   for (const warning of mods.warnings ?? []) console.warn(`Mods: ${warning}`);
 
-  // Этап 7.6: игровой слой — адаптер игры + детерминированный GameRuntime.
-  const game = new GameRuntime(
-    createGameSlice({ pack, gameplay: gameplayAsset, gameModel, levelAssets }),
-    { hooks: mods },
-  );
-  mods.bindRuntime?.(game);
-  const titleDisplayScene = resolveDisplayScene(game.definition.titleSceneId);
+  // Этап 7.6/18.1: игровой слой. С извлечённой game-model браузерный ремейк
+  // ведёт кампанию на открытой логике (`OpenLogicCampaign`); без модели —
+  // прежний generic `GameRuntime` по gameplay.json (обратная совместимость).
+  type RuntimeEvent = GameEvent | CampaignEvent;
+  const slice = createGameSlice({ pack, gameplay: gameplayAsset, gameModel, levelAssets });
+  const campaign = gameModel
+    ? new OpenLogicCampaign(gameModel, {
+        viewport: { width: pack.viewport.width, height: pack.viewport.height },
+      })
+    : null;
+  const game = campaign ? null : new GameRuntime(slice, { hooks: mods });
+  if (game) mods.bindRuntime?.(game);
+  const titleDisplayScene = resolveDisplayScene(slice.titleSceneId);
   const menuDisplayScene =
-    game.definition.menuSceneId !== undefined
-      ? resolveDisplayScene(game.definition.menuSceneId)
-      : titleDisplayScene;
+    slice.menuSceneId !== undefined ? resolveDisplayScene(slice.menuSceneId) : titleDisplayScene;
   const selectDisplayScene =
-    game.definition.selectSceneId !== undefined
-      ? resolveDisplayScene(game.definition.selectSceneId)
-      : menuDisplayScene;
+    slice.selectSceneId !== undefined ? resolveDisplayScene(slice.selectSceneId) : menuDisplayScene;
   const briefingDisplayScene =
-    game.definition.briefingSceneId !== undefined
-      ? resolveDisplayScene(game.definition.briefingSceneId)
+    slice.briefingSceneId !== undefined
+      ? resolveDisplayScene(slice.briefingSceneId)
       : menuDisplayScene;
   const hudBackgroundScene = resolveDisplayScene(
-    game.definition.hudSceneId ?? game.definition.backgroundSceneId,
+    slice.hudSceneId ?? slice.backgroundSceneId,
   );
   const victoryDisplayScene =
-    game.definition.victorySceneId !== undefined
-      ? resolveDisplayScene(game.definition.victorySceneId)
-      : null;
+    slice.victorySceneId !== undefined ? resolveDisplayScene(slice.victorySceneId) : null;
   const defeatDisplayScene =
-    game.definition.defeatSceneId !== undefined
-      ? resolveDisplayScene(game.definition.defeatSceneId)
-      : null;
-  const levelSceneId = game.definition.levelSceneId;
-  const levelAsset = game.definition.level ?? null;
+    slice.defeatSceneId !== undefined ? resolveDisplayScene(slice.defeatSceneId) : null;
+  const levelSceneId = slice.levelSceneId;
+  const levelAsset = slice.level ?? null;
 
-  const recordedEvents: GameEvent[] = [];
-  const applyGameEvents = (events: readonly GameEvent[]): void => {
+  const packSfxIds = new Set(pack.audio.sfx.map((entry) => entry.id));
+  const campaignSfxId = (cue: CampaignSfxCue): string | undefined => {
+    switch (cue) {
+      case "select":
+        return packSfxIds.has("sfxSelect") ? "sfxSelect" : undefined;
+      case "move":
+        return packSfxIds.has("sfxMove") ? "sfxMove" : undefined;
+      case "confirm":
+        return slice.audio?.startSfx ?? (packSfxIds.has("sfxConfirm") ? "sfxConfirm" : undefined);
+      case "cancel":
+        return packSfxIds.has("sfxCancel") ? "sfxCancel" : undefined;
+      case "victory":
+        return slice.audio?.victorySfx;
+      case "defeat":
+        return slice.audio?.defeatSfx;
+    }
+  };
+  const campaignMusicForPhase = (phase: CampaignPhase | "boot"): string | undefined => {
+    switch (phase) {
+      case "title":
+        return slice.audio?.titleMusic;
+      case "menu":
+        return slice.audio?.menuMusic ?? slice.audio?.titleMusic;
+      case "select":
+        return slice.audio?.selectMusic ?? slice.audio?.menuMusic ?? slice.audio?.titleMusic;
+      case "briefing":
+        return slice.audio?.briefingMusic ?? slice.audio?.menuMusic ?? slice.audio?.titleMusic;
+      case "level":
+        return slice.audio?.levelMusic;
+      case "victory":
+      case "finale":
+        return slice.audio?.victoryMusic;
+      case "defeat":
+        return slice.audio?.defeatMusic;
+      default:
+        return undefined;
+    }
+  };
+
+  const recordedEvents: RuntimeEvent[] = [];
+  let loadStateError: string | null = null;
+  const applyGameEvents = (events: readonly RuntimeEvent[]): void => {
     for (const event of events) {
       recordedEvents.push(event);
       if (event.type === "music") {
         audioEngine?.playMusic(presentation.resolveTrackId(event.id));
       } else if (event.type === "sfx") {
-        audioEngine?.playSfx(presentation.resolveSfxId(event.id));
+        if ("cue" in event) {
+          const id = campaignSfxId(event.cue);
+          if (id !== undefined) audioEngine?.playSfx(presentation.resolveSfxId(id));
+        } else {
+          audioEngine?.playSfx(presentation.resolveSfxId(event.id));
+        }
       } else if (event.type === "phase") {
-        if (event.phase === "pause") audioEngine?.pauseMusic();
+        if (campaign) {
+          if (event.phase === "pause") audioEngine?.pauseMusic();
+          else if (event.previous === "pause" && event.phase === "level") audioEngine?.resumeMusic();
+          else if ((event.phase as CampaignPhase | "boot") !== "boot") {
+            const track = campaignMusicForPhase(event.phase as CampaignPhase);
+            if (track !== undefined) audioEngine?.playMusic(presentation.resolveTrackId(track));
+          }
+        } else if (event.phase === "pause") audioEngine?.pauseMusic();
         else if (event.previous === "pause" && event.phase === "level") audioEngine?.resumeMusic();
       }
     }
   };
-  applyGameEvents(game.boot());
+  applyGameEvents(campaign ? campaign.boot() : game!.boot());
   void resumeAudio();
 
   const demoScript = createGameDemoScript(pack.game, pack);
@@ -618,7 +681,7 @@ async function boot(): Promise<void> {
   let lastTime = performance.now();
   let lastStatus = "";
 
-  // Этап 7.7: read-only отладочный снимок состояния для headless-валидации/регрессий.
+  // Этап 7.7/18.1: read-only отладочный снимок состояния для headless-валидации/регрессий.
   const debugApi = {
     version: 1,
     demoMode,
@@ -630,20 +693,29 @@ async function boot(): Promise<void> {
       nativeSession
         ? { ...nativeSession.stateSnapshot(), mode, error: nativeError }
         : { mode, error: nativeError, frame: 0, halted: true, initialized: false },
-    getSnapshot: () => game.snapshot(),
-    getPhase: () => game.phase,
+    getSnapshot: () => (campaign ? campaign.gameSnapshot() : game!.snapshot()),
+    getPhase: () => (campaign ? campaign.gameSnapshot().phase : game!.phase),
     getEvents: () => recordedEvents.slice(),
     getStatus: () => statusElement.textContent ?? "",
     getError: () => document.getElementById("error")?.textContent ?? "",
     getFixedSteps: () => loop.stepCount,
-    // Этап 15.0a: сохранение/восстановление состояния GameRuntime в браузере (E2E save/load).
-    saveState: () => game.saveState(),
+    // Этап 15.0a/18.1: сохранение/восстановление состояния (GameRuntime или кампании open-logic).
+    // Контракт loadState: true при успехе, false при ошибке валидации/чужой игре;
+    // текст ошибки доступен через getLastLoadError() (TD-50).
+    saveState: () => (campaign ? campaign.saveState() : game!.saveState()),
     loadState: (input: unknown) => {
-      game.loadState(input);
-      return true;
+      try {
+        if (campaign) campaign.loadState(input);
+        else game!.loadState(input);
+        loadStateError = null;
+        return true;
+      } catch (error) {
+        loadStateError = error instanceof Error ? error.message : String(error);
+        return false;
+      }
     },
-    // Браузерный движок не исполняет логику; поле сохранено для совместимости debug API.
-    getLogicState: () => null,
+    getLastLoadError: () => loadStateError,
+    getLogicState: () => (campaign ? campaign.stateView() : null),
     getAudioState: () => audioEngine?.state() ?? null,
     getModsState: () => (mods.state?.() as Record<string, unknown> | undefined) ?? null,
     getBindingsState: () => ({
@@ -651,6 +723,11 @@ async function boot(): Promise<void> {
       warnings: presentation.warningsList(),
     }),
     getOverridesState: () => overridesState(),
+    // Этап 18.1: кампания/прогресс/миссии для отладки и E2E.
+    getCampaignState: () => (campaign ? campaign.snapshot() : null),
+    getCampaignProgress: () => (campaign ? campaign.progressView : null),
+    getCampaignMissions: () => (campaign ? campaign.missions() : null),
+    getOpenLogicState: () => (campaign ? campaign.stateView() : null),
   };
   (window as unknown as { __remakeDebug?: typeof debugApi }).__remakeDebug = debugApi;
 
@@ -662,7 +739,81 @@ async function boot(): Promise<void> {
     }
   }
 
-  const drawLevelScene = (phase: GamePhase) => {
+  const openLogicEntityViews = (snapshot: OpenLogicCampaignSnapshot): GameEntityState[] => {
+    return snapshot.entities.map((entity) => {
+      const definition =
+        entity.kind === "unit"
+          ? gameModel?.units[entity.type]
+          : gameModel?.buildings[entity.type];
+      return {
+        id: entity.id,
+        type: entity.type,
+        ...(entity.name !== undefined ? { name: entity.name } : {}),
+        ...(definition?.sprite !== undefined ? { sprite: definition.sprite } : {}),
+        ...(definition?.animation !== undefined ? { animation: definition.animation } : {}),
+        faction: entity.faction,
+        x: entity.x,
+        y: entity.y,
+        width: entity.width,
+        height: entity.height,
+        speed: 0,
+        stats: {},
+        hp: entity.hp,
+        maxHp: entity.maxHp ?? Math.max(1, entity.hp),
+        alive: entity.alive,
+        hflip: false,
+        vflip: false,
+        zIndex: 0,
+        animationMs: snapshot.missionTimeMs,
+        fireCooldownMs: 0,
+        contactCooldownMs: 0,
+        hitMs: 0,
+        aimX: 0,
+        aimY: 0,
+      };
+    });
+  };
+
+  const campaignSceneForPhase = (phase: CampaignPhase): RemakeScene | null => {
+    if (!campaign || !gameModel) return null;
+    const modelScenes = resolveGameModelScenes(gameModel, campaign.missionId ?? undefined);
+    const mappedKey = phase === "finale" ? "victory" : phase;
+    const sceneId =
+      mappedKey === "title" ||
+      mappedKey === "menu" ||
+      mappedKey === "select" ||
+      mappedKey === "briefing" ||
+      mappedKey === "victory" ||
+      mappedKey === "defeat"
+        ? modelScenes[mappedKey]
+        : undefined;
+    if (sceneId !== undefined) {
+      const found = pack.scenes.find((scene) => scene.id === sceneId);
+      if (found) return resolveDisplayScene(found.id);
+    }
+    switch (phase) {
+      case "title":
+        return titleDisplayScene;
+      case "menu":
+        return menuDisplayScene;
+      case "select":
+        return selectDisplayScene;
+      case "briefing":
+        return briefingDisplayScene;
+      case "victory":
+      case "finale":
+        return victoryDisplayScene;
+      case "defeat":
+        return defeatDisplayScene;
+      default:
+        return null;
+    }
+  };
+
+  const drawLevelScene = (phase: GamePhase | CampaignPhase) => {
+    const campaignView = campaign ? campaign.snapshot() : null;
+    const camera = campaignView ? campaignView.camera : game!.camera;
+    const missionTimeMs = campaignView ? campaignView.missionTimeMs : game!.missionTimeMs;
     if (levelAsset) {
       const rawLevelScene =
         levelSceneId !== undefined ? pack.scenes.find((scene) => scene.id === levelSceneId) : undefined;
@@ -673,8 +824,8 @@ async function boot(): Promise<void> {
       });
       const frame = renderLevelFrame(levelAsset, {
         viewport: { width: pack.viewport.width, height: pack.viewport.height },
-        camera: game.camera,
-        timeMs: game.missionTimeMs,
+        camera,
+        timeMs: missionTimeMs,
         ...(levelPaletteOverride !== undefined ? { paletteLines: levelPaletteOverride } : {}),
       });
       if (levelContext) {
@@ -696,7 +847,7 @@ async function boot(): Promise<void> {
       resolveSpriteId: (entity: { id?: string; type?: string; sprite?: string }) =>
         presentation.resolveEntitySprite(entity),
     };
-    if (phase !== "gameOver") {
+    if (phase !== "gameOver" && phase !== "defeat" && phase !== "finale") {
       // Этап 16.3: спрайты level-сцены (SAT/UI поверх реального тайлового фона).
       if (levelSceneId !== undefined) {
         const presentedLevelScene = resolveDisplayScene(levelSceneId);
@@ -708,8 +859,17 @@ async function boot(): Promise<void> {
           );
         }
       }
-      drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
-      drawRuntimeProjectiles(drawContext, game.projectiles, game.camera);
+      if (campaignView) {
+        drawRuntimeEntities(
+          drawContext,
+          openLogicEntityViews(campaignView),
+          campaignView.camera,
+          entitySources,
+        );
+      } else if (game) {
+        drawRuntimeEntities(drawContext, game.entities, game.camera, entitySources);
+        drawRuntimeProjectiles(drawContext, game.projectiles, game.camera);
+      }
     }
     if (levelSceneId !== undefined) {
       const rawLevelScene = pack.scenes.find((scene) => scene.id === levelSceneId);
@@ -718,46 +878,96 @@ async function boot(): Promise<void> {
   };
 
   const render = () => {
-    const phase = game.phase;
-    if (phase === "title" || phase === "menu" || phase === "select" || phase === "briefing" || phase === "boot") {
-      const scene =
-        phase === "menu"
-          ? menuDisplayScene
-          : phase === "select"
-            ? selectDisplayScene
-            : phase === "briefing"
-              ? briefingDisplayScene
-              : titleDisplayScene;
-      drawSceneWithSprites(
-        drawContext,
-        pack,
-        scene,
-        (assetPath) => images.get(assetPath),
-        spriteRuntimeFor(scene).handles,
-      );
-      drawSceneTexts(drawContext, pack, scene, fontAssets);
-    } else if (phase === "victory" && victoryDisplayScene) {
-      drawSceneWithSprites(
-        drawContext,
-        pack,
-        victoryDisplayScene,
-        (assetPath) => images.get(assetPath),
-        spriteRuntimeFor(victoryDisplayScene).handles,
-      );
-      drawSceneTexts(drawContext, pack, victoryDisplayScene, fontAssets);
-    } else if (phase === "gameOver" && defeatDisplayScene) {
-      drawSceneWithSprites(
-        drawContext,
-        pack,
-        defeatDisplayScene,
-        (assetPath) => images.get(assetPath),
-        spriteRuntimeFor(defeatDisplayScene).handles,
-      );
-      drawSceneTexts(drawContext, pack, defeatDisplayScene, fontAssets);
+    let hud: { lines: readonly string[]; prompt: string };
+    if (campaign) {
+      const phase = campaign.phase;
+      if (phase === "title" || phase === "menu" || phase === "select" || phase === "briefing") {
+        const scene = campaignSceneForPhase(phase);
+        if (scene) {
+          drawSceneWithSprites(
+            drawContext,
+            pack,
+            scene,
+            (assetPath) => images.get(assetPath),
+            spriteRuntimeFor(scene).handles,
+          );
+          drawSceneTexts(drawContext, pack, scene, fontAssets);
+        }
+      } else if (phase === "victory" || phase === "finale") {
+        const scene = campaignSceneForPhase("victory");
+        if (scene) {
+          drawSceneWithSprites(
+            drawContext,
+            pack,
+            scene,
+            (assetPath) => images.get(assetPath),
+            spriteRuntimeFor(scene).handles,
+          );
+          drawSceneTexts(drawContext, pack, scene, fontAssets);
+        } else {
+          drawLevelScene(phase);
+        }
+      } else if (phase === "defeat") {
+        const scene = campaignSceneForPhase("defeat");
+        if (scene) {
+          drawSceneWithSprites(
+            drawContext,
+            pack,
+            scene,
+            (assetPath) => images.get(assetPath),
+            spriteRuntimeFor(scene).handles,
+          );
+          drawSceneTexts(drawContext, pack, scene, fontAssets);
+        } else {
+          drawLevelScene(phase);
+        }
+      } else {
+        drawLevelScene(phase);
+      }
+      hud = campaign.hud();
     } else {
-      drawLevelScene(phase);
+      const runtime = game!;
+      const phase = runtime.phase;
+      if (phase === "title" || phase === "menu" || phase === "select" || phase === "briefing" || phase === "boot") {
+        const scene =
+          phase === "menu"
+            ? menuDisplayScene
+            : phase === "select"
+              ? selectDisplayScene
+              : phase === "briefing"
+                ? briefingDisplayScene
+                : titleDisplayScene;
+        drawSceneWithSprites(
+          drawContext,
+          pack,
+          scene,
+          (assetPath) => images.get(assetPath),
+          spriteRuntimeFor(scene).handles,
+        );
+        drawSceneTexts(drawContext, pack, scene, fontAssets);
+      } else if (phase === "victory" && victoryDisplayScene) {
+        drawSceneWithSprites(
+          drawContext,
+          pack,
+          victoryDisplayScene,
+          (assetPath) => images.get(assetPath),
+          spriteRuntimeFor(victoryDisplayScene).handles,
+        );
+        drawSceneTexts(drawContext, pack, victoryDisplayScene, fontAssets);
+      } else if (phase === "gameOver" && defeatDisplayScene) {
+        drawSceneWithSprites(
+          drawContext,
+          pack,
+          defeatDisplayScene,
+          (assetPath) => images.get(assetPath),
+          spriteRuntimeFor(defeatDisplayScene).handles,
+        );
+        drawSceneTexts(drawContext, pack, defeatDisplayScene, fontAssets);
+      } else {
+        drawLevelScene(phase);
+      }
+      hud = runtime.hud();
     }
-    const hud = game.hud();
     drawHudOverlay(
       context as unknown as Parameters<typeof drawHudOverlay>[0],
       {
@@ -838,36 +1048,63 @@ async function boot(): Promise<void> {
     loop.advance(deltaSeconds, (dt) => {
       let inputMask = keyboard.mask | gamepad.mask;
       if (demoMode && inputMask === 0) {
-        const terminal = game.phase === "victory" || game.phase === "gameOver";
-        if (!terminal && demoStep < demoLength) {
-          inputMask = replayInputAt(demoScript, demoStep);
+        if (campaign) {
+          // Кампания-демо: подтверждение раз в 24 шага (титул → меню → выбор →
+          // брифинг → уровень → победа → следующая миссия → финал).
+          if (demoStep % 24 === 0) inputMask = INPUT_C;
+          demoStep++;
+        } else {
+          const runtime = game!;
+          const terminal = runtime.phase === "victory" || runtime.phase === "gameOver";
+          if (!terminal && demoStep < demoLength) {
+            inputMask = replayInputAt(demoScript, demoStep);
+          }
+          demoStep++;
         }
-        demoStep++;
       }
       for (const runtime of sceneSpriteRuntimes.values()) {
         advanceSceneSprites(runtime.handles, dt * 1000);
       }
-      const result = game.step(dt, inputMask);
-      applyGameEvents(result.events);
+      if (campaign) {
+        const result = campaign.step(inputMask);
+        applyGameEvents(result.events);
+      } else {
+        const result = game!.step(dt, inputMask);
+        applyGameEvents(result.events);
+      }
     });
 
     render();
 
     const pressed = [...new Set([...keyboard.pressedButtons(), ...gamepad.pressedButtons()])];
-    const player = game.player;
     const audioState = audioEngine?.state();
     const audioStatus = audioState
       ? ` · Audio: ${audioState.musicSongId ?? "—"}${audioState.musicPaused ? " (paused)" : ""}${
           audioOutput ? ` [${audioOutput.context.state}]` : ""
         }${sfxIds.length > 0 ? ` · SFX: 1-${sfxIds.length}` : ""}`
       : "";
-    const status = `Game: ${pack.game} · Phase: ${game.phase}${demoMode ? " (demo)" : ""} · Time: ${Math.round(
-      game.missionTimeMs / 1000,
-    )}s${player ? ` · HP: ${Math.ceil(player.hp)}/${Math.ceil(player.maxHp)}` : ""} · Entities: ${
-      game.entities.filter((entity) => entity.alive).length
-    }/${game.entities.length} · Enemies: ${game.getEnemyCount()} · Fixed steps: ${loop.stepCount} · Input: ${
-      pressed.length > 0 ? pressed.join(", ") : "—"
-    }${audioStatus}`;
+    let status: string;
+    if (campaign) {
+      const view = campaign.snapshot();
+      const alive = view.entities.filter((entity) => entity.alive).length;
+      status = `Game: ${pack.game} · Phase: ${view.phase}${demoMode ? " (demo)" : ""} · House: ${
+        view.houseId ?? "—"
+      } · Mission: ${view.missionId ?? "—"} · Time: ${Math.round(
+        view.missionTimeMs / 1000,
+      )}s · Entities: ${alive}/${view.entities.length} · Enemies: ${view.enemiesLeft} · Fixed steps: ${
+        loop.stepCount
+      } · Input: ${pressed.length > 0 ? pressed.join(", ") : "—"}${audioStatus}`;
+    } else {
+      const runtime = game!;
+      const player = runtime.player;
+      status = `Game: ${pack.game} · Phase: ${runtime.phase}${demoMode ? " (demo)" : ""} · Time: ${Math.round(
+        runtime.missionTimeMs / 1000,
+      )}s${player ? ` · HP: ${Math.ceil(player.hp)}/${Math.ceil(player.maxHp)}` : ""} · Entities: ${
+        runtime.entities.filter((entity) => entity.alive).length
+      }/${runtime.entities.length} · Enemies: ${runtime.getEnemyCount()} · Fixed steps: ${loop.stepCount} · Input: ${
+        pressed.length > 0 ? pressed.join(", ") : "—"
+      }${audioStatus}`;
+    }
     if (status !== lastStatus) {
       statusElement.textContent = status;
       lastStatus = status;

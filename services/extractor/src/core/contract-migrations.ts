@@ -38,7 +38,7 @@ import {
 } from "@ai-gen-reverser/contracts/process-queue.js";
 import { validateQualityPassportReport } from "@ai-gen-reverser/contracts/quality-passport.js";
 import { parseLevel, parseRemakePack } from "@ai-gen-reverser/contracts/remake-pack.js";
-import { parseRemakeSaveState } from "@ai-gen-reverser/contracts/remake-save-state.js";
+import { parseRemakeSaveStateDocument } from "@ai-gen-reverser/contracts/remake-save-state.js";
 import {
   parseSemanticCoverage,
   parseSemanticRetelling,
@@ -308,7 +308,7 @@ const CONTRACT_VALIDATORS: Record<string, (input: unknown) => unknown> = {
   "game-usage": (input) => validateGameUsage(input),
   "game-budgets": (input) => validateGameBudgetsReport(input),
   "vdp-state": (input) => parseVdpStateSnapshot(input),
-  "remake-save-state": (input) => parseRemakeSaveState(input),
+  "remake-save-state": (input) => parseRemakeSaveStateDocument(input),
 };
 
 /** Валидирует документ текущей версии по известному контракту (если валидатор есть). */

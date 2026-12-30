@@ -153,7 +153,7 @@ workspace/extracted/dune/
     └── web/{index.html,runtime.js,build.json}  # статическая сборка для публикации (build-remake / кнопка Studio)
 ```
 
-Открыть `remake/web/index.html` можно напрямую (`file://`) или раздачей через `web`; `?demo=1` проигрывает скриптованный демо-реплей, `?mode=fidelity` (или кнопка режима на странице) запускает точную копию ROM, `?headless=1&frames=N` — синхронный headless-прогон точной копии без Canvas/RAF/сети (отчёт в `__remakeDebug.getHeadlessReport()`), `?mode=remake` — ремейк (по умолчанию). `build.json` содержит `budgets` (лимиты/факт/`withinBudget`) для `runtime.js`/`index.html`/встроенных data URL. Подробности форматов — [knowledge/browser-remake.md](knowledge/browser-remake.md), [knowledge/native-scenes.md](knowledge/native-scenes.md) и [knowledge/runtime-performance.md](knowledge/runtime-performance.md).
+Открыть `remake/web/index.html` можно напрямую (`file://`) или раздачей через `web`; `?demo=1` проигрывает скриптованный демо-реплей (а в режиме кампании по `game-model` автоматически подтверждает экраны до финала), `?mode=fidelity` (или кнопка режима на странице) запускает точную копию ROM, `?headless=1&frames=N` — синхронный headless-прогон точной копии без Canvas/RAF/сети (отчёт в `__remakeDebug.getHeadlessReport()`), `?mode=remake` — ремейк (по умолчанию). `build.json` содержит `budgets` (лимиты/факт/`withinBudget`) для `runtime.js`/`index.html`/встроенных data URL. Подробности форматов — [knowledge/browser-remake.md](knowledge/browser-remake.md), [knowledge/native-scenes.md](knowledge/native-scenes.md) и [knowledge/runtime-performance.md](knowledge/runtime-performance.md).
 
 ---
 

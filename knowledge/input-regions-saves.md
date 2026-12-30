@@ -138,6 +138,43 @@
   `GameRuntime.loadState()` не переигрывает музыку/SFX (события не эмитятся); внешнее
   состояние хуков/модов сохраняется на их стороне и не входит в снимок.
 
+### Этап 18.1: кампания на открытой логике в `remake-save-state`
+
+- Тот же формат `remake-save-state` v1 (`schemaVersion: 1`) получил вариант кампании:
+  `remakeCampaignSaveStateSchema` (`engine: "open-logic"`, `game`, `frame`, `timeMs`,
+  `session: openLogicSessionStateSchema`, `progress: campaignProgressSchema`, `finale`,
+  `finaleHouseId`), `.strict()`. Legacy-документ `GameRuntime` (`remakeSaveStateSchema`)
+  не изменён (`engine` отсутствует), прежние сейвы валидны.
+- `openLogicSessionStateSchema` (`contracts/open-logic.ts`) хранит `rules`,
+  `OpenLogicState` (включая сущности/производство/спавны/скрипты/переменные/сообщения),
+  `previousInputMask` (0..255), `levelFrame`, `nextProductionSeq/nextBuiltSeq/nextSpawnSeq`
+  и `incomeAccumulators` (≤128 ресурсов, целые ≥0 ≤ `MAX_SAFE_INTEGER`).
+  `OpenLogicSession.exportSessionState()/importSessionState()` валидируют снимок,
+  проверяют совпадение `rules`, существование миссии и соответствие `optionIndex`/
+  `missionIndex` → `missionId`, типы сущностей и ресурсы накопителей; кэш путей
+  пересчитывается. `OpenLogicCampaign.saveState()/loadState()` дополнительно
+  проверяют `game`, нормализуют прогресс по модели, отклоняют финал без
+  `finaleReached` и миссию, заблокированную прогрессом; прогресс домов —
+  `houses.<id> { houseId, completedMissions[], unlockedMissionIndex, finaleReached }`.
+  `loadState` атомарен: сессия импортируется до присваивания прогресса, чтобы
+  отклонённый сейв не оставлял частичных изменений. Верхние границы:
+  `frame ≤ 1e9`, `timeMs/phaseTimeMs/missionTimeMs ≤ 1e12` (`REMAKE_SAVE_STATE_MAX_*`,
+  `OPEN_LOGIC_MAX_MISSION_TIME_MS`); счётчики id сессии (`next*Seq ≤ 1e9`) в
+  `OpenLogicSession.takeSequence` закольцовываются на 1, поэтому экспорт остаётся
+  валидным и после границы.
+- `parseRemakeSaveState`/`validateRemakeSaveState` по-прежнему разбирают только
+  legacy `GameRuntime`; для кампании — `parseRemakeCampaignSaveState`/
+  `validateRemakeCampaignSaveState`/`parseRemakeCampaignSaveStateJson`/
+  `stringifyRemakeCampaignSaveState`; `parseRemakeSaveStateDocument` (используется
+  `contract-migrations`) выбирает вариант по полю `engine`. Ошибки формы —
+  `RemakeSaveStateValidationError` (включая `JSON parse error`).
+- Браузерный `main.ts` в режиме кампании (`pack.gameModel`) отдаёт
+  `remake-save-state` кампании через `__remakeDebug.saveState/loadState`; без
+  `gameModel` — прежний снимок `GameRuntime`. Контракт `__remakeDebug.loadState`
+  одинаков для обоих режимов: `true` при успехе, `false` при ошибке
+  валидации/чужой игре (текст — `getLastLoadError()`); headless-заглушка отдаёт
+  `false`/`null` (TD-50 закрыт). Подробности кампании — `knowledge/open-logic.md`.
+
 ## Reset
 
 - `GenesisHleSystem.reset()`: очищает RAM, VDP (`vdp.reset()`), звук (`sound.reset()`),

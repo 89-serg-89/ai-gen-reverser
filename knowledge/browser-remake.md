@@ -217,6 +217,19 @@ node scripts/build-web.mjs sonic
   модель и передаёт в `createGameSlice`; generic-адаптер при наличии модели строит
   сущности/размещения/переменные/сцены/правила из выбранной миссии, иначе работает
   по `gameplay.json`. Подробности — [game-model.md](game-model.md).
+- **Кампания на открытой логике (18.1):** при наличии `pack.gameModel` браузерный
+  `main.ts` вместо generic `GameRuntime` создаёт `OpenLogicCampaign`
+  (`packages/runtime/src/remake/campaign.ts`) поверх `OpenLogicSession`: все миссии
+  модели по домам с прогрессом/блокировкой закрытых, победа → следующая миссия/финал
+  дома, поражение → повтор/меню, save/load через `remake-save-state` (`engine:
+  "open-logic"`). Рендер: сцены фаз из `game-model.scenes` (фолбэк `screenFlow`),
+  `level/pause` — тайловый уровень + сущности модели, музыка фаз и SFX пака по
+  абстрактным cue; `?demo=1` подтверждает экраны до финала. `__remakeDebug` отдаёт
+  `getCampaignState/getCampaignProgress/getCampaignMissions/getOpenLogicState`,
+  `saveState/loadState` работают с кампанией, а `getSnapshot/getPhase/getLogicState`
+  совместимы с `GameRuntime`-снимком (`defeat` → `gameOver`, `finale` → `victory`).
+  Без `gameModel` поведение прежнее. Подробности — [open-logic.md](open-logic.md),
+  [input-regions-saves.md](input-regions-saves.md).
 - **Адаптер `services/studio/src/games/` (с 14.3 без адаптеров под игру)**:
   - `generic.ts` — `createGenericSlice`: строит срез из `gameplay.entities`/`initialState`,
     выводит `rules` из строк `gameplay.rules` (`victoryCondition`/`defeatCondition`) и

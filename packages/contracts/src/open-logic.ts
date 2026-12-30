@@ -22,6 +22,8 @@ export const OPEN_LOGIC_MAX_MISSION_SCRIPTS = 64;
 export const OPEN_LOGIC_MAX_MESSAGES = 32;
 export const OPEN_LOGIC_MAX_VARIABLES = 128;
 export const OPEN_LOGIC_MAX_VARIABLE_VALUE = 1_000_000_000;
+/** Верхняя граница времени миссии в снимках/состоянии (≈31.7 года). */
+export const OPEN_LOGIC_MAX_MISSION_TIME_MS = 1_000_000_000_000;
 
 export const OPEN_LOGIC_PHASES = [
   "title",
@@ -57,7 +59,7 @@ export type OpenLogicObjectiveStatus = (typeof OPEN_LOGIC_OBJECTIVE_STATUSES)[nu
 export const OPEN_LOGIC_ORDER_KINDS = ["move", "attack", "hold", "stop"] as const;
 export type OpenLogicOrderKind = (typeof OPEN_LOGIC_ORDER_KINDS)[number];
 
-const identifierSchema = z
+export const identifierSchema = z
   .string()
   .min(1)
   .max(128)
@@ -382,7 +384,7 @@ export const openLogicStateSchema = z
     cursor: openLogicPointSchema,
     camera: openLogicPointSchema,
     resources: resourcesRecordSchema,
-    missionTimeMs: nonNegativeInt,
+    missionTimeMs: nonNegativeInt.max(OPEN_LOGIC_MAX_MISSION_TIME_MS),
     hud: openLogicHudSchema,
     entities: z.array(openLogicEntityStateSchema).max(OPEN_LOGIC_MAX_ENTITIES).default([]),
     production: z.array(openLogicProductionEntrySchema).max(OPEN_LOGIC_MAX_PRODUCTION).default([]),
@@ -397,6 +399,36 @@ export const openLogicStateSchema = z
   })
   .strict();
 export type OpenLogicState = z.output<typeof openLogicStateSchema>;
+
+/**
+ * Этап 18.1: полное сериализуемое состояние `OpenLogicSession` для save/load
+ * (`remake-save-state` в режиме open-logic). Помимо `OpenLogicState` хранит
+ * внутренние счётчики и накопители, чтобы продолжение после загрузки было
+ * детерминированным (пути/кэш пересчитываются заново).
+ */
+export const openLogicSessionMaxSeq = 1_000_000_000;
+export const openLogicSessionStateSchema = z
+  .object({
+    rules: z.enum(["auto", "manual"]),
+    state: openLogicStateSchema,
+    previousInputMask: z.number().int().min(0).max(0xff),
+    levelFrame: nonNegativeInt.max(1_000_000_000),
+    nextProductionSeq: z.number().int().min(1).max(openLogicSessionMaxSeq),
+    nextBuiltSeq: z.number().int().min(1).max(openLogicSessionMaxSeq),
+    nextSpawnSeq: z.number().int().min(1).max(openLogicSessionMaxSeq),
+    incomeAccumulators: z
+      .record(identifierSchema, z.number().int().min(0).max(Number.MAX_SAFE_INTEGER))
+      .superRefine((accumulators, ctx) => {
+        if (Object.keys(accumulators).length > OPEN_LOGIC_MAX_RESOURCES) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `incomeAccumulators declares more than ${OPEN_LOGIC_MAX_RESOURCES} entries`,
+          });
+        }
+      }),
+  })
+  .strict();
+export type OpenLogicSessionState = z.output<typeof openLogicSessionStateSchema>;
 
 const openLogicPointExpectationSchema = openLogicPointSchema.partial().strict();
 
@@ -421,7 +453,7 @@ export const openLogicStateExpectationSchema = z
     cursor: openLogicPointExpectationSchema.optional(),
     camera: openLogicPointExpectationSchema.optional(),
     resources: resourcesRecordSchema.optional(),
-    missionTimeMs: nonNegativeInt.optional(),
+    missionTimeMs: nonNegativeInt.max(OPEN_LOGIC_MAX_MISSION_TIME_MS).optional(),
     hud: openLogicHudExpectationSchema.optional(),
     entities: z.array(openLogicEntityExpectationSchema).max(OPEN_LOGIC_MAX_ENTITIES).optional(),
     entityCount: nonNegativeInt.max(OPEN_LOGIC_MAX_ENTITIES).optional(),
@@ -455,7 +487,7 @@ export const openLogicInitialStateSchema = z
     missionIndex: nonNegativeInt.max(63).optional(),
     cursor: openLogicPointSchema.optional(),
     selectedEntityId: identifierSchema.nullable().optional(),
-    missionTimeMs: nonNegativeInt.optional(),
+    missionTimeMs: nonNegativeInt.max(OPEN_LOGIC_MAX_MISSION_TIME_MS).optional(),
     resources: resourcesRecordSchema.optional(),
     variables: variablesRecordSchema.optional(),
     collectedResources: nonNegativeResourcesRecordSchema.optional(),
@@ -662,6 +694,12 @@ export function validateOpenLogicScenario(input: unknown): OpenLogicScenarioConf
 
 export function validateOpenLogicState(input: unknown): OpenLogicState {
   const parsed = openLogicStateSchema.safeParse(input);
+  if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
+  return parsed.data;
+}
+
+export function validateOpenLogicSessionState(input: unknown): OpenLogicSessionState {
+  const parsed = openLogicSessionStateSchema.safeParse(input);
   if (!parsed.success) throw new OpenLogicValidationError(formatIssues(parsed.error));
   return parsed.data;
 }

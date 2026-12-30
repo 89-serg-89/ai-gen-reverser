@@ -403,11 +403,17 @@ export interface RemakeDebugSnapshot {
   getFixedSteps(): number;
   saveState?: () => unknown;
   loadState?: (input: unknown) => boolean;
+  getLastLoadError?(): string | null;
   getLogicState(): Record<string, unknown> | null;
   getAudioState(): Record<string, unknown> | null;
   getModsState(): Record<string, unknown> | null;
   getBindingsState?(): Record<string, unknown> | null;
   getOverridesState?(): Record<string, unknown> | null;
+  /** Этап 18.1: отладочный доступ к кампании на открытой логике. */
+  getCampaignState?(): Record<string, unknown> | null;
+  getCampaignProgress?(): Record<string, unknown> | null;
+  getCampaignMissions?(): Array<Record<string, unknown>> | null;
+  getOpenLogicState?(): Record<string, unknown> | null;
 }
 
 export interface HeadlessFrameRecord {

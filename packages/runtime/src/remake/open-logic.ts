@@ -20,16 +20,19 @@ import {
   OPEN_LOGIC_MAX_COOLDOWN_MS,
   OPEN_LOGIC_MAX_ENTITIES,
   OPEN_LOGIC_MAX_MESSAGES,
+  OPEN_LOGIC_MAX_MISSION_TIME_MS,
   OPEN_LOGIC_MAX_MISSION_SCRIPTS,
   OPEN_LOGIC_MAX_NEXT_SPAWN_MS,
   OPEN_LOGIC_MAX_PRODUCTION,
   OPEN_LOGIC_MAX_VARIABLE_VALUE,
   OPEN_LOGIC_MAX_VARIABLES,
   OPEN_LOGIC_SCHEMA_VERSION,
+  openLogicSessionMaxSeq,
   validateOpenLogicInitialState,
   validateOpenLogicOrder,
   validateOpenLogicReport,
   validateOpenLogicScenario,
+  validateOpenLogicSessionState,
   validateOpenLogicState,
   validateOpenLogicViewport,
   type OpenLogicCheckpoint,
@@ -46,6 +49,7 @@ import {
   type OpenLogicReport,
   type OpenLogicScenarioConfig,
   type OpenLogicScriptState,
+  type OpenLogicSessionState,
   type OpenLogicSpawnState,
   type OpenLogicState,
   type OpenLogicStateExpectation,
@@ -346,6 +350,10 @@ export interface OpenLogicSessionOptions {
   viewport?: OpenViewport;
   rules?: "auto" | "manual";
   initialState?: OpenLogicScenarioConfig["initialState"];
+  /** Этап 18.1: доступность миссии для выбора (кампания блокирует ещё не открытые). */
+  isMissionAvailable?: (selection: OpenMissionSelection) => boolean;
+  /** Этап 18.1: предыдущая маска ввода (чтобы удержание кнопки не сработало на новом экране). */
+  previousInputMask?: number;
 }
 
 export interface OpenLogicStepEvents {
@@ -819,6 +827,7 @@ export class OpenLogicSession {
   readonly model: GameModel;
   readonly viewport: OpenViewport;
   private readonly rulesMode: "auto" | "manual";
+  private readonly missionAccess?: (selection: OpenMissionSelection) => boolean;
   private current: OpenLogicState;
   private currentEntities: OpenLogicEntity[] = [];
   private previousInputMask = 0;
@@ -840,6 +849,17 @@ export class OpenLogicSession {
     this.model = model;
     this.viewport = validateOpenLogicViewport(options.viewport ?? DEFAULT_VIEWPORT);
     this.rulesMode = options.rules === "manual" ? "manual" : "auto";
+    this.missionAccess = options.isMissionAvailable;
+    if (options.previousInputMask !== undefined) {
+      if (
+        !Number.isInteger(options.previousInputMask) ||
+        options.previousInputMask < 0 ||
+        options.previousInputMask > 0xff
+      ) {
+        throw new Error("previousInputMask must be an integer in 0..255");
+      }
+      this.previousInputMask = options.previousInputMask;
+    }
     const initial =
       options.initialState !== undefined
         ? validateOpenLogicInitialState(options.initialState)
@@ -1027,6 +1047,118 @@ export class OpenLogicSession {
     };
   }
 
+  /** Этап 18.1: лёгкая копия состояния для рендера/UI без повторной zod-валидации. */
+  stateCopy(): OpenLogicState {
+    return cloneOpenLogicStateRaw(this.current);
+  }
+
+  /** Текущая фаза без клонирования состояния. */
+  get phase(): OpenLogicPhase {
+    return this.current.phase;
+  }
+
+  get missionId(): string | null {
+    return this.current.missionId;
+  }
+
+  get optionIndex(): number {
+    return this.current.optionIndex;
+  }
+
+  get missionIndex(): number {
+    return this.current.missionIndex;
+  }
+
+  get missionTimeMs(): number {
+    return this.current.missionTimeMs;
+  }
+
+  get rules(): "auto" | "manual" {
+    return this.rulesMode;
+  }
+
+  /** Этап 18.1: полное сериализуемое состояние сессии для `remake-save-state`. */
+  exportSessionState(): OpenLogicSessionState {
+    return validateOpenLogicSessionState({
+      rules: this.rulesMode,
+      state: structuredCloneState(this.current),
+      previousInputMask: this.previousInputMask,
+      levelFrame: this.levelFrame,
+      nextProductionSeq: this.nextProductionSeq,
+      nextBuiltSeq: this.nextBuiltSeq,
+      nextSpawnSeq: this.nextSpawnSeq,
+      incomeAccumulators: Object.fromEntries(this.incomeAccumulators),
+    });
+  }
+
+  /** Этап 18.1: восстановление состояния сессии из валидированного снимка. */
+  importSessionState(input: unknown): void {
+    const saved = validateOpenLogicSessionState(input);
+    if (saved.rules !== this.rulesMode) {
+      throw new Error(
+        `Session rules '${saved.rules}' do not match current rules '${this.rulesMode}'`,
+      );
+    }
+    const state = saved.state;
+    if (state.missionId !== null) {
+      if (!Object.hasOwn(this.model.missions, state.missionId)) {
+        throw new Error(`Save state mission '${state.missionId}' is not present in game model`);
+      }
+      const selection = resolveOpenMissionSelection(
+        this.model,
+        state.optionIndex,
+        state.missionIndex,
+      );
+      if (!selection || selection.missionId !== state.missionId) {
+        throw new Error(
+          `Save state mission '${state.missionId}' does not match option ${state.optionIndex} / mission ${state.missionIndex}`,
+        );
+      }
+    }
+    for (const entity of state.entities) {
+      if (
+        !Object.hasOwn(this.model.units, entity.type) &&
+        !Object.hasOwn(this.model.buildings, entity.type)
+      ) {
+        throw new Error(`Save state entity '${entity.id}' references unknown type '${entity.type}'`);
+      }
+    }
+    for (const resource of Object.keys(saved.incomeAccumulators)) {
+      if (!Object.hasOwn(this.model.resources, resource)) {
+        throw new Error(`Save state income accumulator references unknown resource '${resource}'`);
+      }
+    }
+    this.current = cloneOpenLogicStateRaw(state);
+    this.currentEntities = state.entities.map((entity) => ({
+      id: entity.id,
+      type: entity.type,
+      kind: entity.kind,
+      ...(entity.name !== undefined ? { name: entity.name } : {}),
+      faction: entity.faction,
+      x: entity.x,
+      y: entity.y,
+      width: entity.width,
+      height: entity.height,
+      alive: entity.alive,
+      hp: entity.hp,
+      maxHp: entity.maxHp,
+      built: entity.built,
+      order: entity.order !== null ? { ...entity.order } : null,
+      cooldownMs: entity.cooldownMs,
+    }));
+    this.previousInputMask = saved.previousInputMask;
+    this.levelFrame = saved.levelFrame;
+    this.nextProductionSeq = saved.nextProductionSeq;
+    this.nextBuiltSeq = saved.nextBuiltSeq;
+    this.nextSpawnSeq = saved.nextSpawnSeq;
+    this.pathCache.clear();
+    this.incomeAccumulators.clear();
+    for (const [resource, value] of Object.entries(saved.incomeAccumulators)) {
+      this.incomeAccumulators.set(resource, value);
+    }
+    this.refreshDerived();
+  }
+
   activeMap(): GameModel["maps"][string] | undefined {
     const mission = this.currentMission();
     return mission && Object.hasOwn(this.model.maps, mission.mapId)
@@ -1122,14 +1254,51 @@ export class OpenLogicSession {
     });
   }
 
-  private selectMission(optionIndex: number, missionIndex: number): void {
+  private isSelectionAvailable(optionIndex: number, missionIndex: number): OpenMissionSelection | null {
     const selection = resolveOpenMissionSelection(this.model, optionIndex, missionIndex);
-    if (!selection) return;
+    if (!selection) return null;
+    if (this.missionAccess && !this.missionAccess(selection)) return null;
+    return selection;
+  }
+
+  private applySelection(selection: OpenMissionSelection): void {
     this.current.optionIndex = selection.optionIndex;
     this.current.missionIndex = selection.missionIndex;
     this.current.missionId = selection.missionId;
     this.current.selectedEntityId = null;
     this.refreshMission();
+  }
+
+  /** Этап 18.1: смена дома с пропуском недоступных опций (кампания). */
+  private selectAdjacentOption(optionIndex: number, delta: number): void {
+    const groups = listOpenMissionGroups(this.model);
+    if (groups.length === 0) return;
+    for (let step = 1; step <= groups.length; step++) {
+      const option = wrapIndex(optionIndex + delta * step, groups.length);
+      const selection = this.isSelectionAvailable(option, 0);
+      if (selection) {
+        this.applySelection(selection);
+        return;
+      }
+    }
+  }
+
+  /** Этап 18.1: смена миссии внутри дома с обходом только доступных (кампания). */
+  private selectAdjacentMission(optionIndex: number, missionIndex: number, delta: number): void {
+    const groups = listOpenMissionGroups(this.model);
+    if (groups.length === 0) return;
+    const option = wrapIndex(optionIndex, groups.length);
+    const group = groups[option]!;
+    const available: number[] = [];
+    for (let index = 0; index < group.missions.length; index++) {
+      if (this.isSelectionAvailable(option, index)) available.push(index);
+    }
+    if (available.length === 0) return;
+    const position = available.indexOf(missionIndex);
+    const nextPosition =
+      position < 0 ? 0 : wrapIndex(position + delta, available.length);
+    const selection = this.isSelectionAvailable(option, available[nextPosition]!);
+    if (selection) this.applySelection(selection);
   }
 
   private moveCursor(dx: number, dy: number): void {
@@ -1214,8 +1383,8 @@ export class OpenLogicSession {
       this.current.resources[resource] = current - amount;
     }
     const usedIds = new Set(this.current.production.map((entry) => entry.id));
-    let id = `prod_${this.nextProductionSeq++}`;
-    while (usedIds.has(id)) id = `prod_${this.nextProductionSeq++}`;
+    let id = `prod_${this.takeSequence("production")}`;
+    while (usedIds.has(id)) id = `prod_${this.takeSequence("production")}`;
     const entry: OpenLogicProductionEntry = {
       id,
       producerId,
@@ -1229,11 +1398,28 @@ export class OpenLogicSession {
     return { ...entry };
   }
 
+  /** Этап 18.1: выдача порядкового номера id с закольцовыванием в границах схемы снимка. */
+  private takeSequence(kind: "production" | "built" | "spawn"): number {
+    let current: number;
+    if (kind === "production") {
+      current = this.nextProductionSeq;
+      this.nextProductionSeq = current >= openLogicSessionMaxSeq ? 1 : current + 1;
+    } else if (kind === "built") {
+      current = this.nextBuiltSeq;
+      this.nextBuiltSeq = current >= openLogicSessionMaxSeq ? 1 : current + 1;
+    } else {
+      current = this.nextSpawnSeq;
+      this.nextSpawnSeq = current >= openLogicSessionMaxSeq ? 1 : current + 1;
+    }
+    return current;
+  }
+
   private nextGeneratedId(prefix: string, typeId: string, used: Set<string>): string {
-    let seq = prefix === "built" ? this.nextBuiltSeq++ : this.nextSpawnSeq++;
+    let seq =
+      prefix === "built" ? this.takeSequence("built") : this.takeSequence("spawn");
     let id = `${typeId}_${prefix}_${seq}`;
     while (used.has(id)) {
-      seq = prefix === "built" ? this.nextBuiltSeq++ : this.nextSpawnSeq++;
+      seq = prefix === "built" ? this.takeSequence("built") : this.takeSequence("spawn");
       id = `${typeId}_${prefix}_${seq}`;
     }
     return id;
@@ -1947,11 +2133,11 @@ export class OpenLogicSession {
     } else if (current.phase === "select") {
       if (accept(INPUT_LEFT | INPUT_RIGHT)) {
         const delta = accept(INPUT_LEFT) ? -1 : 1;
-        this.selectMission(current.optionIndex + delta, 0);
+        this.selectAdjacentOption(current.optionIndex, delta);
         sfx = "move";
       } else if (accept(INPUT_UP | INPUT_DOWN)) {
         const delta = accept(INPUT_UP) ? -1 : 1;
-        this.selectMission(current.optionIndex, current.missionIndex + delta);
+        this.selectAdjacentMission(current.optionIndex, current.missionIndex, delta);
         sfx = "move";
       } else if (accept(CONFIRM_BITS)) {
         current.phase = "briefing";
@@ -2038,8 +2224,11 @@ export class OpenLogicSession {
           current.selectedEntityId = cycleOpenSelection(this.currentEntities, current.selectedEntityId);
           sfx = "select";
         }
-        current.missionTimeMs = Math.round(current.missionTimeMs + OPEN_LOGIC_FRAME_MS);
-        this.levelFrame += 1;
+        current.missionTimeMs = Math.min(
+          OPEN_LOGIC_MAX_MISSION_TIME_MS,
+          Math.round(current.missionTimeMs + OPEN_LOGIC_FRAME_MS),
+        );
+        this.levelFrame = Math.min(openLogicSessionMaxSeq, this.levelFrame + 1);
         const simulated = this.stepSimulationFrame();
         combat = simulated.combat;
         production = simulated.production;
@@ -2143,8 +2332,8 @@ export class OpenLogicSession {
   }
 }
 
-function structuredCloneState(state: OpenLogicState): OpenLogicState {
-  return validateOpenLogicState({
+function cloneOpenLogicStateRaw(state: OpenLogicState): OpenLogicState {
+  return {
     ...state,
     cursor: { ...state.cursor },
     camera: { ...state.camera },
@@ -2169,7 +2358,11 @@ function structuredCloneState(state: OpenLogicState): OpenLogicState {
     scripts: Object.fromEntries(
       Object.entries(state.scripts).map(([id, entry]) => [id, { ...entry }]),
     ),
-  });
+  };
+}
+
+function structuredCloneState(state: OpenLogicState): OpenLogicState {
+  return validateOpenLogicState(cloneOpenLogicStateRaw(state));
 }
 
 function compareValue(path: string, expected: unknown, actual: unknown, mismatches: string[]): void {

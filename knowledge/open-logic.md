@@ -271,33 +271,100 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
   `dune-mission1-defeat` (5210 кадров) — к `defeat` по `entityDefeated` игрока.
   Оба сценария проходят без оракула на локальной модели (`tests/studio-logic.test.ts`).
 
+## Кампания в браузере (этап 18.1)
+
+Слой кампании поверх `OpenLogicSession` — `packages/runtime/src/remake/campaign.ts`
+(`OpenLogicCampaign`). Он не знает id конкретной игры: дома и миссии берутся из
+`listOpenMissionGroups(model)` / `game-model.missions`, прогресс — по дому.
+
+- **Прогресс:** `CampaignProgress` (`remake-save-state`: `houses.<houseId>` с
+  `completedMissions[]`, `unlockedMissionIndex`, `finaleReached`) создаётся
+  `createInitialCampaignProgress(model)` (в каждом доме открыта только первая
+  миссия), нормализуется `normalizeCampaignProgress(model, progress)` (новые дома,
+  отбрасывание чужих/несуществующих миссий, префикс открытых миссий, финал по
+  пройденной последней миссии) и отдаётся списком `listCampaignMissions` /
+  `campaign.missions()`. Дома независимы: прохождение миссий alpha не открывает
+  миссии beta. `OpenLogicSession` получает `isMissionAvailable`, поэтому в `select`
+  стрелки ходят только по открытым миссиям (закрытые пропускаются), а `previousInputMask`
+  не даёт удержанию кнопки сработать на следующем экране.
+- **Переходы:** победа записывает миссию в `completedMissions`, открывает следующую
+  (`unlockedMissionId`) и для последней миссии дома ставит `finaleReached`;
+  подтверждение на экране победы ведёт в `briefing` следующей миссии или в фазу
+  `finale` (если это последняя миссия дома), `B` — в `title`; поражение прогресс не
+  меняет, подтверждение перезапускает миссию свежей сессией (`briefing`), `B` — в
+  `title`; `B` из паузы — в `title`; выход из финала подтверждением/`B` — в `title`
+  с сохранением прогресса. `finale` — фаза слоя кампании поверх `victory`-сессии
+  (сцена `victory`, HUD «Campaign complete: <дом>», `Missions: N/N`).
+- **HUD/события:** `campaign.hud()` расширяет HUD открытой логики строками дома/
+  миссии в `select/menu` и подсказками фаз; `campaign.step(inputMask)` возвращает
+  `{ phase, previousPhase, frame, timeMs, missionTimeMs, events, outcome?, finale }`,
+  события `phase/sfx (cue)/missionComplete/missionFailed/finale` (аудио-привязка —
+  в `main.ts` по паку, без ветвлений по id игры).
+- **Сохранение/загрузка:** `campaign.saveState()`/`loadState()` используют формат
+  `remake-save-state` v1 с `engine: "open-logic"` (`remakeCampaignSaveStateSchema`:
+  `session` — `openLogicSessionStateSchema`, `progress`, `finale`, `finaleHouseId`).
+  `OpenLogicSession.exportSessionState()`/`importSessionState()` сохраняют
+  `OpenLogicState` и внутренние счётчики/накопители (`previousInputMask`,
+  `levelFrame`, `nextProductionSeq/nextBuiltSeq/nextSpawnSeq`, `incomeAccumulators`,
+  `rules`); кэш путей пересчитывается, после загрузки симуляция продолжается
+  покадрово детерминированно. При загрузке проверяются `game`, форма прогресса,
+  существование/незаблокированность миссии, типы сущностей, правило-режим и
+  согласованность финала/финального дома. Legacy-снимок `GameRuntime` (`engine`
+  отсутствует) разбирается прежним `parseRemakeSaveState`; общий
+  `parseRemakeSaveStateDocument` (миграции контрактов) принимает оба вида.
+  `viewport` в снимок сессии не входит: `importSessionState` пересчитывает
+  производные (камеру) от viewport текущей сессии (в кампании он фиксирован из
+  конструктора/пака); `normalizeCampaignProgress` при загрузке сохраняет
+  переданный `unlockedMissionIndex` (клампится к числу миссий дома) — это
+  позволяет импортировать/сидировать прогресс, открывая миссии без пройденных
+  предыдущих; прогресс — локальное состояние пользователя, не доверенный ввод
+  сети.
+- **Браузерный `main.ts`:** при наличии `pack.gameModel` создаётся
+  `OpenLogicCampaign` (без ROM/точного ядра); фазы рисуют сцены из `game-model.scenes`
+  с фолбэком на `screenFlow`, `level/pause` — тайловый уровень + сущности модели
+  (`entity-renderer`), музыка фаз/SFX — из `slice.audio` и SFX-пака (абстрактные
+  cue `select/move/confirm/cancel/victory/defeat`), `?demo=1` подтверждает экраны
+  раз в 24 шага до финала. `__remakeDebug` дополнительно отдаёт
+  `getCampaignState()`, `getCampaignProgress()`, `getCampaignMissions()`,
+  `getOpenLogicState()`; `saveState/loadState` работают с кампанийным save state, а
+  `getSnapshot/getPhase/getLogicState` — с состоянием кампании (`defeat` маппится в
+  `gameOver`, `finale` — в `victory` для совместимости `GameRuntime`-снимка). Без
+  `gameModel` остаётся прежний generic `GameRuntime` (обратная совместимость
+  синтетических E2E/headless-фикстур).
+
 ## Ограничения
 
-- `OpenLogicSession` пока не подключён к браузерному `main.ts`/`GameRuntime` как
-  замена рендера/ввода: это эталонная читаемая реализация для сверки и регрессии
-  (17.6 — `knowledge/studio-logic.md`); потребители — `verifyOpenLogicScenario`,
-  `runOpenLogicScenario`, `runStudioLogicRegression` (Studio), тесты и сценарии
-  `dune-mission1-*`. Диспетчер функций `native/open/override` и политика
-  публикуемой сборки — `knowledge/function-dispatch.md`.
+- `OpenLogicCampaign` подключён к браузерному `main.ts` при наличии
+  `pack.gameModel`; `OpenLogicSession` сам по себе остаётся эталонной читаемой
+  реализацией для сверки и регрессии (17.6 — `knowledge/studio-logic.md`) и
+  используется кампанией, `verifyOpenLogicScenario`, `runOpenLogicScenario`,
+  `runStudioLogicRegression` и сценариями `dune-mission1-*`. Диспетчер функций
+  `native/open/override` и политика публикуемой сборки — `knowledge/function-dispatch.md`.
 - Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом
   (как в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой
   логики проверяется по checkpoint-ожиданиям.
 - Извлечённая Dune-модель без `placements` (17.2), поэтому реальные миссии Dune
-  пока пусты; `dune-gameplay` использует сценарные сущности из реальных таблиц
-  юнитов Dune. `produces`/`storage` в Dune-модели не извлечены — работает fallback
-  «любое живое здание игрока может производить» и `incomePerSecond`/`storage` из
-  конфига.
+  пока пусты (цели выполняются правилами модели, старт с базовыми ресурсами);
+  `dune-gameplay` использует сценарные сущности из реальных таблиц юнитов Dune.
+  `produces`/`storage` в Dune-модели не извлечены — работает fallback «любое живое
+  здание игрока может производить» и `incomePerSecond`/`storage` из конфига.
+- Прогресс кампании живёт в памяти сессии и в `remake-save-state` (save/load через
+  `__remakeDebug`/API); автосохранение в `localStorage` и UI-меню сейвов — вне
+  шага 18.1. Режим кампании не привязывает SDK-хуки к `GameRuntime` (хуки
+  остаются в generic-режиме без модели). `?demo=1` кампании рассчитывает на
+  достижимые цели модели (в Dune первая миссия завершается по ресурсам сразу).
 - Боевая модель упрощённая: нет снарядов/траекторий/сплэша/брони по типам урона,
   `attackRange` трактуется в клетках, `reloadTicks` — в кадрах 60 Гц; `collectedResources`
   пополняется скриптами `collectResource` (добыча спайса юнитами не моделируется;
   экономика — старт + пассивный доход + постройка). Пути ограничены 8192 расширениями;
   лимит симуляции — 256 сущностей.
 - `delayMs` записей спавна и ручные триггеры в `step` не обрабатываются (ручные —
-  через `triggerSpawn`/`triggerScript`); `spawnWaves` не восстановляется из снимка
-  состояния (сессия не поддерживает загрузку снимка). Скрипты миссий — декларативные
-  (без ветвлений/циклов), только действия из `game-model`; извлечённые Dune-скрипты
-  (`.EMC`/`SCEN*.INI`) в `game-model` пока не транслируются (17.2 сохраняет их как
-  исходные файлы с evidence).
+  через `triggerSpawn`/`triggerScript`); `spawnWaves`/накопления спавнов
+  восстанавливаются только из полного `openLogicSessionStateSchema` дохода/скриптов
+  (состояние сессии), а не из частичного `OpenLogicState`. Скрипты миссий —
+  декларативные (без ветвлений/циклов), только действия из `game-model`;
+  извлечённые Dune-скрипты (`.EMC`/`SCEN*.INI`) в `game-model` пока не транслируются
+  (17.2 сохраняет их как исходные файлы с evidence).
 - Ввод по фронту нажатия; автоповтор при удержании и игровые тайминги анимаций/боя —
   вне 17.3–17.4. `missionTimeMs` фиксированный шаг 1/60 с (`Math.round`), не привязан
   к реальному времени оракула.
