@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { PNG } from "pngjs";
+import { validateOpenLogicScenario } from "@ai-gen-reverser/contracts/open-logic.js";
 import { runNativeHeadless } from "@ai-gen-reverser/runtime/index.js";
 import { buildRemakeWeb } from "@ai-gen-reverser/builder/remake-build.js";
 import {
@@ -725,5 +726,401 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         await session.close();
       }
     }, 120000);
+  });
+
+  describe("Этап 19.1: один проект Studio — графика + тексты + логика → предпросмотр → publish → игра", () => {
+    const game = "dune";
+    const scenarioId = "mission1-auto-victory";
+    let projectWs: SyntheticWorkspace;
+    let projectServer: Awaited<ReturnType<typeof startStudioServer>>;
+
+    async function postJson(
+      url: string,
+      body: unknown,
+    ): Promise<{ status: number; body: Record<string, any> }> {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    }
+
+    async function fetchPng(url: string): Promise<PNG> {
+      const response = await fetch(url);
+      expect(response.status, url).toBe(200);
+      expect(response.headers.get("content-type")).toContain("image/png");
+      return PNG.sync.read(Buffer.from(await response.arrayBuffer()));
+    }
+
+    function countRgb(png: PNG, r: number, g: number, b: number): number {
+      let count = 0;
+      for (let offset = 0; offset < png.data.length; offset += 4) {
+        if (png.data[offset] === r && png.data[offset + 1] === g && png.data[offset + 2] === b) count++;
+      }
+      return count;
+    }
+
+    async function submitStudioForm(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      form: ReturnType<Awaited<ReturnType<typeof openBrowserPage>>["page"]["locator"]>,
+    ): Promise<Record<string, any>> {
+      const responsePromise = page.waitForResponse(
+        (response) =>
+          response.url() === `${projectServer.url}/studio/${game}/api/edit` &&
+          response.request().method() === "POST",
+        { timeout: 30000 },
+      );
+      // DOM-клик: в длинной панели логики Playwright-клик может перекрываться
+      // sticky-элементами при скролле; кнопка всё равно шлёт реальный submit-обработчик.
+      await form
+        .locator('button[type="submit"]')
+        .evaluate((button) => (button as HTMLButtonElement).click());
+      const response = await responsePromise;
+      expect(response.status()).toBe(200);
+      return (await response.json()) as Record<string, any>;
+    }
+
+    async function waitPhase(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      phase: string,
+    ): Promise<void> {
+      await page.waitForFunction(
+        (expected) => window.__remakeDebug.getCampaignState()?.phase === expected,
+        phase,
+        { timeout: 15000 },
+      );
+    }
+
+    async function waitSteps(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      delta: number,
+    ): Promise<void> {
+      const current = await page.evaluate(() => window.__remakeDebug.getFixedSteps());
+      await page.waitForFunction(
+        ({ start, steps }) => window.__remakeDebug.getFixedSteps() >= start + steps,
+        { start: current, steps: delta },
+        { timeout: 10000 },
+      );
+    }
+
+    async function confirmPhase(
+      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+      nextPhase: string,
+    ): Promise<void> {
+      await page.keyboard.down("Enter");
+      await waitPhase(page, nextPhase);
+      await page.keyboard.up("Enter");
+      await waitSteps(page, 2);
+    }
+
+    beforeAll(async () => {
+      projectWs = await setupSyntheticWorkspace(game, {
+        withNative: false,
+        gameModel: buildSyntheticCampaignModel(game),
+        openLogic: {
+          scenarios: [
+            validateOpenLogicScenario({
+              id: scenarioId,
+              frames: 2,
+              rules: "auto",
+              initialState: { phase: "level" },
+              events: [],
+              checkpoints: [
+                {
+                  id: "victory",
+                  frame: 1,
+                  checkFrame: false,
+                  expected: {
+                    phase: "victory",
+                    missionId: "alpha_mission1",
+                    hud: {
+                      objectives: [
+                        { id: "primary", title: "Mission 1 goal", status: "complete" },
+                      ],
+                    },
+                  },
+                },
+              ],
+            }),
+          ],
+        },
+      });
+      projectServer = await startStudioServer({
+        workspaceRoot: projectWs.ws.root,
+        extractedRoot: path.join(projectWs.ws.root, "extracted"),
+        publishService: true,
+      });
+    }, 120000);
+
+    afterAll(async () => {
+      await projectServer?.close();
+      projectWs?.ws.cleanup();
+    });
+
+    it("правит графику, текст и логику в одном проекте, показывает предпросмотр и публикует играемую изменённую игру", async () => {
+      const session = await openBrowserPage(browser);
+      try {
+        const page = session.page;
+        page.setDefaultTimeout(60000);
+        await page.goto(`${projectServer.url}/studio/${game}/`, { waitUntil: "load" });
+        await page.waitForSelector("[data-studio-root]");
+        const revisionBefore = await page.evaluate(() =>
+          document.querySelector("[data-studio-root]")?.getAttribute("data-current-revision"),
+        );
+        expect(revisionBefore).toBeTruthy();
+
+        // Базовая линия предпросмотра: сценарий логики проходит (цель достигнута сразу),
+        // текст «DUNE» и палитра уровня ещё без правок.
+        const textPreviewUrl = `${projectServer.url}/studio/${game}/preview/text/text_0x0e0000.png`;
+        const levelPreviewUrl = `${projectServer.url}/studio/${game}/preview/level/arena.png`;
+        const textPreviewBefore = await fetchPng(textPreviewUrl);
+        const levelPreviewBefore = await fetchPng(levelPreviewUrl);
+        expect(countRgb(levelPreviewBefore, 255, 0, 255)).toBe(0);
+        const baselineRegression = await postJson(
+          `${projectServer.url}/studio/${game}/api/logic-regression`,
+          {},
+        );
+        expect(baselineRegression.status).toBe(200);
+        expect(baselineRegression.body.report).toMatchObject({ ok: true, regressions: 0 });
+        expect(baselineRegression.body.report.scenarios[0]).toMatchObject({
+          id: scenarioId,
+          status: "unchanged",
+        });
+
+        // 1. Тексты: «DUNE» → «DUNE DUNE», предпросмотр PNG расширяется.
+        const textForm = page.locator(
+          `#editor-texts form[data-edit-type="text-value"][data-text-id="text_0x0e0000"]`,
+        );
+        await textForm.locator('textarea[name="text"]').fill("DUNE DUNE");
+        const textEdit = await submitStudioForm(page, textForm);
+        expect(textEdit.ok).toBe(true);
+        expect(textEdit.layerId).toBe("layer:studio-text");
+        const textPreviewAfter = await fetchPng(textPreviewUrl);
+        expect(textPreviewAfter.width).toBeGreaterThan(textPreviewBefore.width);
+
+        // 2. Графика: цвет палитры уровня (index 1) → #ff00ff, предпросмотр уровня меняется.
+        const paletteForm = page.locator(
+          `#editor-levels form[data-edit-type="level-palette-color"][data-level-id="arena"][data-line="0"][data-index="1"]`,
+        );
+        await paletteForm.locator('input[name="color"]').evaluate((node, value) => {
+          const input = node as HTMLInputElement;
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }, "#ff00ff");
+        const graphicsEdit = await submitStudioForm(page, paletteForm);
+        expect(graphicsEdit.ok).toBe(true);
+        expect(graphicsEdit.layerId).toBe("layer:studio-level");
+        const levelPreviewAfter = await fetchPng(levelPreviewUrl);
+        let changedPixels = 0;
+        for (let offset = 0; offset < levelPreviewAfter.data.length; offset += 4) {
+          if (
+            levelPreviewAfter.data[offset] !== levelPreviewBefore.data[offset] ||
+            levelPreviewAfter.data[offset + 1] !== levelPreviewBefore.data[offset + 1] ||
+            levelPreviewAfter.data[offset + 2] !== levelPreviewBefore.data[offset + 2]
+          ) {
+            changedPixels++;
+          }
+        }
+        expect(changedPixels).toBeGreaterThan(100);
+        expect(countRgb(levelPreviewAfter, 255, 0, 255)).toBeGreaterThan(100);
+
+        // 3. Логика: цель миссии `resourceAtLeast credits` 10 → 50; предпросмотр-регрессия
+        // ловит поломку сценария победы до публикации (было pass → стало fail).
+        const logicForm = page.locator(
+          `#panel-logic form[data-edit-type="logic-objective-amount"][data-mission-id="alpha_mission1"][data-objective-id="primary"]`,
+        );
+        await logicForm.locator('input[name="amount"]').fill("50");
+        const logicEdit = await submitStudioForm(page, logicForm);
+        expect(logicEdit.ok).toBe(true);
+        expect(logicEdit.layerKind).toBe("patches");
+        expect(logicEdit.layerId).toBe("layer:studio-logic-patch");
+        expect(logicEdit.logicRegression).toMatchObject({ ok: false, regressions: 1 });
+        expect(logicEdit.logicRegression.scenarios[0]).toMatchObject({
+          id: scenarioId,
+          status: "regression",
+          beforePassed: true,
+          afterPassed: false,
+        });
+        const regression = await postJson(
+          `${projectServer.url}/studio/${game}/api/logic-regression`,
+          {},
+        );
+        expect(regression.status).toBe(200);
+        expect(regression.body.report).toMatchObject({ ok: false, regressions: 1 });
+        expect(regression.body.report.scenarios[0]).toMatchObject({
+          id: scenarioId,
+          status: "regression",
+        });
+        const regressionCheckpoint = regression.body.report.scenarios[0].checkpoints[0];
+        expect(regressionCheckpoint.changed).toBe(true);
+        expect(regressionCheckpoint.afterMismatches.length).toBeGreaterThan(0);
+        await page.waitForFunction(
+          (id) => {
+            const node = document.querySelector("[data-logic-regression-result]");
+            return Boolean(node && String(node.textContent).includes(id) && String(node.textContent).includes("regression"));
+          },
+          scenarioId,
+          { timeout: 15000 },
+        );
+
+        // Снимок Studio видит все три измерения в одном проекте до публикации.
+        const stateResponse = await fetch(`${projectServer.url}/studio/${game}/api/state`);
+        expect(stateResponse.status).toBe(200);
+        const snapshot = (await stateResponse.json()) as Record<string, any>;
+        expect(snapshot.revision).not.toBe(revisionBefore);
+        expect(
+          (snapshot.tree.data.texts as Array<{ id: string; text: string }>).find(
+            (entry) => entry.id === "text_0x0e0000",
+          )?.text,
+        ).toBe("DUNE DUNE");
+        expect(snapshot.tree.data.levels[0].paletteLines[0][1]).toBe("#ff00ff");
+        expect(snapshot.logic.missions[0].objectives[0]).toMatchObject({
+          id: "primary",
+          amount: 50,
+        });
+        expect(snapshot.logic.scenarios.map((entry: { id: string }) => entry.id)).toContain(
+          scenarioId,
+        );
+        expect(snapshot.conflicts.layers.map((layer: { kind: string }) => layer.kind)).toEqual(
+          expect.arrayContaining(["data", "patches"]),
+        );
+        expect(snapshot.regressions.find((entry: { id: string }) => entry.id === "plan:layer-conflicts"))
+          .toMatchObject({ status: "pass" });
+        expect(snapshot.regressions.find((entry: { id: string }) => entry.id === "pack:audit"))
+          .toMatchObject({ status: "pass" });
+
+        // Публикация одной кнопкой: правовой режим по умолчанию `remake-project`.
+        const publishPromise = page.waitForResponse(
+          (response) =>
+            response.url() === `${projectServer.url}/studio/${game}/api/publish` &&
+            response.request().method() === "POST",
+          { timeout: 90000 },
+        );
+        const modeSelect = page.locator('form[data-publish-form] select[name="mode"]');
+        expect(await modeSelect.inputValue()).toBe("remake-project");
+        // DOM-клик по той же причине, что и в submitStudioForm (sticky-перекрытие при скролле Playwright).
+        await page
+          .locator('form[data-publish-form] button[type="submit"]')
+          .evaluate((button) => (button as HTMLButtonElement).click());
+        const publishResponse = await publishPromise;
+        expect(publishResponse.status()).toBe(200);
+        const publishBody = (await publishResponse.json()) as Record<string, any>;
+        expect(publishBody.ok).toBe(true);
+        expect(publishBody.published).toBe(true);
+        expect(publishBody.output.url).toBe(`/remake/${game}/`);
+        expect(publishBody.output.legal).toMatchObject({
+          publication: "remake-project",
+          scope: "publishable",
+        });
+        expect(publishBody.manifest.budgets.withinBudget).toBe(true);
+        expect(publishBody.manifest.budgets.violations).toEqual([]);
+        await page.waitForFunction(
+          (url) => {
+            const node = document.querySelector("[data-publish-result]");
+            return Boolean(node && String(node.textContent).includes(url));
+          },
+          `/remake/${game}/`,
+          { timeout: 30000 },
+        );
+        expectCleanReport(session.snapshotReport());
+
+        // Изменённая игра играется: открываем опубликованную сборку в том же браузере.
+        await page.goto(`${projectServer.url}/remake/${game}/`, { waitUntil: "load" });
+        await waitForRemakeReady(page);
+        const initial = await getRemakeDebugState(page);
+        expect(initial.error).toBe("");
+        expect(initial.phase).toBe("title");
+
+        // Текст: «DUNE DUNE» — второй «D» (индекс 5) занимает x=56..63, y=100..107.
+        // Читаем через копию с willReadFrequently, чтобы Chromium не писал предупреждение Canvas2D.
+        const textPixel = await page.evaluate(() => {
+          const source = document.getElementById("screen") as HTMLCanvasElement;
+          const copy = document.createElement("canvas");
+          copy.width = source.width;
+          copy.height = source.height;
+          const context = copy.getContext("2d", { willReadFrequently: true })!;
+          context.drawImage(source, 0, 0);
+          return Array.from(context.getImageData(60, 104, 1, 1).data);
+        });
+        expect(textPixel).toEqual([255, 255, 255, 255]);
+
+        // Проходим титул → меню → выбор → брифинг → уровень клавиатурой.
+        await confirmPhase(page, "menu");
+        await confirmPhase(page, "select");
+        await confirmPhase(page, "briefing");
+        await confirmPhase(page, "level");
+        await waitSteps(page, 6);
+
+        // Логика: с amount=50 (credits=10) цель не выполнена — кампания остаётся в уровне,
+        // а не уходит в победу на первом кадре; HUD показывает pending-цель.
+        const campaignState = await page.evaluate(() => window.__remakeDebug.getCampaignState());
+        expect(campaignState).toMatchObject({
+          phase: "level",
+          missionId: "alpha_mission1",
+          houseId: "alpha",
+        });
+        expect(campaignState.progress.houses.alpha).toMatchObject({
+          completedMissions: [],
+          unlockedMissionIndex: 0,
+          finaleReached: false,
+        });
+        const openLogicState = await page.evaluate(() => window.__remakeDebug.getOpenLogicState());
+        expect(openLogicState.hud.objectives).toContainEqual({
+          id: "primary",
+          title: "Mission 1 goal",
+          status: "pending",
+        });
+        const campaignHud = await page.evaluate(() => window.__remakeDebug.getCampaignHud());
+        expect(campaignHud.lines).toContain("[ ] Mission 1 goal");
+
+        // Графика: изменённый цвет палитры уровня виден на Canvas уровня.
+        const magentaPixels = await page.evaluate(() => {
+          const source = document.getElementById("screen") as HTMLCanvasElement;
+          const copy = document.createElement("canvas");
+          copy.width = source.width;
+          copy.height = source.height;
+          const context = copy.getContext("2d", { willReadFrequently: true })!;
+          context.drawImage(source, 0, 0);
+          const data = context.getImageData(0, 0, copy.width, copy.height).data;
+          let count = 0;
+          for (let offset = 0; offset < data.length; offset += 4) {
+            if (
+              data[offset] === 255 &&
+              data[offset + 1] === 0 &&
+              data[offset + 2] === 255 &&
+              data[offset + 3] === 255
+            ) {
+              count++;
+            }
+          }
+          return count;
+        });
+        expect(magentaPixels).toBeGreaterThan(100);
+
+        // Игра играется: ввод клавиатуры двигает курсор открытой логики.
+        const cursorBefore = (await page.evaluate(() =>
+          window.__remakeDebug.getOpenLogicState(),
+        )) as { cursor: { x: number; y: number } };
+        await page.keyboard.down("ArrowRight");
+        await waitSteps(page, 2);
+        await page.keyboard.up("ArrowRight");
+        await waitSteps(page, 2);
+        const cursorAfter = (await page.evaluate(() =>
+          window.__remakeDebug.getOpenLogicState(),
+        )) as { cursor: { x: number; y: number } };
+        expect(
+          cursorAfter.cursor.x !== cursorBefore.cursor.x ||
+            cursorAfter.cursor.y !== cursorBefore.cursor.y,
+        ).toBe(true);
+
+        const report = session.snapshotReport();
+        expectCleanReport(report);
+        expect(report.consoleWarnings).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    }, 180000);
   });
 });

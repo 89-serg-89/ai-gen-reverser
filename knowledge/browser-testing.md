@@ -101,6 +101,25 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
    save/load кампании (`engine: "open-logic"`, негатив чужой игры через `getLastLoadError`),
    выход из финала с сохранением прогресса, независимость второго дома и **ноль**
    `consoleErrors`/`consoleWarnings`/`pageErrors`/`unhandledRejections`/CSP/неудачных запросов.
+6. **Один проект Studio: графика + тексты + логика → предпросмотр → publish → игра (этап 19.1).**
+   Синтетический workspace с `game-model` кампании и сценарием `remake.openLogic`
+   (`mission1-auto-victory`: старт в `level`, победа при `credits >= 10`). В одном проекте
+   Studio UI через формы `data-edit-type` правятся три измерения: текст `text-value`
+   («DUNE» → «DUNE DUNE»), цвет палитры уровня `level-palette-color` (index 1 → `#ff00ff`)
+   и цель миссии `logic-objective-amount` (10 → 50). До публикации проверяется предпросмотр
+   каждого измерения: PNG `preview/text/<id>.png` расширяется, PNG `preview/level/<id>.png`
+   меняет >100 пикселей и содержит новый цвет, `POST /studio/<game>/api/logic-regression`
+   и ответ `/api/edit` возвращают `regression` (`beforePassed: true`, `afterPassed: false`,
+   `afterMismatches` не пуст), а `GET /api/state` показывает все три правки в
+   `tree.data.texts`/`tree.data.levels`/`logic.missions` и слои `data`+`patches` без
+   конфликтов и ошибок аудита пака. Затем `form[data-publish-form]` публикует по умолчанию
+   `remake-project` (`output.url = /remake/<game>/`, `output.legal` — publishable, бюджеты
+   в норме), и в том же браузере `/remake/<game>/` играет изменённую игру: на титуле виден
+   новый текст, на уровне — цвет `#ff00ff` и кампания **не** уходит в победу на первом
+   кадре (фаза `level`, HUD-цель `pending`, `[ ] Mission 1 goal`), ввод `ArrowRight`
+   двигает курсор открытой логики; ноль ошибок/предупреждений консоли и чистый отчёт.
+   Изменённая игра запускается в том же браузере после одной публикации, без отдельных
+   сборок для каждого измерения.
 
 ## API отладки рантайма
 

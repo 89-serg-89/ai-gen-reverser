@@ -1,4 +1,4 @@
-// Синтетический workspace для браузерных E2E/MCP-проверок (этапы 15.0a/15.0b).
+// Синтетический workspace для браузерных E2E/MCP-проверок (этапы 15.0a/15.0b/18.2/19.1).
 // Без реальных ROM и ассетов Dune: всё строится из tests/helpers/remake-fixture.ts.
 
 import * as fs from "fs";
@@ -10,6 +10,7 @@ import {
   parseGameModel,
   type GameModel,
 } from "@ai-gen-reverser/contracts/game-model.js";
+import type { OpenLogicConfig } from "@ai-gen-reverser/contracts/open-logic.js";
 import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { buildExactCoreArtifact } from "@ai-gen-reverser/extractor/core/exact-core.js";
 import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
@@ -172,7 +173,12 @@ export function buildSyntheticCampaignModel(game = "dune"): GameModel {
  */
 export async function setupSyntheticWorkspace(
   game: string,
-  options: { withNative: boolean; gameModel?: GameModel },
+  options: {
+    withNative: boolean;
+    gameModel?: GameModel;
+    /** Этап 19.1: сценарии `remake.openLogic` для проверки предпросмотра/регрессии логики. */
+    openLogic?: OpenLogicConfig;
+  },
 ): Promise<SyntheticWorkspace> {
   const ws = makeTmpWorkspace();
   const fixture = buildSyntheticRemakeFixture();
@@ -307,6 +313,7 @@ export async function setupSyntheticWorkspace(
             playing: true,
           },
         ],
+        ...(options.openLogic !== undefined ? { openLogic: options.openLogic } : {}),
       },
       levels: {
         arena: { sceneId: "mission", title: "Synthetic Arena" },
