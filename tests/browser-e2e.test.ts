@@ -64,6 +64,119 @@ function expectNonEmptyCanvas(
   expect(digest.fnv1a64).toMatch(/^[0-9a-f]{16}$/);
 }
 
+async function postJson(
+  url: string,
+  body: unknown,
+): Promise<{ status: number; body: Record<string, any> }> {
+  expect(new URL(url).hostname).toBe("127.0.0.1");
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  expect(response.headers.get("content-type"), url).toContain("application/json");
+  return { status: response.status, body: (await response.json()) as Record<string, any> };
+}
+
+async function fetchPng(url: string): Promise<PNG> {
+  expect(new URL(url).hostname).toBe("127.0.0.1");
+  const response = await fetch(url);
+  expect(response.status, url).toBe(200);
+  expect(response.headers.get("content-type")).toContain("image/png");
+  return PNG.sync.read(Buffer.from(await response.arrayBuffer()));
+}
+
+function countRgb(png: PNG, r: number, g: number, b: number): number {
+  let count = 0;
+  for (let offset = 0; offset < png.data.length; offset += 4) {
+    if (png.data[offset] === r && png.data[offset + 1] === g && png.data[offset + 2] === b) count++;
+  }
+  return count;
+}
+
+function countChangedPixels(before: PNG, after: PNG): number {
+  expect(after.width).toBe(before.width);
+  expect(after.height).toBe(before.height);
+  let changed = 0;
+  for (let offset = 0; offset < before.data.length; offset += 4) {
+    if (
+      before.data[offset] !== after.data[offset] ||
+      before.data[offset + 1] !== after.data[offset + 1] ||
+      before.data[offset + 2] !== after.data[offset + 2]
+    ) {
+      changed++;
+    }
+  }
+  return changed;
+}
+
+async function submitStudioForm(
+  page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+  editUrl: string,
+  form: ReturnType<Awaited<ReturnType<typeof openBrowserPage>>["page"]["locator"]>,
+): Promise<Record<string, any>> {
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      response.url() === editUrl && response.request().method() === "POST",
+    { timeout: 30000 },
+  );
+  // DOM-клик: в длинной панели логики Playwright-клик может перекрываться
+  // sticky-элементами при скролле; кнопка всё равно шлёт реальный submit-обработчик.
+  await form
+    .locator('button[type="submit"]')
+    .evaluate((button) => (button as HTMLButtonElement).click());
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  return (await response.json()) as Record<string, any>;
+}
+
+async function setColorInput(
+  form: ReturnType<Awaited<ReturnType<typeof openBrowserPage>>["page"]["locator"]>,
+  value: string,
+): Promise<void> {
+  await form.locator('input[name="color"]').evaluate((node, next) => {
+    const input = node as HTMLInputElement;
+    input.value = next;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+}
+
+async function waitCampaignPhase(
+  page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+  phase: string,
+): Promise<void> {
+  await page.waitForFunction(
+    (expected) => window.__remakeDebug.getCampaignState()?.phase === expected,
+    phase,
+    { timeout: 15000 },
+  );
+}
+
+async function waitCampaignSteps(
+  page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+  delta: number,
+): Promise<void> {
+  const current = await page.evaluate(() => window.__remakeDebug.getFixedSteps());
+  await page.waitForFunction(
+    ({ start, steps }) => window.__remakeDebug.getFixedSteps() >= start + steps,
+    { start: current, steps: delta },
+    { timeout: 10000 },
+  );
+}
+
+async function confirmCampaignPhase(
+  page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
+  nextPhase: string,
+): Promise<void> {
+  await page.keyboard.down("Enter");
+  await waitCampaignPhase(page, nextPhase);
+  await page.keyboard.up("Enter");
+  // Отпускание кнопки должно попасть хотя бы в один фиксированный шаг,
+  // иначе следующий Enter не даст фронта нажатия.
+  await waitCampaignSteps(page, 2);
+}
+
 describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в настоящем браузере", () => {
   let browser: Awaited<ReturnType<typeof launchBrowser>>;
   let runtime: SyntheticWorkspace;
@@ -324,41 +437,6 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
     let campaignApp: Awaited<ReturnType<typeof startStaticServer>>;
     let campaignPack: Record<string, any>;
 
-    async function waitCampaignPhase(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      phase: string,
-    ): Promise<void> {
-      await page.waitForFunction(
-        (expected) => window.__remakeDebug.getCampaignState()?.phase === expected,
-        phase,
-        { timeout: 15000 },
-      );
-    }
-
-    async function waitCampaignSteps(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      delta: number,
-    ): Promise<void> {
-      const current = await page.evaluate(() => window.__remakeDebug.getFixedSteps());
-      await page.waitForFunction(
-        ({ start, steps }) => window.__remakeDebug.getFixedSteps() >= start + steps,
-        { start: current, steps: delta },
-        { timeout: 10000 },
-      );
-    }
-
-    async function confirmPhase(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      nextPhase: string,
-    ): Promise<void> {
-      await page.keyboard.down("Enter");
-      await waitCampaignPhase(page, nextPhase);
-      await page.keyboard.up("Enter");
-      // Отпускание кнопки должно попасть хотя бы в один фиксированный шаг,
-      // иначе следующий Enter не даст фронта нажатия.
-      await waitCampaignSteps(page, 2);
-    }
-
     beforeAll(async () => {
       campaignWs = await setupSyntheticWorkspace("dune", {
         withNative: false,
@@ -453,8 +531,8 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         expectNonEmptyCanvas(await getCanvasDigest(page));
 
         // title → menu → select → briefing.
-        await confirmPhase(page, "menu");
-        await confirmPhase(page, "select");
+        await confirmCampaignPhase(page, "menu");
+        await confirmCampaignPhase(page, "select");
         expect((await getRemakeDebugState(page)).campaignState).toMatchObject({
           phase: "select",
           missionId: "alpha_mission1",
@@ -468,14 +546,14 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         expect(((await getRemakeDebugState(page)).campaignState as Record<string, any>).missionId).toBe(
           "alpha_mission1",
         );
-        await confirmPhase(page, "briefing");
+        await confirmCampaignPhase(page, "briefing");
         expect((await getRemakeDebugState(page)).campaignState).toMatchObject({
           phase: "briefing",
           missionId: "alpha_mission1",
         });
 
         // Миссия 1: briefing → level → victory; подтверждение ведёт в брифинг миссии 2.
-        await confirmPhase(page, "victory");
+        await confirmCampaignPhase(page, "victory");
         let campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
         expect(campaignState).toMatchObject({ phase: "victory", missionId: "alpha_mission1" });
         expect(campaignState.progress.houses.alpha).toMatchObject({
@@ -483,7 +561,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           unlockedMissionIndex: 1,
           finaleReached: false,
         });
-        await confirmPhase(page, "briefing");
+        await confirmCampaignPhase(page, "briefing");
         campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
         expect(campaignState).toMatchObject({
           phase: "briefing",
@@ -492,14 +570,14 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         });
 
         // Миссия 2 (последняя в доме): victory → finale.
-        await confirmPhase(page, "victory");
+        await confirmCampaignPhase(page, "victory");
         campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
         expect(campaignState).toMatchObject({ phase: "victory", missionId: "alpha_mission2" });
         expect(campaignState.progress.houses.alpha).toMatchObject({
           completedMissions: ["alpha_mission1", "alpha_mission2"],
           finaleReached: true,
         });
-        await confirmPhase(page, "finale");
+        await confirmCampaignPhase(page, "finale");
         campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
         expect(campaignState).toMatchObject({
           phase: "finale",
@@ -557,7 +635,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         expect(loadResult.state).toMatchObject({ phase: "finale", finaleHouseId: "alpha" });
 
         // Выход из финала в титул сохраняет прогресс дома.
-        await confirmPhase(page, "title");
+        await confirmCampaignPhase(page, "title");
         campaignState = (await getRemakeDebugState(page)).campaignState as Record<string, any>;
         expect(campaignState.phase).toBe("title");
         expect(campaignState.progress.houses.alpha).toMatchObject({
@@ -734,86 +812,6 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
     let projectWs: SyntheticWorkspace;
     let projectServer: Awaited<ReturnType<typeof startStudioServer>>;
 
-    async function postJson(
-      url: string,
-      body: unknown,
-    ): Promise<{ status: number; body: Record<string, any> }> {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      return { status: response.status, body: (await response.json()) as Record<string, any> };
-    }
-
-    async function fetchPng(url: string): Promise<PNG> {
-      const response = await fetch(url);
-      expect(response.status, url).toBe(200);
-      expect(response.headers.get("content-type")).toContain("image/png");
-      return PNG.sync.read(Buffer.from(await response.arrayBuffer()));
-    }
-
-    function countRgb(png: PNG, r: number, g: number, b: number): number {
-      let count = 0;
-      for (let offset = 0; offset < png.data.length; offset += 4) {
-        if (png.data[offset] === r && png.data[offset + 1] === g && png.data[offset + 2] === b) count++;
-      }
-      return count;
-    }
-
-    async function submitStudioForm(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      form: ReturnType<Awaited<ReturnType<typeof openBrowserPage>>["page"]["locator"]>,
-    ): Promise<Record<string, any>> {
-      const responsePromise = page.waitForResponse(
-        (response) =>
-          response.url() === `${projectServer.url}/studio/${game}/api/edit` &&
-          response.request().method() === "POST",
-        { timeout: 30000 },
-      );
-      // DOM-клик: в длинной панели логики Playwright-клик может перекрываться
-      // sticky-элементами при скролле; кнопка всё равно шлёт реальный submit-обработчик.
-      await form
-        .locator('button[type="submit"]')
-        .evaluate((button) => (button as HTMLButtonElement).click());
-      const response = await responsePromise;
-      expect(response.status()).toBe(200);
-      return (await response.json()) as Record<string, any>;
-    }
-
-    async function waitPhase(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      phase: string,
-    ): Promise<void> {
-      await page.waitForFunction(
-        (expected) => window.__remakeDebug.getCampaignState()?.phase === expected,
-        phase,
-        { timeout: 15000 },
-      );
-    }
-
-    async function waitSteps(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      delta: number,
-    ): Promise<void> {
-      const current = await page.evaluate(() => window.__remakeDebug.getFixedSteps());
-      await page.waitForFunction(
-        ({ start, steps }) => window.__remakeDebug.getFixedSteps() >= start + steps,
-        { start: current, steps: delta },
-        { timeout: 10000 },
-      );
-    }
-
-    async function confirmPhase(
-      page: Awaited<ReturnType<typeof openBrowserPage>>["page"],
-      nextPhase: string,
-    ): Promise<void> {
-      await page.keyboard.down("Enter");
-      await waitPhase(page, nextPhase);
-      await page.keyboard.up("Enter");
-      await waitSteps(page, 2);
-    }
-
     beforeAll(async () => {
       projectWs = await setupSyntheticWorkspace(game, {
         withNative: false,
@@ -892,8 +890,9 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         const textForm = page.locator(
           `#editor-texts form[data-edit-type="text-value"][data-text-id="text_0x0e0000"]`,
         );
+        const editUrl = `${projectServer.url}/studio/${game}/api/edit`;
         await textForm.locator('textarea[name="text"]').fill("DUNE DUNE");
-        const textEdit = await submitStudioForm(page, textForm);
+        const textEdit = await submitStudioForm(page, editUrl, textForm);
         expect(textEdit.ok).toBe(true);
         expect(textEdit.layerId).toBe("layer:studio-text");
         const textPreviewAfter = await fetchPng(textPreviewUrl);
@@ -903,26 +902,12 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         const paletteForm = page.locator(
           `#editor-levels form[data-edit-type="level-palette-color"][data-level-id="arena"][data-line="0"][data-index="1"]`,
         );
-        await paletteForm.locator('input[name="color"]').evaluate((node, value) => {
-          const input = node as HTMLInputElement;
-          input.value = value;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-        }, "#ff00ff");
-        const graphicsEdit = await submitStudioForm(page, paletteForm);
+        await setColorInput(paletteForm, "#ff00ff");
+        const graphicsEdit = await submitStudioForm(page, editUrl, paletteForm);
         expect(graphicsEdit.ok).toBe(true);
         expect(graphicsEdit.layerId).toBe("layer:studio-level");
         const levelPreviewAfter = await fetchPng(levelPreviewUrl);
-        let changedPixels = 0;
-        for (let offset = 0; offset < levelPreviewAfter.data.length; offset += 4) {
-          if (
-            levelPreviewAfter.data[offset] !== levelPreviewBefore.data[offset] ||
-            levelPreviewAfter.data[offset + 1] !== levelPreviewBefore.data[offset + 1] ||
-            levelPreviewAfter.data[offset + 2] !== levelPreviewBefore.data[offset + 2]
-          ) {
-            changedPixels++;
-          }
-        }
+        const changedPixels = countChangedPixels(levelPreviewBefore, levelPreviewAfter);
         expect(changedPixels).toBeGreaterThan(100);
         expect(countRgb(levelPreviewAfter, 255, 0, 255)).toBeGreaterThan(100);
 
@@ -932,7 +917,7 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           `#panel-logic form[data-edit-type="logic-objective-amount"][data-mission-id="alpha_mission1"][data-objective-id="primary"]`,
         );
         await logicForm.locator('input[name="amount"]').fill("50");
-        const logicEdit = await submitStudioForm(page, logicForm);
+        const logicEdit = await submitStudioForm(page, editUrl, logicForm);
         expect(logicEdit.ok).toBe(true);
         expect(logicEdit.layerKind).toBe("patches");
         expect(logicEdit.layerId).toBe("layer:studio-logic-patch");
@@ -1047,11 +1032,11 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         expect(textPixel).toEqual([255, 255, 255, 255]);
 
         // Проходим титул → меню → выбор → брифинг → уровень клавиатурой.
-        await confirmPhase(page, "menu");
-        await confirmPhase(page, "select");
-        await confirmPhase(page, "briefing");
-        await confirmPhase(page, "level");
-        await waitSteps(page, 6);
+        await confirmCampaignPhase(page, "menu");
+        await confirmCampaignPhase(page, "select");
+        await confirmCampaignPhase(page, "briefing");
+        await confirmCampaignPhase(page, "level");
+        await waitCampaignSteps(page, 6);
 
         // Логика: с amount=50 (credits=10) цель не выполнена — кампания остаётся в уровне,
         // а не уходит в победу на первом кадре; HUD показывает pending-цель.
@@ -1104,9 +1089,9 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
           window.__remakeDebug.getOpenLogicState(),
         )) as { cursor: { x: number; y: number } };
         await page.keyboard.down("ArrowRight");
-        await waitSteps(page, 2);
+        await waitCampaignSteps(page, 2);
         await page.keyboard.up("ArrowRight");
-        await waitSteps(page, 2);
+        await waitCampaignSteps(page, 2);
         const cursorAfter = (await page.evaluate(() =>
           window.__remakeDebug.getOpenLogicState(),
         )) as { cursor: { x: number; y: number } };
@@ -1122,5 +1107,518 @@ describe.skipIf(!browserInfo.available)("Этап 15.0a: E2E продукта в
         await session.close();
       }
     }, 180000);
+  });
+
+  describe("Этап 19.2: пользовательские сценарии правок без кода", () => {
+    const game = "dune";
+
+    describe("спрайты, палитры и тайлы", () => {
+      let graphicsWs: SyntheticWorkspace;
+      let graphicsServer: Awaited<ReturnType<typeof startStudioServer>>;
+
+      beforeAll(async () => {
+        graphicsWs = await setupSyntheticWorkspace(game, { withNative: false });
+        graphicsServer = await startStudioServer({
+          workspaceRoot: graphicsWs.ws.root,
+          extractedRoot: path.join(graphicsWs.ws.root, "extracted"),
+          publishService: true,
+        });
+      }, 120000);
+
+      afterAll(async () => {
+        await graphicsServer?.close();
+        graphicsWs?.ws.cleanup();
+      });
+
+      it("правит кадр спрайта, палитру и тайлы через Studio UI, проверяет предпросмотр и публикует игру", async () => {
+        const session = await openBrowserPage(browser);
+        try {
+          const page = session.page;
+          page.setDefaultTimeout(60000);
+          await page.goto(`${graphicsServer.url}/studio/${game}/`, { waitUntil: "load" });
+          await page.waitForSelector("[data-studio-root]");
+          const revisionBefore = await page.evaluate(() =>
+            document.querySelector("[data-studio-root]")?.getAttribute("data-current-revision"),
+          );
+          expect(revisionBefore).toBeTruthy();
+
+          const editUrl = `${graphicsServer.url}/studio/${game}/api/edit`;
+          const palettePreviewUrl = `${graphicsServer.url}/studio/${game}/preview/palette/title.png`;
+          const levelPreviewUrl = `${graphicsServer.url}/studio/${game}/preview/level/arena.png`;
+          const palettePreviewBefore = await fetchPng(palettePreviewUrl);
+          const levelPreviewBefore = await fetchPng(levelPreviewUrl);
+          expect(countRgb(palettePreviewBefore, 0, 255, 0)).toBe(0);
+          expect(countRgb(levelPreviewBefore, 255, 0, 255)).toBe(0);
+
+          // 1. Спрайт: сдвиг origin обоих кадров missile с 8 на 0 (слой assets).
+          await page.waitForSelector("#editor-sprites form[data-edit-type='sprite-frame']", {
+            state: "attached",
+          });
+          await page.evaluate(() => {
+            for (const details of Array.from(document.querySelectorAll("#editor-sprites details"))) {
+              (details as HTMLDetailsElement).open = true;
+            }
+          });
+          for (const frameId of ["idle0", "idle1"]) {
+            const form = page.locator(
+              `#sprite-missile form[data-edit-type="sprite-frame"][data-frame-id="${frameId}"]`,
+            );
+            await form.locator('input[name="originX"]').fill("0");
+            await form.locator('input[name="originY"]').fill("0");
+            const edit = await submitStudioForm(page, editUrl, form);
+            expect(edit.ok).toBe(true);
+            expect(edit.layerKind).toBe("assets");
+          }
+
+          // 2. Палитра сцены: title[0][1] #ffffff → #00ff00 (слой data), PNG-предпросмотр меняется.
+          const paletteForm = page.locator(
+            '#editor-palettes form[data-edit-type="palette-color"][data-palette-id="title"][data-line="0"][data-index="1"]',
+          );
+          await setColorInput(paletteForm, "#00ff00");
+          const paletteEdit = await submitStudioForm(page, editUrl, paletteForm);
+          expect(paletteEdit).toMatchObject({
+            ok: true,
+            layerKind: "data",
+            layerId: "layer:studio-palette",
+          });
+          const palettePreviewAfter = await fetchPng(palettePreviewUrl);
+          expect(countRgb(palettePreviewAfter, 0, 255, 0)).toBeGreaterThan(0);
+
+          // 3. Тайл уровня: палитра уровня (index 2 → #ff00ff) и пиксель тайла 0
+          // (цвет 2) делают правку видимой в PNG-предпросмотре и опубликованной игре.
+          const levelPaletteForm = page.locator(
+            '#editor-levels form[data-edit-type="level-palette-color"][data-level-id="arena"][data-line="0"][data-index="2"]',
+          );
+          await setColorInput(levelPaletteForm, "#ff00ff");
+          const levelPaletteEdit = await submitStudioForm(page, editUrl, levelPaletteForm);
+          expect(levelPaletteEdit).toMatchObject({
+            ok: true,
+            layerKind: "data",
+            layerId: "layer:studio-level",
+          });
+
+          const tilePixelForm = page.locator(
+            '#editor-levels form[data-edit-type="level-tile-pixel"][data-level-id="arena"]',
+          );
+          await tilePixelForm.locator('input[name="tileIndex"]').fill("0");
+          await tilePixelForm.locator('input[name="x"]').fill("0");
+          await tilePixelForm.locator('input[name="y"]').fill("0");
+          await tilePixelForm.locator('input[name="colorIndex"]').fill("2");
+          const tilePixelEdit = await submitStudioForm(page, editUrl, tilePixelForm);
+          expect(tilePixelEdit).toMatchObject({
+            ok: true,
+            layerKind: "data",
+            layerId: "layer:studio-level",
+          });
+          const levelAfterTilePixel = await fetchPng(levelPreviewUrl);
+          expect(countRgb(levelAfterTilePixel, 255, 0, 255)).toBeGreaterThan(100);
+
+          // 4. Карта уровня: ячейка (1,1) слоя 0 word 0 → 1 меняет предпросмотр уровня.
+          const cellForm = page.locator(
+            '#editor-levels form[data-edit-type="level-cell"][data-level-id="arena"]',
+          );
+          await cellForm.locator('select[name="layerIndex"]').selectOption("0");
+          await cellForm.locator('input[name="x"]').fill("1");
+          await cellForm.locator('input[name="y"]').fill("1");
+          await cellForm.locator('input[name="word"]').fill("1");
+          const cellEdit = await submitStudioForm(page, editUrl, cellForm);
+          expect(cellEdit).toMatchObject({
+            ok: true,
+            layerKind: "data",
+            layerId: "layer:studio-level",
+          });
+          const levelAfterCell = await fetchPng(levelPreviewUrl);
+          expect(countChangedPixels(levelAfterTilePixel, levelAfterCell)).toBeGreaterThan(0);
+
+          // Снимок Studio показывает все правки в слоях assets + data без конфликтов.
+          const stateResponse = await fetch(`${graphicsServer.url}/studio/${game}/api/state`);
+          expect(stateResponse.status).toBe(200);
+          const snapshot = (await stateResponse.json()) as Record<string, any>;
+          expect(snapshot.revision).not.toBe(revisionBefore);
+          const titlePalette = snapshot.tree.data.palettes.find(
+            (entry: { id: string }) => entry.id === "title",
+          );
+          expect(titlePalette.lines[0][1]).toBe("#00ff00");
+          const arenaLevel = snapshot.tree.data.levels.find(
+            (entry: { id: string }) => entry.id === "arena",
+          );
+          expect(arenaLevel.paletteLines[0][2]).toBe("#ff00ff");
+          expect(arenaLevel.layers[0].words[1 * 40 + 1]).toBe(1);
+          const missile = snapshot.tree.data.sprites.find(
+            (entry: { id: string }) => entry.id === "missile",
+          );
+          expect(
+            missile.atlas.frames.map((frame: { originX: number; originY: number }) => [
+              frame.originX,
+              frame.originY,
+            ]),
+          ).toEqual([
+            [0, 0],
+            [0, 0],
+          ]);
+          expect(snapshot.conflicts.layers.map((layer: { kind: string }) => layer.kind)).toEqual(
+            expect.arrayContaining(["assets", "data"]),
+          );
+          expect(
+            snapshot.regressions.find((entry: { id: string }) => entry.id === "plan:layer-conflicts"),
+          ).toMatchObject({ status: "pass" });
+          expect(
+            snapshot.regressions.find((entry: { id: string }) => entry.id === "pack:audit"),
+          ).toMatchObject({ status: "pass" });
+
+          // Публикация одной кнопкой (режим по умолчанию remake-project).
+          const publishPromise = page.waitForResponse(
+            (response) =>
+              response.url() === `${graphicsServer.url}/studio/${game}/api/publish` &&
+              response.request().method() === "POST",
+            { timeout: 90000 },
+          );
+          expect(
+            await page.locator('form[data-publish-form] select[name="mode"]').inputValue(),
+          ).toBe("remake-project");
+          await page
+            .locator('form[data-publish-form] button[type="submit"]')
+            .evaluate((button) => (button as HTMLButtonElement).click());
+          const publishResponse = await publishPromise;
+          expect(publishResponse.status()).toBe(200);
+          const publishBody = (await publishResponse.json()) as Record<string, any>;
+          expect(publishBody.ok).toBe(true);
+          expect(publishBody.published).toBe(true);
+          expect(publishBody.output.url).toBe(`/remake/${game}/`);
+          expect(publishBody.output.legal).toMatchObject({
+            publication: "remake-project",
+            scope: "publishable",
+          });
+          expect(publishBody.manifest.budgets.withinBudget).toBe(true);
+          expect(publishBody.manifest.budgets.violations).toEqual([]);
+
+          // Опубликованный пак содержит изменённую палитру сцены.
+          const builtPack = JSON.parse(
+            fs.readFileSync(
+              path.join(graphicsWs.ws.root, "extracted", game, "remake", "pack.json"),
+              "utf-8",
+            ),
+          ) as Record<string, any>;
+          expect(
+            builtPack.palettes.find((entry: { id: string }) => entry.id === "title").lines[0][1],
+          ).toBe("#00ff00");
+
+          // Изменённая игра играется: открываем опубликованную сборку в том же браузере.
+          await page.goto(`${graphicsServer.url}/remake/${game}/`, { waitUntil: "load" });
+          await waitForRemakeReady(page);
+          const initial = await getRemakeDebugState(page);
+          expect(initial.error).toBe("");
+          expect(initial.phase).toBe("title");
+
+          // Спрайт: после сдвига origin с 8 на 0 missile рисуется в (80,60), а не (72,52).
+          const spritePixels = await page.evaluate(() => {
+            const source = document.getElementById("screen") as HTMLCanvasElement;
+            const copy = document.createElement("canvas");
+            copy.width = source.width;
+            copy.height = source.height;
+            const context = copy.getContext("2d", { willReadFrequently: true })!;
+            context.drawImage(source, 0, 0);
+            const sample = (x: number, y: number) => Array.from(context.getImageData(x, y, 1, 1).data);
+            return { oldTopLeft: sample(76, 56), newInner: sample(89, 69) };
+          });
+          const spriteColors = [
+            [80, 220, 255, 255],
+            [255, 150, 40, 255],
+          ];
+          expect(spriteColors).not.toContainEqual(spritePixels.oldTopLeft);
+          expect(spriteColors).toContainEqual(spritePixels.newInner);
+
+          // Титул → меню → уровень клавиатурой в generic GameRuntime.
+          await page.keyboard.down("Enter");
+          await page.waitForFunction(
+            () => window.__remakeDebug.getSnapshot().phase === "menu",
+            undefined,
+            { timeout: 10000 },
+          );
+          await page.keyboard.up("Enter");
+          await page.waitForFunction(
+            (steps) => window.__remakeDebug.getFixedSteps() >= steps + 2,
+            await page.evaluate(() => window.__remakeDebug.getFixedSteps()),
+            { timeout: 10000 },
+          );
+          await page.keyboard.down("Enter");
+          await page.waitForFunction(
+            () => window.__remakeDebug.getSnapshot().phase === "level",
+            undefined,
+            { timeout: 10000 },
+          );
+          await page.keyboard.up("Enter");
+          await page.waitForFunction(
+            (steps) => window.__remakeDebug.getFixedSteps() >= steps + 4,
+            await page.evaluate(() => window.__remakeDebug.getFixedSteps()),
+            { timeout: 10000 },
+          );
+
+          // Тайл: на уровне виден цвет #ff00ff (пиксель (0,0) тайла 0 в ячейках фона).
+          const magentaPixels = await page.evaluate(() => {
+            const source = document.getElementById("screen") as HTMLCanvasElement;
+            const copy = document.createElement("canvas");
+            copy.width = source.width;
+            copy.height = source.height;
+            const context = copy.getContext("2d", { willReadFrequently: true })!;
+            context.drawImage(source, 0, 0);
+            const data = context.getImageData(0, 0, copy.width, copy.height).data;
+            let count = 0;
+            for (let offset = 0; offset < data.length; offset += 4) {
+              if (
+                data[offset] === 255 &&
+                data[offset + 1] === 0 &&
+                data[offset + 2] === 255 &&
+                data[offset + 3] === 255
+              ) {
+                count++;
+              }
+            }
+            return count;
+          });
+          expect(magentaPixels).toBeGreaterThan(100);
+
+          const report = session.snapshotReport();
+          expectCleanReport(report);
+          expect(report.consoleWarnings).toEqual([]);
+        } finally {
+          await session.close();
+        }
+      }, 180000);
+    });
+
+    describe("правила и скрипты логики", () => {
+      const scenarioId = "mission1-auto-victory";
+      let logicWs: SyntheticWorkspace;
+      let logicServer: Awaited<ReturnType<typeof startStudioServer>>;
+
+      beforeAll(async () => {
+        logicWs = await setupSyntheticWorkspace(game, {
+          withNative: false,
+          gameModel: buildSyntheticCampaignModel(game, {
+            missionScripts: {
+              alpha_mission1: [
+                {
+                  id: "opening",
+                  trigger: { kind: "time", atMs: 0 },
+                  actions: [
+                    { kind: "setVariable", name: "stage", op: "set", value: 1 },
+                    { kind: "message", text: "Welcome commander" },
+                  ],
+                },
+              ],
+            },
+          }),
+          openLogic: {
+            scenarios: [
+              validateOpenLogicScenario({
+                id: scenarioId,
+                frames: 2,
+                rules: "auto",
+                initialState: { phase: "level" },
+                events: [],
+                checkpoints: [
+                  {
+                    id: "victory",
+                    frame: 1,
+                    checkFrame: false,
+                    expected: {
+                      phase: "victory",
+                      missionId: "alpha_mission1",
+                      hud: {
+                        objectives: [
+                          { id: "primary", title: "Mission 1 goal", status: "complete" },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              }),
+            ],
+          },
+        });
+        logicServer = await startStudioServer({
+          workspaceRoot: logicWs.ws.root,
+          extractedRoot: path.join(logicWs.ws.root, "extracted"),
+          publishService: true,
+        });
+      }, 120000);
+
+      afterAll(async () => {
+        await logicServer?.close();
+        logicWs?.ws.cleanup();
+      });
+
+      it("правит правило поражения и скрипт миссии без кода, видит регрессию и публикует игру с новым поведением", async () => {
+        const session = await openBrowserPage(browser);
+        try {
+          const page = session.page;
+          page.setDefaultTimeout(60000);
+          await page.goto(`${logicServer.url}/studio/${game}/`, { waitUntil: "load" });
+          await page.waitForSelector("[data-studio-root]");
+          const revisionBefore = await page.evaluate(() =>
+            document.querySelector("[data-studio-root]")?.getAttribute("data-current-revision"),
+          );
+          expect(revisionBefore).toBeTruthy();
+          const editUrl = `${logicServer.url}/studio/${game}/api/edit`;
+
+          const baselineRegression = await postJson(
+            `${logicServer.url}/studio/${game}/api/logic-regression`,
+            {},
+          );
+          expect(baselineRegression.status).toBe(200);
+          expect(baselineRegression.body.report).toMatchObject({ ok: true, regressions: 0 });
+          expect(baselineRegression.body.report.scenarios[0]).toMatchObject({
+            id: scenarioId,
+            status: "unchanged",
+          });
+
+          // 1. Правило поражения: timeElapsed 600000 → 2 мс (слой patches с unified diff).
+          const ruleForm = page.locator(
+            '#panel-logic form[data-edit-type="logic-condition-number"][data-mission-id="alpha_mission1"][data-outcome="defeat"][data-condition-kind="timeElapsed"]',
+          );
+          await ruleForm.locator('input[name="value"]').fill("2");
+          const ruleEdit = await submitStudioForm(page, editUrl, ruleForm);
+          expect(ruleEdit).toMatchObject({
+            ok: true,
+            layerKind: "patches",
+            layerId: "layer:studio-logic-patch",
+          });
+          expect(ruleEdit.logicRegression).toMatchObject({ ok: false, regressions: 1 });
+          expect(ruleEdit.logicRegression.scenarios[0]).toMatchObject({
+            id: scenarioId,
+            status: "regression",
+            beforePassed: true,
+            afterPassed: false,
+          });
+          expect(
+            ruleEdit.logicRegression.scenarios[0].checkpoints[0].afterMismatches.length,
+          ).toBeGreaterThan(0);
+
+          // 2. Скрипт миссии: значение setVariable 1 → 7 и текст message → «Edited script line».
+          const scriptValueForm = page.locator(
+            '#panel-logic form[data-edit-type="logic-script-value"][data-mission-id="alpha_mission1"][data-script-id="opening"][data-action-index="0"][data-field="value"]',
+          );
+          await scriptValueForm.locator('input[name="value"]').fill("7");
+          const scriptValueEdit = await submitStudioForm(page, editUrl, scriptValueForm);
+          expect(scriptValueEdit).toMatchObject({
+            ok: true,
+            layerKind: "patches",
+            layerId: "layer:studio-logic-patch",
+          });
+          expect(scriptValueEdit.logicRegression).toMatchObject({ ok: false });
+          expect(scriptValueEdit.logicRegression.scenarios[0]).toMatchObject({
+            id: scenarioId,
+            afterPassed: false,
+          });
+
+          const scriptMessageForm = page.locator(
+            '#panel-logic form[data-edit-type="logic-script-value"][data-mission-id="alpha_mission1"][data-script-id="opening"][data-action-index="1"][data-field="text"]',
+          );
+          await scriptMessageForm.locator('input[name="value"]').fill("Edited script line");
+          const scriptMessageEdit = await submitStudioForm(page, editUrl, scriptMessageForm);
+          expect(scriptMessageEdit).toMatchObject({
+            ok: true,
+            layerKind: "patches",
+            layerId: "layer:studio-logic-patch",
+          });
+          expect(scriptMessageEdit.logicRegression).toMatchObject({ ok: false });
+
+          const stateResponse = await fetch(`${logicServer.url}/studio/${game}/api/state`);
+          expect(stateResponse.status).toBe(200);
+          const snapshot = (await stateResponse.json()) as Record<string, any>;
+          expect(snapshot.revision).not.toBe(revisionBefore);
+          const mission = snapshot.logic.missions.find(
+            (entry: { id: string }) => entry.id === "alpha_mission1",
+          );
+          expect(mission.defeatConditions).toContainEqual({ kind: "timeElapsed", value: 2 });
+          expect(mission.scripts[0]).toMatchObject({
+            id: "opening",
+            triggerKind: "time",
+            atMs: 0,
+          });
+          expect(mission.scripts[0].actions[0]).toMatchObject({ kind: "setVariable", value: 7 });
+          expect(mission.scripts[0].actions[1]).toMatchObject({
+            kind: "message",
+            value: "Edited script line",
+          });
+          expect(snapshot.conflicts.layers.map((layer: { kind: string }) => layer.kind)).toEqual(
+            expect.arrayContaining(["patches"]),
+          );
+          expect(
+            snapshot.regressions.find((entry: { id: string }) => entry.id === "plan:layer-conflicts"),
+          ).toMatchObject({ status: "pass" });
+          expect(
+            snapshot.regressions.find((entry: { id: string }) => entry.id === "pack:audit"),
+          ).toMatchObject({ status: "pass" });
+
+          // Публикация одной кнопкой (режим по умолчанию remake-project).
+          const publishPromise = page.waitForResponse(
+            (response) =>
+              response.url() === `${logicServer.url}/studio/${game}/api/publish` &&
+              response.request().method() === "POST",
+            { timeout: 90000 },
+          );
+          expect(
+            await page.locator('form[data-publish-form] select[name="mode"]').inputValue(),
+          ).toBe("remake-project");
+          await page
+            .locator('form[data-publish-form] button[type="submit"]')
+            .evaluate((button) => (button as HTMLButtonElement).click());
+          const publishResponse = await publishPromise;
+          expect(publishResponse.status()).toBe(200);
+          const publishBody = (await publishResponse.json()) as Record<string, any>;
+          expect(publishBody.ok).toBe(true);
+          expect(publishBody.published).toBe(true);
+          expect(publishBody.output.url).toBe(`/remake/${game}/`);
+          expect(publishBody.output.legal).toMatchObject({
+            publication: "remake-project",
+            scope: "publishable",
+          });
+          expect(publishBody.manifest.budgets.withinBudget).toBe(true);
+          expect(publishBody.manifest.budgets.violations).toEqual([]);
+
+          // Изменённая игра: правило поражения срабатывает на первом кадре уровня,
+          // а скрипт успевает изменить переменную и сообщение.
+          await page.goto(`${logicServer.url}/remake/${game}/`, { waitUntil: "load" });
+          await waitForRemakeReady(page);
+          const initial = await getRemakeDebugState(page);
+          expect(initial.error).toBe("");
+          expect(initial.phase).toBe("title");
+          await confirmCampaignPhase(page, "menu");
+          await confirmCampaignPhase(page, "select");
+          await confirmCampaignPhase(page, "briefing");
+          await confirmCampaignPhase(page, "defeat");
+          const openState = (await page.evaluate(() =>
+            window.__remakeDebug.getOpenLogicState(),
+          )) as Record<string, any>;
+          expect(openState).toMatchObject({
+            phase: "defeat",
+            missionId: "alpha_mission1",
+            variables: { stage: 7 },
+          });
+          expect(openState.messages).toContain("Edited script line");
+          const campaignState = (await page.evaluate(() =>
+            window.__remakeDebug.getCampaignState(),
+          )) as Record<string, any>;
+          expect(campaignState).toMatchObject({
+            phase: "defeat",
+            missionId: "alpha_mission1",
+            houseId: "alpha",
+          });
+          expect(campaignState.progress.houses.alpha).toMatchObject({
+            completedMissions: [],
+            unlockedMissionIndex: 0,
+            finaleReached: false,
+          });
+
+          const report = session.snapshotReport();
+          expectCleanReport(report);
+          expect(report.consoleWarnings).toEqual([]);
+        } finally {
+          await session.close();
+        }
+      }, 180000);
+    });
   });
 });

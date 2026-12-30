@@ -1,4 +1,4 @@
-// Синтетический workspace для браузерных E2E/MCP-проверок (этапы 15.0a/15.0b/18.2/19.1).
+// Синтетический workspace для браузерных E2E/MCP-проверок (этапы 15.0a/15.0b/18.2/19.1/19.2).
 // Без реальных ROM и ассетов Dune: всё строится из tests/helpers/remake-fixture.ts.
 
 import * as fs from "fs";
@@ -9,6 +9,7 @@ import {
   GAME_MODEL_SCHEMA_VERSION,
   parseGameModel,
   type GameModel,
+  type GameModelMissionScript,
 } from "@ai-gen-reverser/contracts/game-model.js";
 import type { OpenLogicConfig } from "@ai-gen-reverser/contracts/open-logic.js";
 import { compileLinkedCore } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
@@ -63,7 +64,15 @@ export function writeExtracted(wsRoot: string, relPath: string, content: string 
  * удовлетворяют цели миссии, поэтому каждая миссия завершается на первом кадре
  * уровня — сценарий проверяет поток кампании, а не механику боя.
  */
-export function buildSyntheticCampaignModel(game = "dune"): GameModel {
+export interface SyntheticCampaignModelOptions {
+  /** Этап 19.2: скрипты миссий (ключ — id миссии) для E2E правок правил/скриптов. */
+  missionScripts?: Record<string, GameModelMissionScript[]>;
+}
+
+export function buildSyntheticCampaignModel(
+  game = "dune",
+  options: SyntheticCampaignModelOptions = {},
+): GameModel {
   const width = 12;
   const height = 8;
   const cells = Array.from({ length: width * height }, () => "sand");
@@ -74,7 +83,9 @@ export function buildSyntheticCampaignModel(game = "dune"): GameModel {
   ];
   for (const house of houses) {
     for (let index = 1; index <= house.missions; index++) {
-      missions[`${house.id}_mission${index}`] = {
+      const missionId = `${house.id}_mission${index}`;
+      const missionScripts = options.missionScripts?.[missionId];
+      missions[missionId] = {
         name: `${house.label}: Mission ${index}`,
         mapId: "arena",
         playerUnitType: "hero",
@@ -100,6 +111,7 @@ export function buildSyntheticCampaignModel(game = "dune"): GameModel {
           ],
         },
         spawns: [],
+        ...(missionScripts !== undefined ? { scripts: missionScripts } : {}),
       };
     }
   }

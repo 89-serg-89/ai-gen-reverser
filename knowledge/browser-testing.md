@@ -120,6 +120,26 @@ npm run test:e2e      # отдельный гейт: vitest + tests/browser-e2e.
    двигает курсор открытой логики; ноль ошибок/предупреждений консоли и чистый отчёт.
    Изменённая игра запускается в том же браузере после одной публикации, без отдельных
    сборок для каждого измерения.
+7. **Пользовательские сценарии правок без кода (этап 19.2).** Два сценария на синтетическом
+   workspace с `publication: "remake-project"`:
+   - **Спрайты, палитры и тайлы.** В Studio UI правятся кадр спрайта `missile` (origin 8 → 0,
+     слой `assets`), цвет палитры сцены `title` (`#ffffff` → `#00ff00`, слой `data`, PNG
+     `preview/palette/title.png`), палитра уровня (`#ff00ff`), пиксель тайла 0 и ячейка карты
+     (слой `data`, PNG `preview/level/arena.png` меняет >100 пикселей и содержит `#ff00ff`).
+     `GET /api/state` показывает правки в `tree.data`, слои `assets`+`data` без конфликтов и
+     с прошедшим аудитом; после формы публикации пак `remake/pack.json` содержит новую палитру,
+     а в `/remake/<game>/` сдвинутый спрайт виден на титуле, на уровне есть пиксели `#ff00ff`;
+     ноль ошибок/предупреждений консоли.
+   - **Правила и скрипты логики.** Синтетическая модель кампании с миссионным скриптом
+     `opening` (`time atMs=0`: `setVariable stage=1`, `message`) и сценарием `mission1-auto-victory`.
+     Формами `logic-condition-number` правило поражения `timeElapsed` меняется 600000 → 2 мс,
+     формами `logic-script-value` — значение `setVariable` 1 → 7 и текст `message` →
+     «Edited script line». Авторегрессия и `/api/logic-regression` фиксируют `regression`
+     (`beforePassed: true`, `afterPassed: false`, непустой `afterMismatches`); `/api/state`
+     показывает правки в `logic.missions`, слой `patches` без конфликтов и с прошедшим аудитом.
+     После публикации одной кнопкой игра на уровне уходит в `defeat` по новому правилу,
+     а `getOpenLogicState` содержит `variables.stage=7` и сообщение «Edited script line»;
+     прогресс дома не засчитан, ноль ошибок/предупреждений консоли и чистый отчёт.
 
 ## API отладки рантайма
 
