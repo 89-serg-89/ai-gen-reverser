@@ -35,8 +35,9 @@ includeRamData: false, ramSnapshots: [], maxVdpDeltaRanges: 16384 }`.
    плоскостей (big-endian слова `wordsBase64`), список видимых спрайтов, диапазоны скролла
    и счётчики уникальных кадров/палитр.
 2. **Палитры.** 16-цветные линии CRAM представительного кадра (4 линии на сцену), уникальные
-   по `(line, sha256)`: `id = palette_<line>_<sha8>`, цвета `{ cram, rgb, hex }`, кадры и
-   сцены использования. Палитровые анимации/фейды внутри сцены видны в
+   по `(line, sha256)`: `id = palette_<line>_<sha8>`, цвета `{ cram, rgb, hex }`,
+   `firstFrame`/`lastFrame` — диапазон всей сцены, где палитра используется, `sceneIds` — сцены
+   использования. Палитровые анимации/фейды внутри сцены видны в
    `frameDigests.uniquePaletteCount`, но в `palettes[]` попадает состояние представительного кадра.
 3. **Тайлсет.** Все тайлы 4bpp, на которые ссылаются nametable-ы сцен (0..2047, включая
    нулевые слова → тайл 0): `sourceIndex`, `sha256`, `dataBase64` (32 байта). Если один и тот
@@ -149,7 +150,7 @@ node dist/index.js extract-vdp-assets <rom> [output-path] [--frames n] [--region
 - Выход — производные данные (`workspace/extracted/`), локальные артефакты не коммитятся;
   ROM-поля (`romPath`) в отчёт не попадают, только `{ size, sha256 }`.
 - `extractVdpAssetsFromRom` не использует `games-configs`, LLM, r2 и оракула; локальный
-  прогон Dune 240 кадров даёт сцену SEGA-лога и валидируемый отчёт (см. `tests/vdp-assets.test.ts`),
+  прогон Dune 120 кадров даёт сцену SEGA-лога и валидируемый отчёт (см. `tests/vdp-assets.test.ts`),
   но полный титульный экран Dune появляется позже — увеличивайте `--frames`/лимит кадров.
 
 ## Тесты

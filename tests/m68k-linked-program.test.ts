@@ -17,6 +17,7 @@ import {
   parseLinkedCoreManifest,
   parseLinkedCoreManifestJson,
   computeLinkedCoreHash,
+  LinkedCoreError,
   LinkedCoreValidationError,
 } from "@ai-gen-reverser/extractor/core/m68k-linked-core.js";
 import { M68K_WASM_STOP_REASONS } from "@ai-gen-reverser/extractor/core/m68k-wasm-backend.js";
@@ -25,6 +26,12 @@ import { GenesisMemory, runM68kEmulator } from "@ai-gen-reverser/extractor/core/
 import type { M68kLinkProgramOptions } from "@ai-gen-reverser/extractor/core/m68k-linked-program.js";
 
 const ROM_SIZE = 0x2000;
+
+describe("m68k-linked-core error wrapping", () => {
+  it("wraps linker errors in LinkedCoreError", () => {
+    expect(() => compileLinkedCore(new Uint8Array(4))).toThrow(LinkedCoreError);
+  });
+});
 
 function putWord(rom: Buffer, offset: number, ...words: number[]): void {
   words.forEach((word, index) => rom.writeUInt16BE(word & 0xffff, offset + index * 2));

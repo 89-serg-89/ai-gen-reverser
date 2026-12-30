@@ -49,16 +49,55 @@ function decodeDataUrlText(url: string): string | null {
  * - голая функция/стрелка экспортируется как default;
  * - скрипт без export — default из одноимённой функции (если объявлена).
  */
+function singleFunctionDeclarationEnds(source: string): boolean {
+  if (!/^(?:async\s+)?function\b/.test(source)) return false;
+  let index = source.indexOf("{");
+  if (index < 0) return false;
+  let depth = 0;
+  let quote: string | null = null;
+  for (; index < source.length; index++) {
+    const char = source[index]!;
+    if (quote) {
+      if (char === "\\") index++;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      const nl = source.indexOf("\n", index);
+      if (nl < 0) return false;
+      index = nl;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end < 0) return false;
+      index = end + 1;
+      continue;
+    }
+    if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth === 0) return source.slice(index + 1).trim().length === 0;
+    }
+  }
+  return false;
+}
+
 export function normalizeRemakeHookSource(source: string, hookName: string): string {
   const trimmed = source.trim();
   if (trimmed.length === 0) return "export default undefined;\n";
   if (/\bexport\b/.test(trimmed)) return `${source}\n`;
   const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(hookName) ? hookName : "handler";
-  const functionLike =
-    /^(?:async\s+function\b|function\b|\(|async\s*\(|async\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)/.test(
+  const arrowLike =
+    !/^(?:async\s+)?function\b/.test(trimmed) &&
+    /^(?:\(|async\s*\(|async\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)/.test(
       trimmed,
     );
-  if (functionLike) {
+  if ((arrowLike || singleFunctionDeclarationEnds(trimmed))) {
     return `export default (\n${source}\n);\n`;
   }
   return `${source}\nexport default (typeof ${identifier} === "function" ? ${identifier} : undefined);\n`;

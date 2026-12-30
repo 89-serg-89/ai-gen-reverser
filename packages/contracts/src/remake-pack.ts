@@ -55,10 +55,15 @@ const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, "expected #RRGGBB c
 /** Относительный POSIX-путь ассета внутри пака: без абсолютных путей, схем, '..' и обратных слэшей. */
 export function isSafeRemakeAssetPath(value: string): boolean {
   if (typeof value !== "string" || value.length === 0 || value.length > 512) return false;
-  if (value.includes("\\") || value.includes("\0")) return false;
+  if (value.includes("\\") || value.includes("\0") || value.includes(":")) return false;
   if (value.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return false;
   const segments = value.split("/");
-  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+  return segments.every((segment) => {
+    if (segment.length === 0 || segment === "." || segment === "..") return false;
+    if (/[. ]$/.test(segment)) return false;
+    if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment)) return false;
+    return true;
+  });
 }
 
 const assetPathSchema = z

@@ -941,6 +941,12 @@ export async function runCorpusMetrics(
     }
     if (seenIds.has(entry.id)) throw new CorpusMetricsError(`duplicate corpus metrics entry id: ${entry.id}`);
     seenIds.add(entry.id);
+    if (entry.title !== undefined && entry.title.trim().length === 0) {
+      throw new CorpusMetricsError(`corpus metrics entry ${entry.id}: title must be a non-empty string`);
+    }
+    if (entry.romPath !== undefined && entry.romPath.trim().length === 0) {
+      throw new CorpusMetricsError(`corpus metrics entry ${entry.id}: romPath must be a non-empty string`);
+    }
     if (!CORPUS_METRICS_KINDS.includes(entry.kind)) {
       throw new CorpusMetricsError(`corpus metrics entry ${entry.id}: kind must be one of ${CORPUS_METRICS_KINDS.join(", ")}`);
     }

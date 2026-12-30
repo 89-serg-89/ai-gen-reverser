@@ -224,6 +224,12 @@ describe("remake-pack: zod-схема Remake Pack (Этап 7.1)", () => {
       "assets//title.png",
       "assets/./title.png",
       "assets/title.png\0",
+      "assets/a:b.png",
+      "assets/CON",
+      "assets/nul.png",
+      "assets/COM1.txt",
+      "assets/trailing.",
+      "assets/trailing ",
     ];
     for (const unsafe of unsafePaths) {
       expect(isSafeRemakeAssetPath(unsafe), unsafe).toBe(false);
@@ -235,6 +241,7 @@ describe("remake-pack: zod-схема Remake Pack (Этап 7.1)", () => {
       expect(result.success, unsafe).toBe(false);
     }
     expect(isSafeRemakeAssetPath("assets/graphics/title_screen.png")).toBe(true);
+    expect(isSafeRemakeAssetPath("assets/console.png")).toBe(true);
   });
 
   it("проверяет перекрёстные ссылки: asset/palette/track и уникальность id", () => {

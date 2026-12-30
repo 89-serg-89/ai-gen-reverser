@@ -19,7 +19,7 @@ node dist/index.js generate-rules <rom-path> [output-path] \
 
 - ROM и JSON-входы (`--game-config`, `--gameplay`, `--markup`, `--lifted`, `--code-map`, `--data-map`) — только из `workspace/` (`resolveExistingInsideWorkspace` + symlink/realpath-проверка); выходы — только внутри `workspace/extracted/` (path-guard + symlink-проверка, расширение `.json`).
 - По умолчанию отчёт пишется в `workspace/extracted/<game>/gameplay/generated-rules.json`, а готовый `gameplay.json` — рядом (`workspace/extracted/<game>/gameplay/gameplay.json`). Если задан позиционный `output-path`, отчёт пишется туда, а `gameplay.json` — в тот же каталог. Именем `gameplay.json` отчёт называть нельзя (защита от перезаписи).
-- `--id` — slug игры (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`), по умолчанию slug из имени ROM-файла (как в `lift-ir`/`mutate-subsystems`); при отсутствии `--id` в API — `rom_<sha256[0..8]>`.
+- `--id` — slug игры (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`), по умолчанию slug из имени ROM-файла (как в `lift-ir`/`migrate-subsystems`); при отсутствии `--id` в API — `rom_<sha256[0..8]>`.
 - `--code-map`/`--data-map` принимают готовые отчёты `code-map`/`data-map` v1; иначе `generateRules` строит их статически из ROM (`fuzz: false`) — быстро и детерминированно.
 - `--markup` принимает `mutability-markup` v1 (или его `markup`/BasePack.markup), `--lifted` — `lifted-program` v1 (валидируется `parseLiftedProgram`), `--game-config` — `GameConfig`, `--gameplay` — `GameplayAsset` v1 или `GameplayConfig`.
 - Лимиты: `--max-entities` (32), `--max-tables` (16), `--max-constants` (64), `--max-entry-points` (16); строки таблиц читаются из ROM с ограничением 256 на таблицу.

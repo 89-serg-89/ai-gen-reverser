@@ -574,32 +574,21 @@ class Ym2612 {
   /** Точная EG-модель GPGX: глобальный eg_cnt (1/3 native), атака ~volume*inc>>4, decay/sus/release += inc. */
   private clockEnvelope(op: YmOperatorState): void {
     if (op.stage === 0) return;
-    let encRate: number;
     let sh: number;
     let sel: number;
     if (op.stage === 1) {
-      encRate = op.arRate;
-      if (encRate >= 32 && encRate + op.ksrValue >= 94) {
+      const rate = op.arRate;
+      if (rate >= 32 && rate + op.ksrValue >= 94) {
         sh = 0;
         sel = 18;
       } else {
-        const idx = Math.min(127, encRate + op.ksrValue);
+        const idx = Math.min(127, rate + op.ksrValue);
         sh = EG_RATE_SHIFT[idx] ?? 0;
         sel = EG_RATE_SELECT[idx] ?? 18;
       }
-    } else if (op.stage === 2) {
-      encRate = op.d1rRate;
-      const idx = Math.min(127, encRate + op.ksrValue);
-      sh = EG_RATE_SHIFT[idx] ?? 0;
-      sel = EG_RATE_SELECT[idx] ?? 18;
-    } else if (op.stage === 3) {
-      encRate = op.d2rRate;
-      const idx = Math.min(127, encRate + op.ksrValue);
-      sh = EG_RATE_SHIFT[idx] ?? 0;
-      sel = EG_RATE_SELECT[idx] ?? 18;
     } else {
-      encRate = op.rrRate;
-      const idx = Math.min(127, encRate + op.ksrValue);
+      const rate = op.stage === 2 ? op.d1rRate : op.stage === 3 ? op.d2rRate : op.rrRate;
+      const idx = Math.min(127, rate + op.ksrValue);
       sh = EG_RATE_SHIFT[idx] ?? 0;
       sel = EG_RATE_SELECT[idx] ?? 18;
     }
@@ -626,7 +615,6 @@ class Ym2612 {
         op.stage = 0;
       }
     }
-    void encRate;
   }
 
   /** Чтение статуса (порт 0): bit0 Timer A, bit1 Timer B, bit7 busy. */

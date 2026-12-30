@@ -1299,6 +1299,11 @@ export async function runCorpus(
 
   const entries: CorpusEntryReport[] = [];
   const topWarnings: string[] = [];
+  const anyCompareOracle =
+    compareOracleDefault || options.entries.some((entry) => entry.compareOracle === true);
+  if (artifacts?.oracle && !anyCompareOracle) {
+    topWarnings.push("artifacts.oracle is ignored because oracle comparison is disabled (compareOracle=false)");
+  }
   const artifactLabelPrefix = artifacts?.label ?? null;
 
   for (const entry of options.entries) {

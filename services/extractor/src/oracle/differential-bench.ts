@@ -651,14 +651,29 @@ function extractWavPcm(wav: Buffer): Buffer {
   if (wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") {
     throw new Error("oracle WAV has invalid RIFF/WAVE header");
   }
-  if (wav.toString("ascii", 36, 40) !== "data") {
-    throw new Error("oracle WAV has no data chunk at offset 36");
+  let offset = 12;
+  let dataOffset = -1;
+  let dataBytes = 0;
+  while (offset + 8 <= wav.length) {
+    const chunkId = wav.toString("ascii", offset, offset + 4);
+    const chunkSize = wav.readUInt32LE(offset + 4);
+    const payloadOffset = offset + 8;
+    if (chunkId === "data") {
+      dataOffset = payloadOffset;
+      dataBytes = chunkSize;
+      break;
+    }
+    const next = payloadOffset + chunkSize + (chunkSize % 2);
+    if (next <= offset || next > wav.length) {
+      throw new Error(`oracle WAV has malformed '${chunkId}' chunk at offset ${offset}`);
+    }
+    offset = next;
   }
-  const dataBytes = wav.readUInt32LE(40);
-  if (wav.length < 44 + dataBytes) {
-    throw new Error(`oracle WAV truncated: expected ${44 + dataBytes} bytes, got ${wav.length}`);
+  if (dataOffset < 0) throw new Error("oracle WAV has no data chunk");
+  if (wav.length < dataOffset + dataBytes) {
+    throw new Error(`oracle WAV truncated: expected ${dataOffset + dataBytes} bytes, got ${wav.length}`);
   }
-  return wav.subarray(44, 44 + dataBytes);
+  return wav.subarray(dataOffset, dataOffset + dataBytes);
 }
 
 /** Преобразует полный результат `runOracle` в компактную кэшируемую эталонную трассу. */

@@ -27,11 +27,12 @@ node dist/index.js corpus-metrics [--frames n] [--region ntsc|pal] \
   `workspace/extracted/corpus/metrics.json`.
 - `--frames` — кадры VDP-трассы (1..600, по умолчанию `30`), `--region` применяется ко всем
   анализаторам (`fuzz.region`, `sound-map`, `vdp-assets`).
-- Fuzz `code-map`/`data-map` включён по умолчанию: `2` итерации × `4` кадра, seed `0x5eed1234`,
-  `maxStepsPerRun = 250000`. `--no-fuzz` отключает fuzz и несовместим с
+- Fuzz `code-map`/`data-map` включён по умолчанию: `2` итерации × `4` кадра,
+  `--seed` (`0..0xffffffff`, по умолчанию `0x5eed1234`), `--fuzz-max-steps`
+  (`1..5000000`, по умолчанию `250000`). `--no-fuzz` отключает fuzz и несовместим с
   `--iterations/--fuzz-frames/--seed/--fuzz-max-steps` (покрытие кода будет нулевым).
 - `--sound-trace` включает трассу Z80/PCM и поиск GEMS-песен/таблиц (`sound-map`); по умолчанию
-  звук статический. `--sound-frames` (1..600, по умолчанию `120`), `--max-songs` (1..256, `256`),
+  звук статический. `--sound-frames` (1..600, по умолчанию `120`), `--max-songs` (1..256, по умолчанию и максимум `256`),
   `--max-patch-tables` (1..256, `64`) требуют `--sound-trace`.
 - Код возврата 0 при любом распределении `analyzed`/`failed` (read-error/analysis-error — данные
   диагностики), 1 — ошибка опций/путей/записи.

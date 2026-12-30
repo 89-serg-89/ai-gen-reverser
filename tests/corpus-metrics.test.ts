@@ -557,6 +557,12 @@ describe("corpus metrics (10.6): покрытие кода, доля данны�
     await expect(
       runCorpusMetrics({ entries: [{ id: "x", kind: "weird" as never, rom }] }, deps),
     ).rejects.toThrow(/kind must be one of/);
+    await expect(
+      runCorpusMetrics({ entries: [{ id: "x", kind: "local", rom, title: "  " }] }, deps),
+    ).rejects.toThrow(/title must be a non-empty string/);
+    await expect(
+      runCorpusMetrics({ entries: [{ id: "x", kind: "local", rom: undefined, romPath: "" }] }, deps),
+    ).rejects.toThrow(/romPath must be a non-empty string/);
     for (const bad of [
       { frames: 0 },
       { frames: 601 },

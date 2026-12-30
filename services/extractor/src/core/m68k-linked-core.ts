@@ -191,7 +191,13 @@ function buildCoreProgram(linked: M68kLinkedProgram): M68kCoreProgram {
 /** Связывает ROM и компилирует общее M68k-ядро (IR + TS + WASM) с манифестом `linked-core` v1. */
 export function compileLinkedCore(rom: Uint8Array, options: M68kLinkProgramOptions = {}): LinkedCoreCompileResult {
   if (!(rom instanceof Uint8Array)) throw new LinkedCoreError("rom must be a Uint8Array");
-  const linked = linkM68kProgram(rom, options);
+  let linked: ReturnType<typeof linkM68kProgram>;
+  try {
+    linked = linkM68kProgram(rom, options);
+  } catch (error) {
+    if (error instanceof LinkedCoreError) throw error;
+    throw new LinkedCoreError(error instanceof Error ? error.message : String(error));
+  }
   const coreProgram = buildCoreProgram(linked);
   const indirectChecks = buildCoreIndirectChecks(linked);
   const typescript = emitM68kCoreTypeScript(coreProgram, {

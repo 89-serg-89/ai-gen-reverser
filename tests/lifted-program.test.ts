@@ -118,6 +118,22 @@ describe("lifted-program (этап 14.1)", () => {
     }
   });
 
+  it("сохраняет исходное имя функции в originalName до нормализации идентификатора", () => {
+    const report = liftM68kProgram(syntheticRom(), {
+      game: "synthetic",
+      markup: {
+        ...markup,
+        functions: [
+          { address: "0x000300", name: "read controller-input!", evidence: ["markup:functions"] },
+        ],
+      },
+      linkOptions: { discoverRamCode: false },
+    });
+    const fn = report.functions.find((item) => item.entryAddress === 0x300)!;
+    expect(fn.name).toBe("read_controller_input");
+    expect(fn.originalName).toBe("read controller-input!");
+  });
+
   it("сгенерированный TS исполняет семантику инструкций (runtime + input module)", () => {
     const report = liftM68kProgram(syntheticRom(), {
       game: "synthetic",

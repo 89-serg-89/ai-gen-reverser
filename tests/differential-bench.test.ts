@@ -593,6 +593,24 @@ describe("Этап 9.6: чистые сравнения кадров/RAM/ауд�
       wav.write("xxxx", 36, "ascii");
       r.audio.wavBase64 = wav.toString("base64");
     }, /no data chunk/);
+    {
+      const mutated = clone(result) as any;
+      const original = Buffer.from(mutated.audio.wavBase64, "base64");
+      const payload = original.subarray(44, 44 + original.readUInt32LE(40));
+      const extra = Buffer.concat([
+        Buffer.from("LIST", "ascii"),
+        Buffer.from([4, 0, 0, 0]),
+        Buffer.from("junk", "ascii"),
+      ]);
+      const header = Buffer.from(original.subarray(0, 36));
+      header.writeUInt32LE(header.readUInt32LE(4) + extra.length, 4);
+      const dataHeader = Buffer.alloc(8);
+      dataHeader.write("data", 0, "ascii");
+      dataHeader.writeUInt32LE(payload.length, 4);
+      const withExtra = Buffer.concat([header, extra, dataHeader, payload]);
+      mutated.audio.wavBase64 = withExtra.toString("base64");
+      expect(() => oracleResultToTraceData(mutated, request)).not.toThrow();
+    }
     expectInvalid((r) => {
       const wav = Buffer.from(r.audio.wavBase64, "base64");
       r.audio.wavBase64 = wav.subarray(0, wav.length - 4).toString("base64");

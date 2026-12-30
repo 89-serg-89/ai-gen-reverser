@@ -548,6 +548,13 @@ describe("Этап 8.6: SDK v0 — хост модов и API", () => {
     expect(normalizeRemakeHookSource("const f = async (ctx) => 1;", "f")).toMatch(
       /typeof f === "function"/,
     );
+    const multiFunction = normalizeRemakeHookSource(
+      "function helper() { return 1; }\nfunction Hook(ctx) { return helper(); }",
+      "Hook",
+    );
+    expect(multiFunction).not.toMatch(/^export default/);
+    expect(multiFunction).toContain('typeof Hook === "function"');
+    expect(normalizeRemakeHookSource('function f() { return "}"; }', "f")).toMatch(/^export default \(/);
 
     const { fixture, baseDir } = writeBaseFixture();
     const baseWithMetaHook = buildBasePackFromRemakePack(fixture.pack, {

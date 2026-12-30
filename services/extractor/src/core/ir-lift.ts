@@ -78,6 +78,10 @@ interface FunctionNameSource {
   source: "markup" | "config" | "codeMap" | "linker";
 }
 
+interface DisplayNameSource extends FunctionNameSource {
+  originalName: string;
+}
+
 interface MemoryBindingInfo {
   address: number;
   endAddress: number;
@@ -718,7 +722,7 @@ export function liftM68kProgram(
 
   // Выбор читаемых имён (уникальных в рамках отчёта).
   const usedNames = new Set<string>();
-  const displayNames = new Map<number, FunctionNameSource>();
+  const displayNames = new Map<number, DisplayNameSource>();
   for (const fn of selectedFunctions) {
     const fromInputs = inputs.functionNames.get(fn.entryAddress);
     const rawName = fromInputs?.name ?? fn.name;
@@ -731,6 +735,7 @@ export function liftM68kProgram(
     usedNames.add(candidate);
     displayNames.set(fn.entryAddress, {
       name: candidate,
+      originalName: rawName.slice(0, 128),
       description: fromInputs?.description,
       evidence: fromInputs?.evidence ?? [],
       source: fromInputs?.source ?? "linker",
@@ -1021,7 +1026,7 @@ export function liftM68kProgram(
       id: pre.id,
       key: pre.linked.id,
       name: pre.name,
-      originalName: nameInfo.name,
+      originalName: nameInfo.originalName,
       entryAddress: pre.linked.entryAddress,
       endAddress: pre.linked.endAddress,
       hexAddress: hexAddress6(pre.linked.entryAddress),

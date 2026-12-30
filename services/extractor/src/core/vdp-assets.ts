@@ -14,7 +14,6 @@ import { GenesisVdp, VDP_REG, bytesToBase64, vdpColorToRgb, type VdpRegion } fro
 
 export const VDP_ASSETS_SCHEMA_VERSION = 1 as const;
 export const VDP_ASSETS_FORMAT = "vdp-assets" as const;
-export const VDP_ASSETS_SOURCE_VERSION = "0.1.0";
 export const DEFAULT_VDP_ASSETS_FRAMES = 120;
 export const MAX_VDP_ASSETS_FRAMES = 600;
 export const MAX_VDP_ASSETS_ANALYSIS_FRAMES = MAX_VDP_ASSETS_FRAMES + 1;

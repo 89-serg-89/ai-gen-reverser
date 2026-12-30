@@ -420,15 +420,13 @@ function isMemoryEaMode(mode: number, reg: number): boolean {
 
 /** Базовые такты ALU op<ea>,Dn (ADD/SUB/AND/OR): byte/word 4, long 6/8 для direct/imm. */
 function aluErBase(model: "add" | "cmp" | "logic", size: number, eaMode: number, eaReg: number): number {
-  if (size !== 4) return model === "cmp" ? 4 : 4;
+  if (size !== 4) return 4;
   if (model === "cmp") return 6;
-  if (model === "logic") return eaMode <= 1 || (eaMode === 7 && eaReg === 4) ? 8 : 6;
   return eaMode <= 1 || (eaMode === 7 && eaReg === 4) ? 8 : 6;
 }
 
 /** Базовые такты ALU Dn,<M> без EA. */
-function aluReBase(operation: "add" | "sub" | "logic" | "eor", size: number): number {
-  if (operation === "eor") return size === 4 ? 12 : 8;
+function aluReBase(size: number): number {
   return size === 4 ? 12 : 8;
 }
 
@@ -1466,7 +1464,7 @@ class IrDecoder {
       mnemonic: `or.${sizeSuffix(size)}`,
       text: `or.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase("logic", size) + eaCycles(mode, eaReg, size),
+      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase(size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1552,7 +1550,7 @@ class IrDecoder {
       mnemonic: `${name}.${sizeSuffix(size)}`,
       text: `${name}.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: mode === 0 ? aluErBase("add", size, 0, eaReg) : aluReBase("add", size) + eaCycles(mode, eaReg, size),
+      cycles: mode === 0 ? aluErBase("add", size, 0, eaReg) : aluReBase(size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1617,7 +1615,7 @@ class IrDecoder {
       mnemonic: `eor.${sizeSuffix(size)}`,
       text: `eor.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: mode === 0 ? (size === 4 ? 8 : 4) : aluReBase("eor", size) + eaCycles(mode, eaReg, size),
+      cycles: mode === 0 ? (size === 4 ? 8 : 4) : aluReBase(size) + eaCycles(mode, eaReg, size),
     };
   }
 
@@ -1712,7 +1710,7 @@ class IrDecoder {
       mnemonic: `and.${sizeSuffix(size)}`,
       text: `and.${sizeSuffix(size)} d${reg}, ${this.eaText(dst)}`,
       size,
-      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase("logic", size) + eaCycles(mode, eaReg, size),
+      cycles: mode === 0 ? aluErBase("logic", size, 0, eaReg) : aluReBase(size) + eaCycles(mode, eaReg, size),
     };
   }
 

@@ -23,9 +23,9 @@
 | `GET /studio/<game>/preview/text/<id>.png` | PNG-превью строки `texts[]` шрифтом игры (16.2) |
 
 Все страницы Studio получают CSP
-`default-src 'self'; script-src 'self'; connect-src 'self'; frame-src 'self';
-img-src 'self' data:; style-src 'self' 'unsafe-inline'` (без `unsafe-eval`/`unsafe-inline`
-для скриптов). Статическая сборка `/remake/<game>/` отдаётся с
+`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';
+connect-src 'self'; frame-src 'self'; media-src 'self' data:; base-uri 'none'; form-action 'self'`
+(без `unsafe-eval`/`unsafe-inline` для скриптов). Статическая сборка `/remake/<game>/` отдаётся с
 `X-Frame-Options: SAMEORIGIN` и `frame-ancestors 'self'` (iframe предпросмотра Studio).
 Пути ограничены `workspace/extracted/` и проверяются на traversal/symlink.
 `POST /api/edit` требует `Content-Type: application/json`, ограничивает размер тела,

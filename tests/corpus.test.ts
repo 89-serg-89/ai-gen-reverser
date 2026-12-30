@@ -509,6 +509,22 @@ describe("corpus runner (9.7)", () => {
     expect(unavailable.warnings.join("\n")).toContain("oracle is not installed");
   });
 
+  it("warns when artifacts.oracle is requested without oracle comparison", async () => {
+    const dir = makeTempDir();
+    try {
+      const report = await runCorpus({
+        entries: buildSyntheticCorpusEntries({ frames: 4, programs: ["menu-only"] }),
+        artifacts: { dir, label: "extracted/test-corpus", oracle: true },
+      });
+      expect(report.warnings.join("\n")).toContain("artifacts.oracle is ignored");
+      expect(findEntry(report, "synthetic-menu-only").artifacts?.some((item) => item.role === "oracle-frame")).not.toBe(
+        true,
+      );
+    } finally {
+      removeDirQuietly(dir);
+    }
+  });
+
   it("writes emulator trace and milestone frames as artifacts", async () => {
     const dir = makeTempDir();
     try {
