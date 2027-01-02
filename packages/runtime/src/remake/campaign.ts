@@ -7,7 +7,9 @@ import type { GameModel } from "@ai-gen-reverser/contracts/game-model.js";
 import type {
   OpenLogicHud,
   OpenLogicInitialState,
+  OpenLogicOrder,
   OpenLogicPhase,
+  OpenLogicProductionEntry,
   OpenLogicState,
 } from "@ai-gen-reverser/contracts/open-logic.js";
 import {
@@ -405,6 +407,16 @@ export class OpenLogicCampaign {
   /** Копия состояния открытой логики (без zod-валидации). */
   stateView(): OpenLogicState {
     return this.session.stateCopy();
+  }
+
+  /** Приказ сущности игрока в текущей миссии кампании (как `OpenLogicSession.issueOrder`). */
+  issueOrder(entityId: string, order: OpenLogicOrder): boolean {
+    return this.session.issueOrder(entityId, order);
+  }
+
+  /** Постановка производства/постройки в текущей миссии кампании. */
+  startProduction(producerId: string, typeId: string): OpenLogicProductionEntry | null {
+    return this.session.startProduction(producerId, typeId);
   }
 
   /** Снимок для рендера/отладки. */

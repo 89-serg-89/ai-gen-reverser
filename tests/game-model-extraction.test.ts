@@ -12,9 +12,10 @@ import {
   validateGameModelExtractionConfig,
   validateGameModelExtractionReport,
 } from "@ai-gen-reverser/contracts/game-model-extraction.js";
-import { parseGameModelJson } from "@ai-gen-reverser/contracts/game-model.js";
+import { evaluateGameModelMission, parseGameModelJson } from "@ai-gen-reverser/contracts/game-model.js";
 import { exportRemakePack } from "@ai-gen-reverser/builder/remake-export.js";
 import { extractGameModel } from "@ai-gen-reverser/extractor/core/game-model-extract.js";
+import { parseGenesisScenario } from "@ai-gen-reverser/extractor/core/scenario-genesis.js";
 import { DUNE_PATH, REPO_WORKSPACE, makeTmpWorkspace } from "./helpers/fixture-rom.js";
 import { setupSyntheticWorkspace, writeExtracted } from "./helpers/synthetic-remake-workspace.js";
 
@@ -255,6 +256,241 @@ describe("game-model extraction: config (17.2)", () => {
     const fuzzBudget = syntheticConfig();
     fuzzBudget.dataMap = { fuzz: { iterations: 32, maxStepsPerRun: 5_000_000 } };
     expect(() => parseGameModelExtractionConfig(fuzzBudget)).toThrow(/data-map fuzz step budget/);
+
+    const badOverrideResource = syntheticConfig();
+    (
+      (badOverrideResource.entities as Record<string, unknown>)
+        .overrides as Record<string, Record<string, unknown>>
+    ).Barracks!.incomePerSecond = { gold: 5 };
+    expect(() => parseGameModelExtractionConfig(badOverrideResource)).toThrow(
+      /resource 'gold' is not declared/,
+    );
+
+    const validScenarioFormat = syntheticConfig();
+    (
+      (validScenarioFormat.entities as Record<string, unknown>)
+        .overrides as Record<string, Record<string, unknown>>
+    ).Barracks!.storage = { credits: 50 };
+    ((validScenarioFormat.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, "soldier"],
+      structureTypes: ["barracks"],
+      houseFactions: ["enemy", "enemy"],
+      victoryIgnoredBuildings: ["barracks"],
+    });
+    const parsedFormat = parseGameModelExtractionConfig(validScenarioFormat);
+    expect(parsedFormat.missions?.scenarioFormat).toMatchObject({
+      kind: "genesis-scenario-v1",
+      spawnTimeMsPerUnit: 1000,
+      repeatMaxWaves: 64,
+    });
+    const tooManyStorageKeys = syntheticConfig();
+    (
+      (tooManyStorageKeys.entities as Record<string, unknown>)
+        .overrides as Record<string, Record<string, unknown>>
+    ).Barracks!.storage = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`r${index}`, 1]),
+    );
+    expect(() => parseGameModelExtractionConfig(tooManyStorageKeys)).toThrow(
+      /resource 'r0' is not declared/,
+    );
+    const declaredTooManyStorage = syntheticConfig();
+    declaredTooManyStorage.resources = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`r${index}`, { initial: 0 }]),
+    );
+    (
+      (declaredTooManyStorage.entities as Record<string, unknown>)
+        .overrides as Record<string, Record<string, unknown>>
+    ).Barracks!.storage = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`r${index}`, 1]),
+    );
+    expect(() => parseGameModelExtractionConfig(declaredTooManyStorage)).toThrow(
+      /storage declares more than 64 entries/,
+    );
+    const emptyFormat = syntheticConfig();
+    ((emptyFormat.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [],
+      structureTypes: ["barracks"],
+      houseFactions: ["enemy"],
+    });
+    expect(validateGameModelExtractionConfig(emptyFormat).success).toBe(false);
+  });
+});
+
+function buildGenesisScenarioBytes(): Buffer {
+  const bytes: number[] = [];
+  const u8 = (value: number) => bytes.push(value & 0xff);
+  const u16 = (value: number) => {
+    bytes.push((value >> 8) & 0xff, value & 0xff);
+  };
+  const record = (group: number, key: number, value: number) => {
+    u8(group);
+    u8(key);
+    u16(value);
+  };
+  for (let key = 0; key <= 2; key++) {
+    const text = Buffer.from(["LOSE", "WIN", "BRF"][key]!, "latin1");
+    u8(0);
+    u8(key);
+    u16(text.length);
+    bytes.push(...text);
+  }
+  const basicValues = [0, 0, 0, 0, 4, 6]; // keys 3..8: loseFlags=4, winFlags=6
+  for (let index = 0; index < basicValues.length; index++) {
+    record(0, index + 3, basicValues[index]!);
+  }
+  record(1, 0x53, 1);
+  record(1, 0x42, 1);
+  u16(65); // bloom list
+  for (const [key, value] of [
+    [0x51, 250],
+    [0x43, 80],
+    [0x42, 0x48],
+    [0x4d, 5],
+  ] as const) {
+    record(3, key, value);
+  }
+  for (const [key, value] of [
+    [0x51, 0],
+    [0x43, 0],
+    [0x42, 0x43],
+    [0x4d, 5],
+  ] as const) {
+    record(2, key, value);
+  }
+  // UNITS: player soldier at (1,1), enemy soldier at (2,2)
+  u8(8);
+  u8(1);
+  for (const value of [1, 4, 256, 65, 0, 3]) u16(value);
+  u8(8);
+  u8(2);
+  for (const value of [0, 4, 256, 130, 0, 3]) u16(value);
+  // STRUCTURES ID: player barracks at (1,2)
+  u8(9);
+  u8(0x49);
+  for (const value of [10, 1, 8, 256, 129]) u16(value);
+  // GEN: enemy barracks at (2,1)
+  u8(9);
+  u8(0x47);
+  for (const value of [66, 0, 8]) u16(value);
+  // REINFORCEMENTS: enemy soldier from enemy base in 2s, repeat '+'
+  u8(10);
+  u8(1);
+  u16(0);
+  u16(4);
+  u16(6);
+  u8(2);
+  u8(0x2b);
+  u8(0xff);
+  u8(0xff);
+  return Buffer.from(bytes);
+}
+
+describe("game-model extraction: genesis-scenario-v1 (20.3)", () => {
+  it("декодирует размещения/спавны/кредиты/флаги и учитывает faction/ресурсы миссии", () => {
+    workspace = makeTmpWorkspace();
+    const rom = buildGameDataRom();
+    const scenario = buildGenesisScenarioBytes();
+    rom.fill(0, SCENARIO_DATA, SCENARIO_END);
+    scenario.copy(rom, SCENARIO_DATA);
+    const config = syntheticConfig();
+    (config.files as Record<string, unknown>).fileEnds = {
+      "SCENA001.INI": `0x${(SCENARIO_DATA + scenario.length).toString(16).padStart(6, "0")}`,
+    };
+    (
+      (config.entities as Record<string, unknown>)
+        .overrides as Record<string, Record<string, unknown>>
+    ).Barracks!.storage = { credits: 50 };
+    (config.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, "soldier"],
+      structureTypes: Array.from({ length: 9 }, (_, index) => (index === 8 ? "barracks" : null)),
+      victoryIgnoredBuildings: [],
+      houseFactions: ["enemy", "enemy"],
+      spawnTimeMsPerUnit: 1000,
+      repeatMaxWaves: 1,
+    };
+    const result = extractGameModel(rom, {
+      game: "dune",
+      config,
+      outputDir: path.join(workspace.root, "extracted", "dune", "game-model"),
+    });
+    const { model, report } = result;
+    expect(report.warnings).toEqual([]);
+    const mission = model.missions.atreides_mission1!;
+    expect(mission.resources).toEqual({ credits: 80 });
+    expect(mission.placements).toEqual(
+      expect.arrayContaining([
+        { id: "unit_1", type: "soldier", faction: "player", cell: { x: 1, y: 1 } },
+        { id: "unit_2", type: "soldier", faction: "enemy", cell: { x: 2, y: 2 } },
+        { id: "structure_10", type: "barracks", faction: "player", cell: { x: 1, y: 2 } },
+        { id: "map_0", type: "barracks", faction: "enemy", cell: { x: 2, y: 1 } },
+      ]),
+    );
+    expect(mission.spawns).toEqual([
+      {
+        id: "reinforcement_1",
+        trigger: { kind: "time", atMs: 2000 },
+        units: [
+          {
+            unitType: "soldier",
+            faction: "enemy",
+            count: 1,
+            cell: { x: 2, y: 1 },
+            delayMs: 0,
+          },
+        ],
+        buildings: [],
+        repeat: { everyMs: 2000, maxWaves: 1 },
+      },
+    ]);
+    expect(mission.objectives[0]!.condition).toEqual({
+      kind: "resourceAtLeast",
+      resource: "credits",
+      amount: 250,
+    });
+    expect(report.missions[0]).toMatchObject({
+      objectiveConditionKind: "resourceAtLeast",
+      quotaAmount: 250,
+      startingCredits: 80,
+      placements: 4,
+      spawns: 1,
+      loseFlags: 4,
+      winFlags: 6,
+    });
+    expect(model.buildings.barracks?.storage).toEqual({ credits: 50 });
+    const entities = mission.placements.map((placement) => ({
+      id: placement.id,
+      type: placement.type,
+      kind: "building" as const,
+      faction: placement.faction!,
+      alive: true,
+      built: false,
+    }));
+    // В синтетике soldier — unit, а не building: для оценки миссии важен только kind.
+    expect(
+      evaluateGameModelMission(model, "atreides_mission1", {
+        resources: { credits: 80 },
+        entities,
+      }).status,
+    ).toBe("pending");
+    expect(
+      evaluateGameModelMission(model, "atreides_mission1", {
+        resources: { credits: 250 },
+        entities,
+      }).status,
+    ).toBe("victory");
+    expect(
+      evaluateGameModelMission(model, "atreides_mission1", {
+        resources: { credits: 80 },
+        entities: entities.map((entity) =>
+          entity.faction === "player" && entity.kind === "building"
+            ? { ...entity, alive: false }
+            : entity,
+        ),
+      }).status,
+    ).toBe("defeat");
   });
 });
 
@@ -475,6 +711,114 @@ describe("game-model extraction: synthetic ROM (17.2)", () => {
     } finally {
       extracted.ws.cleanup();
     }
+  });
+});
+
+describe("genesis-scenario decoder: negatives and limits (20.3)", () => {
+  const valid = buildGenesisScenarioBytes();
+
+  it("отклоняет обрезанные/хвостовые/неизвестные записи и превышение лимитов", () => {
+    expect(() => parseGenesisScenario(valid.subarray(0, valid.length - 1))).toThrow(
+      /unexpected end of data/,
+    );
+    expect(() => parseGenesisScenario(valid.subarray(0, valid.length - 2))).toThrow(
+      /0xffff is missing/,
+    );
+    expect(() => parseGenesisScenario(Buffer.concat([valid, Buffer.from([0])]))).toThrow(
+      /unexpected trailing bytes/,
+    );
+    const badMarker = Buffer.from(valid);
+    badMarker[88] = 0x7f;
+    expect(() => parseGenesisScenario(badMarker)).toThrow(/unknown record marker 0x7f/);
+    const badSubtype = Buffer.from(valid);
+    badSubtype[117] = 0x50;
+    expect(() => parseGenesisScenario(badSubtype)).toThrow(/unknown section 9 subtype 0x50/);
+    const badHouseField = Buffer.from(valid);
+    badHouseField[57] = 0x5a;
+    expect(() => parseGenesisScenario(badHouseField)).toThrow(/unknown house field 0x5a/);
+    const longString = Buffer.from(valid);
+    longString.writeUInt16BE(257, 2);
+    expect(() => parseGenesisScenario(longString)).toThrow(/invalid string length/);
+    const hugeBloomList = Buffer.from(valid);
+    hugeBloomList.writeUInt16BE(4097, 52);
+    expect(() => parseGenesisScenario(hugeBloomList)).toThrow(/bloom list length 4097 exceeds limit/);
+    const manyRecords = Buffer.alloc(46 + 8193 * 4 + 2);
+    valid.copy(manyRecords, 0, 0, 46);
+    for (let index = 0; index < 8193; index++) {
+      const offset = 46 + index * 4;
+      manyRecords[offset] = 1;
+      manyRecords[offset + 1] = 0x53;
+      manyRecords.writeUInt16BE(1, offset + 2);
+    }
+    manyRecords.writeUInt16BE(0xffff, 46 + 8193 * 4);
+    expect(() => parseGenesisScenario(manyRecords)).toThrow(/too many records/);
+  });
+
+  it("предупреждает о неизвестном repeat-флаге и падает в text-fallback при битом сценарии", () => {
+    const unknownRepeat = Buffer.from(valid);
+    unknownRepeat[145] = 0x7f;
+    const parsed = parseGenesisScenario(unknownRepeat);
+    expect(parsed.warnings).toContain("reinforcement 1: unknown repeat flag 0x7f");
+    expect(parsed.reinforcements[0]?.repeat).toBe(false);
+
+    workspace = makeTmpWorkspace();
+    const rom = buildGameDataRom();
+    Buffer.from("not-a-genesis-scenario", "latin1").copy(rom, SCENARIO_DATA);
+    const config = syntheticConfig();
+    (config.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, "soldier"],
+      structureTypes: ["barracks"],
+      houseFactions: ["enemy", "enemy"],
+    };
+    const result = extractGameModel(rom, {
+      game: "dune",
+      config,
+      outputDir: path.join(workspace.root, "extracted", "dune", "game-model"),
+    });
+    expect(
+      result.report.warnings.some((warning) =>
+        warning.startsWith("missions: scenario 'SCENA001.INI':"),
+      ),
+    ).toBe(true);
+    expect(result.model.missions.atreides_mission1?.placements).toEqual([]);
+    expect(result.model.missions.atreides_mission1?.spawns).toEqual([]);
+    expect(result.report.missions[0]).toMatchObject({
+      objectiveConditionKind: "resourceAtLeast",
+      quotaAmount: 250,
+    });
+  });
+
+  it("предупреждает о доме вне houseFactions, неподдерживаемой локации и позиции вне карты", () => {
+    workspace = makeTmpWorkspace();
+    const rom = buildGameDataRom();
+    const scenario = buildGenesisScenarioBytes();
+    scenario.writeUInt16BE(3, 90); // house of unit 1 outside houseFactions (length 1)
+    scenario.writeUInt16BE(4, 142); // unsupported reinforcement location
+    scenario.writeUInt16BE(0x0fff, 130); // GEN position outside 4x4 map
+    rom.fill(0, SCENARIO_DATA, SCENARIO_END);
+    scenario.copy(rom, SCENARIO_DATA);
+    const config = syntheticConfig();
+    (config.files as Record<string, unknown>).fileEnds = {
+      "SCENA001.INI": `0x${(SCENARIO_DATA + scenario.length).toString(16).padStart(6, "0")}`,
+    };
+    (config.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, "soldier"],
+      structureTypes: Array.from({ length: 9 }, (_, index) => (index === 8 ? "barracks" : null)),
+      houseFactions: ["enemy"],
+    };
+    const result = extractGameModel(rom, {
+      game: "dune",
+      config,
+      outputDir: path.join(workspace.root, "extracted", "dune", "game-model"),
+    });
+    const warnings = result.report.warnings.join("\n");
+    expect(warnings).toContain("house 3 is outside houseFactions");
+    expect(warnings).toContain("unsupported location 4");
+    expect(warnings).toContain("is outside map 4x4");
+    expect(result.model.missions.atreides_mission1?.placements).toHaveLength(3);
+    expect(result.model.missions.atreides_mission1?.spawns).toEqual([]);
   });
 });
 

@@ -238,37 +238,41 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
 
 - **`dune-flow` (17.3)** — 6000 кадров, ввод из `remake.screens`, старт в `menu`:
   checkpoints `menu` (2200), `select` (2400), `briefing` (3000), `hud` (5900) с
-  ожиданиями состояния (`atreides_mission1`, `optionIndex/missionIndex=0`, курсор/
-  камера `{0,0}`, ресурс `credits=1000`, HUD-имя миссии). Локальная сверка
+  ожиданиями состояния (`atreides_mission1`, `optionIndex/missionIndex=0`, курсор
+  `{0,0}`, камера по placements `y=40`/`y=72`, ресурс `credits=990`, выделение
+  `unit_14` после `C` на 5900, HUD-имя миссии). Локальная сверка
   (`RUN_DUNE_OPEN_LOGIC=1`, ROM + оракул) даёт `passed: true`: состояние совпадает
   на всех checkpoint, совпадение кадров `menu` 0.9998, `select` 1.0, `briefing` 1.0,
   `hud` 0.9982 (порог 0.99).
 - **`dune-gameplay` (17.4)** — 5250 кадров, сценарные сущности из реальных таблиц
   Dune (`const_yard` `yard`, `infantry` `inf1`, `raider_trike` `raid1` с
-  `faction: "enemy"`), стартовая очередь `concrete` (списывает 5 кредитов), вход в
+  `faction: "enemy"`), стартовая очередь `concrete` (списывает 5 кредитов; при
+  `buildTimeMsPerTick=50` — 800 мс), вход в
   `level` по тем же событиям (2500/4100). Checkpoints: `enter` (4100 — только
-  состояние: `level`, `missionTimeMs=0`, `credits=995`, 3 сущности, `prod_1`
-  `concrete` 0/16000), `tick` (4300 — `missionTimeMs=3400`, `inf1.hp=34`,
-  `raid1.x=104` и `attack inf1`, кулдаун 119, прогресс 3400), `built` (5200 —
+  состояние: `level`, `missionTimeMs=0`, `credits=985`, 3 сущности, `prod_1`
+  `concrete` 0/800), `tick` (4300 — `missionTimeMs=3400`, `inf1.hp=34`,
+  `raid1.x=104` и `attack inf1`, кулдаун 119, очередь пуста — `concrete_built_1`
+  построен), `built` (5200 —
   `missionTimeMs=18700`, `inf1` погиб от ИИ, `raid1` переключился на `yard`,
   `yard.hp=382`, построен `concrete_built_1` (`built: true`, клетка 4×3)). Локальная
   сверка с оракулом даёт `passed: true`: состояние совпадает на всех checkpoint,
   кадры `tick`/`built` — 1.0 (порог 0.99), кадр перехода `enter` не сверяется
   (`checkFrame: false`, совпадение 0.964 из-за переходного кадра).
 - **`dune-victory` и `dune-defeat` (17.5)** — 10 кадров, `rules: "auto"`, старт в `level`
-  на реальной миссии `atreides_mission1` (`credits=1000` удовлетворяет цели
-  `resourceAtLeast`, `timeElapsed=600000` — поражению): `dune-victory` на кадре 1
-  переходит в `victory`, `dune-defeat` (старт `missionTimeMs=599990`) — в `defeat`
-  (приоритет поражения при одновременно выполненных условиях). Локальная сверка с
+  на реальной миссии `atreides_mission1`: `dune-victory` с `credits=1000` выполняет
+  квоту `resourceAtLeast` и на кадре 1 переходит в `victory`; `dune-defeat` без
+  построек игрока (`entities: [infantry]`, `credits=0`) по реальному флагу
+  `WinFlags=6` (игрок без построек) — в `defeat`. Локальная сверка с
   оракулом (`RUN_DUNE_OPEN_LOGIC=1`) даёт `passed: true`, кадр 1 совпадает (порог 0.99).
 - **`dune-mission1-victory` и `dune-mission1-defeat` (17.6)** — первая миссия Dune
   от меню до победы/поражения на открытой логике: старт в `menu`, события
   `start → select → c → briefing → c → level`, сценарные сущности из реальных таблиц
-  Dune (`const_yard`, `infantry`; для поражения — `raider_trike` `faction: "enemy"`
-  и `infantry` с `hp: 1`), `rules: "auto"` и реальная миссия `atreides_mission1`
-  извлечённой модели. `dune-mission1-victory` (4200 кадров) на кадре 4110
-  приходит к `victory` по цели `resourceAtLeast credits 1000`;
-  `dune-mission1-defeat` (5210 кадров) — к `defeat` по `entityDefeated` игрока.
+  Dune (`const_yard`, `infantry`; для поражения — `const_yard` с `hp: 1` и
+  `raider_trike` `faction: "enemy"`), `rules: "auto"` и реальная миссия
+  `atreides_mission1` извлечённой модели. `dune-mission1-victory` (4200 кадров) на
+  кадре 4110 приходит к `victory` по цели `resourceAtLeast credits 1000`;
+  `dune-mission1-defeat` (5210 кадров) — к `defeat` по реальному условию «у игрока
+  нет построек» (`WinFlags=6`, `LoseFlags=4`), после гибели `const_yard`.
   Оба сценария проходят без оракула на локальной модели (`tests/studio-logic.test.ts`).
 
 ## Кампания в браузере (этап 18.1)
@@ -348,6 +352,34 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
 - `__remakeDebug` дополнен `getCampaignHud()` (финальные строки HUD для E2E); обвязка
   `scripts/browser-harness.mjs` отдаёт поля кампании в `getRemakeDebugState`.
 
+## Реальная кампания Dune 27 миссий (20.3)
+
+- **Данные:** `game-model-extraction` с `scenarioFormat: "genesis-scenario-v1"` извлекает
+  для всех 27 `SCEN*.INI` реальные `placements` (юниты/структуры/стены с `faction`),
+  `spawns` (подкрепления домов, `time`-триггеры, `repeat.maxWaves = repeatMaxWaves`),
+  стартовые `resources` (кредиты игрока: 990..2500), квоту (`Q`) и `victory`/`defeat`
+  из `LoseFlags`/`WinFlags` (см. [game-model-extraction.md](game-model-extraction.md)).
+  `placement.faction` и `spawn.units[].faction` переопределяют фракцию экземпляра
+  (один тип юнита/здания может быть и у игрока, и у врага; дом Sandworm — `neutral`);
+  `mission.resources` переопределяет стартовые ресурсы (`OpenLogicSession` и
+  `createInitialGameModelContext`).
+- **Экономика/тайминги:** в Dune-конфиге явно заданы модельные параметры кампании:
+  `Refinery.incomePerSecond.credits = 300` (пассивный аналог добычи спайса),
+  `buildTimeMsPerTick = 50` и `repeatMaxWaves = 1`; в `game-model-extraction`
+  это помечено как `config`-параметры, а не ROM-данные.
+- **Публичное управление кампанией:** `OpenLogicCampaign.issueOrder(entityId, order)` и
+  `startProduction(producerId, typeId)` делегируют соответствующие методы
+  `OpenLogicSession` (нужны локальному автоигроку и внешним сценариям).
+- **Локальный автоматический прогон:** `tests/helpers/dune-campaign-runner.ts`
+  (`runDuneHouseCampaign`) извлекает модель из ROM, проходит `title → menu → select →
+  briefing → level` для каждого дома и 9 миссий до `finale`: детерминированный
+  автоигрок строит `Refinery` и `launcher`, фокусирует самую опасную вражескую
+  единицу (`damage/reloadTicks`), обороняет базу радиусом 16 клеток (в квотах —
+  добивает вражеские юниты), затем атакует считаемые вражеские здания; при
+  `repeatMaxWaves = 1` и указанных параметрах все три дома (atreides, ordos,
+  harkonnen) доходят до финала за ~140 тыс. кадров суммарно (`tests/dune-campaign.test.ts`,
+  `skipIf` без ROM). Это закрывает TD-148 (ранее — блокер перенесённого результата 18).
+
 ## Ограничения
 
 - `OpenLogicCampaign` подключён к браузерному `main.ts` при наличии
@@ -359,22 +391,20 @@ Dune/screen-flow-сверке (для другой игры с отдельно�
 - Кадровая сверка оракулом сравнивает кадры встроенного эмулятора ROM с оракулом
   (как в screen-flow 16.1), а не пиксели отрисовки новой логики; состояние новой
   логики проверяется по checkpoint-ожиданиям.
-- Извлечённая Dune-модель без `placements` (17.2), поэтому реальные миссии Dune
-  пока пусты. В первой миссии цель `resourceAtLeast credits 1000` выполняется стартовыми
-  ресурсами, а миссии 2–9 (например, `credits 2700` без дохода или `entityDefeated enemy`
-  без юнитов/спавнов) без данных размещений/спавна/дохода недостижимы — это TD-148,
-  блокер перенесённого результата этапа 18 (решение пользователя 2026-12-30: реальные
-  данные кампании Dune и прогон 27 миссий перенесены в этап 20); сквозной браузерный
-  E2E 18.2 проверяет кампанию на синтетической модели с достижимыми целями.
-  `dune-gameplay` использует сценарные сущности из реальных таблиц юнитов Dune.
-  `produces`/`storage` в Dune-модели не извлечены — работает fallback
-  «любое живое здание игрока может производить» и `incomePerSecond`/`storage` из конфига.
+- Dune-модель с 20.3 содержит реальные `placements`/`spawns`/`resources`/условия
+  победы и проходит все 27 миссий трёх домов до финала в детерминированном локальном
+  прогоне (`tests/dune-campaign.test.ts`); браузерный E2E 18.2 по-прежнему проверяет
+  кампанию на синтетической модели без ROM/точного ядра. `produces`/`storage` в
+  Dune-модели не извлечены — работает fallback «любое живое здание игрока может
+  производить любой тип (включая не-строительные юниты)», а доход задан только у
+  `Refinery` через конфиг; `repeatMaxWaves = 1` ограничивает волны `+`, бит `0x10`
+  флагов и таймаут не моделируются. Дом Sandworm (`house 3`) — `neutral` и не
+  участвует в условиях победы/поражения.
 - Прогресс кампании живёт в памяти сессии и в `remake-save-state` (save/load через
   `__remakeDebug`/API); автосохранение в `localStorage` и UI-меню сейвов — вне
   шага 18.1. Режим кампании не привязывает SDK-хуки к `GameRuntime` (хуки
-  остаются в generic-режиме без модели; TD-149). `?demo=1` кампании рассчитывает на
-  достижимые цели модели (в Dune первая миссия завершается по ресурсам сразу;
-  миссии 2–9 — TD-148).
+  остаются в generic-режиме без модели; TD-149). `?demo=1` кампании идёт по
+  достижимым целям модели (реальные миссии Dune 1–9 достижимы, см. локальный прогон).
 - Боевая модель упрощённая: нет снарядов/траекторий/сплэша/брони по типам урона,
   `attackRange` трактуется в клетках, `reloadTicks` — в кадрах 60 Гц; `collectedResources`
   пополняется скриптами `collectResource` (добыча спайса юнитами не моделируется;

@@ -4,6 +4,7 @@ import * as path from "path";
 import {
   GAME_MODEL_FORMAT,
   GAME_MODEL_SCHEMA_VERSION,
+  createInitialGameModelContext,
   parseGameModel,
   parseGameModelJson,
   type GameModel,
@@ -529,6 +530,76 @@ describe("этап 17.3: поток меню/миссий", () => {
       "briefing",
       "level",
     ]);
+  });
+
+  it("учитывает resources миссии, faction размещений и faction спавна (20.3)", () => {
+    const base = makeModel();
+    const model = parseGameModel({
+      ...base,
+      missions: {
+        ...base.missions,
+        atreides_mission1: {
+          ...base.missions.atreides_mission1!,
+          resources: { credits: 40 },
+          placements: [
+            { id: "enemy-1", type: "infantry", faction: "enemy", cell: { x: 1, y: 1 } },
+            { id: "hero", type: "infantry", faction: "player", cell: { x: 2, y: 1 } },
+          ],
+          spawns: [
+            {
+              id: "wave-1",
+              trigger: { kind: "time", atMs: 0 },
+              units: [
+                { unitType: "infantry", faction: "enemy", count: 1, cell: { x: 3, y: 1 } },
+              ],
+              buildings: [],
+            },
+          ],
+        },
+      },
+    });
+    expect(createInitialGameModelContext(model, "atreides_mission1").resources).toMatchObject({
+      credits: 40,
+      power: 10,
+    });
+    const session = new OpenLogicSession(model, { initialState: { phase: "level" } });
+    expect(session.state.resources).toMatchObject({ credits: 40, power: 10 });
+    expect(session.entities.find((entity) => entity.id === "enemy-1")?.faction).toBe("enemy");
+    expect(session.entities.find((entity) => entity.id === "hero")?.faction).toBe("player");
+    session.step(0);
+    expect(
+      session.entities.filter((entity) => entity.kind === "unit" && entity.faction === "enemy"),
+    ).toHaveLength(2);
+    expect(() =>
+      parseGameModel({
+        ...base,
+        missions: {
+          ...base.missions,
+          atreides_mission1: {
+            ...base.missions.atreides_mission1!,
+            resources: { gold: 1 },
+          },
+        },
+      }),
+    ).toThrow(/resource 'gold' is not declared/);
+    const manyResources = Object.fromEntries(
+      Array.from({ length: 129 }, (_, index) => [`r${index}`, { initial: 1 }]),
+    );
+    expect(() =>
+      parseGameModel({
+        ...base,
+        resources: manyResources,
+        missions: {
+          ...base.missions,
+          atreides_mission1: {
+            ...base.missions.atreides_mission1!,
+            resources: Object.fromEntries(
+              Array.from({ length: 129 }, (_, index) => [`r${index}`, 1]),
+            ),
+          },
+        },
+      }),
+    ).toThrow(/more than 128/);
   });
 });
 

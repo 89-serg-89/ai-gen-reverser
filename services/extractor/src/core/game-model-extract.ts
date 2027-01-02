@@ -31,10 +31,14 @@ import {
   type GameModelCondition,
   type GameModelMap,
   type GameModelMission,
+  type GameModelOutcome,
+  type GameModelPlacement,
   type GameModelResource,
+  type GameModelSpawn,
   type GameModelBuildingType,
   type GameModelUnitType,
 } from "@ai-gen-reverser/contracts/game-model.js";
+import { parseGenesisScenario } from "./scenario-genesis.js";
 import { INPUT_BIT } from "@ai-gen-reverser/runtime/remake/input.js";
 import { cyclesPerFrameForRegion } from "@ai-gen-reverser/runtime/core/genesis-region.js";
 import {
@@ -901,6 +905,10 @@ function extractEntities(
           buildTimeMs,
           ...(override?.produces !== undefined ? { produces: [...override.produces] } : {}),
           ...(override?.requires !== undefined ? { requires: [...override.requires] } : {}),
+          ...(override?.storage !== undefined ? { storage: { ...override.storage } } : {}),
+          ...(override?.incomePerSecond !== undefined
+            ? { incomePerSecond: { ...override.incomePerSecond } }
+            : {}),
           ...(override?.tags !== undefined ? { tags: [...override.tags] } : {}),
         };
         buildings[id] = building;
@@ -1028,6 +1036,411 @@ function matchesPattern(name: string, pattern: string): boolean {
   );
 }
 
+interface DecodedGenesisScenario {
+  placements: GameModelPlacement[];
+  spawns: GameModelSpawn[];
+  resources?: Record<string, number>;
+  objectiveCondition: GameModelCondition;
+  objectiveConditionKind: GameModelExtractedMission["objectiveConditionKind"];
+  victory: GameModelOutcome;
+  defeat: GameModelOutcome;
+  quotaAmount?: number;
+  startingCredits?: number;
+  placementsCount: number;
+  spawnsCount: number;
+  loseFlags: number;
+  winFlags: number;
+  detail: string;
+}
+
+const ALWAYS_TRUE_CONDITION: GameModelCondition = { kind: "timeElapsed", ms: 0 };
+
+function noStructuresCondition(
+  faction: "player" | "enemy" | "neutral",
+  buildingTypes: string[],
+): GameModelCondition {
+  if (buildingTypes.length === 0) return ALWAYS_TRUE_CONDITION;
+  const conditions: GameModelCondition[] = [...buildingTypes]
+    .sort()
+    .map((entityType) => ({
+      kind: "not",
+      condition: { kind: "entityAlive", faction, entityType, atLeast: 1 },
+    }));
+  // Схема ограничивает allOf/anyOf 16 условиями; группируем по 16.
+  const groups: GameModelCondition[] = [];
+  for (let index = 0; index < conditions.length; index += 16) {
+    const chunk = conditions.slice(index, index + 16);
+    groups.push(chunk.length === 1 ? chunk[0]! : { kind: "allOf", conditions: chunk });
+  }
+  return combineAll(groups);
+}
+
+function combineAny(conditions: GameModelCondition[]): GameModelCondition {
+  if (conditions.length === 0) return ALWAYS_TRUE_CONDITION;
+  return conditions.length === 1 ? conditions[0]! : { kind: "anyOf", conditions };
+}
+
+function combineAll(conditions: GameModelCondition[]): GameModelCondition {
+  if (conditions.length === 0) return ALWAYS_TRUE_CONDITION;
+  return conditions.length === 1 ? conditions[0]! : { kind: "allOf", conditions };
+}
+
+function decodeGenesisScenarioMission(
+  scenarioData: Uint8Array,
+  plan: NonNullable<GameModelExtractionConfig["missions"]>,
+  mapConfig: NonNullable<GameModelExtractionConfig["maps"][string]>,
+  scenarioFile: string,
+  units: Record<string, GameModelUnitType>,
+  buildings: Record<string, GameModelBuildingType>,
+  costResource: string,
+  autoResources: Set<string>,
+  warnings: string[],
+): DecodedGenesisScenario {
+  const format = plan.scenarioFormat;
+  if (format === undefined) {
+    throw new Error("scenario formatting config is missing");
+  }
+  const parsed = parseGenesisScenario(scenarioData);
+  let remainingScenarioWarnings = 64;
+  const warnScenario = (message: string): void => {
+    if (remainingScenarioWarnings <= 0) return;
+    remainingScenarioWarnings -= 1;
+    warnings.push(message);
+  };
+  for (const warning of parsed.warnings) {
+    warnScenario(`missions: scenario '${scenarioFile}': ${warning}`);
+  }
+  const playerHouse = parsed.houses.find((house) => house.brain === "H") ?? null;
+  if (playerHouse === null) {
+    warnScenario(`missions: scenario '${scenarioFile}': human house is not declared`);
+  }
+  const playerHouseId = playerHouse?.id ?? null;
+  const warnedHouses = new Set<number>();
+  const houseFaction = (houseId: number): "player" | "enemy" | "neutral" => {
+    if (playerHouseId !== null && houseId === playerHouseId) return "player";
+    if (houseId < 0 || houseId >= format.houseFactions.length) {
+      if (!warnedHouses.has(houseId)) {
+        warnedHouses.add(houseId);
+        warnScenario(
+          `missions: scenario '${scenarioFile}': house ${houseId} is outside houseFactions; treated as enemy`,
+        );
+      }
+      return "enemy";
+    }
+    return format.houseFactions[houseId]!;
+  };
+  const placements: GameModelPlacement[] = [];
+  const usedPlacementIds = new Set<string>();
+  const playerBuildingCells: Array<{ x: number; y: number }> = [];
+  const enemyBuildingCells: Array<{ x: number; y: number }> = [];
+  const buildingsByHouse = new Map<number, Array<{ x: number; y: number }>>();
+  const tileToCell = (position: number): { x: number; y: number } | null => {
+    if (!Number.isInteger(position) || position < 0 || position > 0x0fff) return null;
+    return { x: position & 0x3f, y: (position >> 6) & 0x3f };
+  };
+
+  const addPlacement = (
+    baseId: string,
+    type: string,
+    faction: "player" | "enemy" | "neutral",
+    houseId: number,
+    position: number,
+    buildingTypeIndex?: number,
+  ): void => {
+    if (placements.length >= 1000) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': placement limit reached; extra records skipped`,
+      );
+      return;
+    }
+    const cell = tileToCell(position);
+    if (cell === null) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': placement '${baseId}' has invalid packed position ${position}`,
+      );
+      return;
+    }
+    if (cell.x >= mapConfig.width || cell.y >= mapConfig.height) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': placement '${baseId}' cell (${cell.x},${cell.y}) is outside map ${mapConfig.width}x${mapConfig.height}`,
+      );
+      return;
+    }
+    const id = uniqueIdentifier(baseId, usedPlacementIds);
+    placements.push({ id, type, faction, cell });
+    if (buildingTypeIndex !== undefined) {
+      const cells = buildingsByHouse.get(houseId);
+      if (cells) cells.push(cell);
+      else buildingsByHouse.set(houseId, [cell]);
+      if (faction === "player") {
+        playerBuildingCells.push(cell);
+      } else if (faction === "enemy") {
+        enemyBuildingCells.push(cell);
+      }
+    }
+  };
+
+  for (const unit of parsed.units) {
+    const unitType = format.unitTypes[unit.unitType];
+    if (unitType === null) continue;
+    if (unitType === undefined) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': unit record ${unit.index} has unknown unit type ${unit.unitType}`,
+      );
+      continue;
+    }
+    if (!Object.hasOwn(units, unitType)) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': unit record ${unit.index} maps to missing entity '${unitType}'`,
+      );
+      continue;
+    }
+    addPlacement(
+      `unit_${unit.index}`,
+      unitType,
+      houseFaction(unit.house),
+      unit.house,
+      unit.position,
+    );
+  }
+  for (const structure of parsed.structures) {
+    const structureType = format.structureTypes[structure.structureType];
+    if (structureType === null) continue;
+    if (structureType === undefined) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': structure record ${structure.id} has unknown structure type ${structure.structureType}`,
+      );
+      continue;
+    }
+    if (!Object.hasOwn(buildings, structureType)) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': structure record ${structure.id} maps to missing entity '${structureType}'`,
+      );
+      continue;
+    }
+    addPlacement(
+      `structure_${structure.id}`,
+      structureType,
+      houseFaction(structure.house),
+      structure.house,
+      structure.position,
+      structure.structureType,
+    );
+  }
+  for (const [index, part] of parsed.mapParts.entries()) {
+    const structureType = format.structureTypes[part.structureType];
+    if (structureType === null) continue;
+    if (structureType === undefined) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': map part ${index} has unknown structure type ${part.structureType}`,
+      );
+      continue;
+    }
+    if (!Object.hasOwn(buildings, structureType)) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': map part ${index} maps to missing entity '${structureType}'`,
+      );
+      continue;
+    }
+    addPlacement(
+      `map_${index}`,
+      structureType,
+      houseFaction(part.house),
+      part.house,
+      part.position,
+      part.structureType,
+    );
+  }
+
+  const fallbackAnchor = (
+    zoneKind: string,
+    defaultX: number,
+    defaultY: number,
+  ): { x: number; y: number } => {
+    const zone = mapConfig.zones.find((candidate) => candidate.kind === zoneKind);
+    if (!zone) return { x: defaultX, y: defaultY };
+    return {
+      x: Math.min(mapConfig.width - 1, Math.max(0, zone.x + Math.floor(zone.width / 2))),
+      y: Math.min(mapConfig.height - 1, Math.max(0, zone.y + Math.floor(zone.height / 2))),
+    };
+  };
+  const homeFallback = fallbackAnchor("start", 0, 0);
+  const enemyFallback = fallbackAnchor("spawn", mapConfig.width - 1, mapConfig.height - 1);
+  const spawns: GameModelSpawn[] = [];
+  const usedSpawnIds = new Set<string>();
+  for (const reinforcement of parsed.reinforcements) {
+    if (spawns.length >= 64) {
+      warnScenario(`missions: scenario '${scenarioFile}': reinforcement limit reached; extra records skipped`);
+      break;
+    }
+    const unitType = format.unitTypes[reinforcement.unitType];
+    if (unitType === null) continue;
+    if (unitType === undefined || !Object.hasOwn(units, unitType)) {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': reinforcement ${reinforcement.index} has unknown unit type ${reinforcement.unitType}`,
+      );
+      continue;
+    }
+    let anchor: { x: number; y: number } | null = null;
+    if (reinforcement.location === 6) {
+      anchor =
+        buildingsByHouse.get(reinforcement.house)?.[0] ?? enemyBuildingCells[0] ?? enemyFallback;
+    } else if (reinforcement.location === 7) {
+      anchor =
+        (playerHouseId !== null ? buildingsByHouse.get(playerHouseId)?.[0] : undefined) ??
+        playerBuildingCells[0] ??
+        homeFallback;
+    } else {
+      warnScenario(
+        `missions: scenario '${scenarioFile}': reinforcement ${reinforcement.index} has unsupported location ${reinforcement.location}`,
+      );
+      continue;
+    }
+    const timeMs = Math.min(
+      1_000_000_000,
+      Math.max(0, Math.round(reinforcement.time * format.spawnTimeMsPerUnit)),
+    );
+    const entry: GameModelSpawn = {
+      id: uniqueIdentifier(`reinforcement_${reinforcement.index}`, usedSpawnIds),
+      trigger: { kind: "time", atMs: timeMs },
+      units: [
+        {
+          unitType,
+          faction: houseFaction(reinforcement.house),
+          count: 1,
+          cell: anchor,
+          delayMs: 0,
+        },
+      ],
+      buildings: [],
+    };
+    if (reinforcement.repeat) {
+      entry.repeat = {
+        everyMs: Math.min(10_000_000, Math.max(1, timeMs)),
+        maxWaves: format.repeatMaxWaves,
+      };
+    }
+    spawns.push(entry);
+  }
+
+  const quota = playerHouse?.quota ?? 0;
+  const startingCredits = playerHouse?.credits;
+  const resources: Record<string, number> | undefined =
+    startingCredits !== undefined ? { [costResource]: startingCredits } : undefined;
+  if (resources !== undefined) autoResources.add(costResource);
+  const quotaCondition: GameModelCondition | undefined =
+    quota > 0
+      ? { kind: "resourceAtLeast", resource: plan.quotaResource, amount: quota }
+      : undefined;
+  if (quotaCondition !== undefined) autoResources.add(plan.quotaResource);
+
+  // Сырые имена полей заголовка Dune II: ключ 7 («LoseFlags») задаёт условие
+  // победы/непоражения, ключ 8 («WinFlags») — условие завершения миссии
+  // (включая поражение при отсутствии построек игрока). Имена сохранены как в
+  // оригинальном формате и отчёте.
+  const loseFlags = parsed.basic.fields[7] ?? 0;
+  const winFlags = parsed.basic.fields[8] ?? 0;
+  const ignoredBuildings = new Set(format.victoryIgnoredBuildings);
+  const countedBuildingTypes = Object.keys(buildings)
+    .filter((buildingId) => !ignoredBuildings.has(buildingId))
+    .sort();
+  const noEnemyStructures = noStructuresCondition("enemy", countedBuildingTypes);
+  const noPlayerStructures = noStructuresCondition("player", countedBuildingTypes);
+
+  const finishParts: GameModelCondition[] = [];
+  if ((winFlags & 1) !== 0) finishParts.push(noEnemyStructures);
+  if ((winFlags & 2) !== 0) finishParts.push(noPlayerStructures);
+  if ((winFlags & 4) !== 0) {
+    if (quotaCondition !== undefined) finishParts.push(quotaCondition);
+    else warnScenario(`missions: scenario '${scenarioFile}': winFlags quota bit without quota`);
+  }
+  if ((winFlags & 8) !== 0) {
+    warnScenario(`missions: scenario '${scenarioFile}': winFlags timeout bit (0x8) is not modeled`);
+  }
+  const finishCondition =
+    finishParts.length > 0 ? combineAny(finishParts) : noPlayerStructures;
+
+  let winCondition: GameModelCondition | undefined;
+  let winIncludesQuota = false;
+  let winIncludesStructures = false;
+  if ((loseFlags & 3) !== 0) {
+    const parts: GameModelCondition[] = [];
+    if ((loseFlags & 1) !== 0) {
+      parts.push(noEnemyStructures);
+      winIncludesStructures = true;
+    }
+    if ((loseFlags & 2) !== 0) {
+      parts.push({ kind: "not", condition: noPlayerStructures });
+      winIncludesStructures = true;
+    }
+    if (parts.length > 0) winCondition = combineAll(parts);
+  }
+  if ((loseFlags & 4) !== 0) {
+    if (quotaCondition !== undefined) {
+      winCondition =
+        winCondition !== undefined ? combineAny([winCondition, quotaCondition]) : quotaCondition;
+      winIncludesQuota = true;
+    } else {
+      warnScenario(`missions: scenario '${scenarioFile}': loseFlags quota bit without quota`);
+    }
+  }
+  if ((loseFlags & 8) !== 0) {
+    warnScenario(`missions: scenario '${scenarioFile}': loseFlags timeout bit (0x8) is not modeled`);
+  }
+  if (winCondition === undefined) {
+    warnScenario(`missions: scenario '${scenarioFile}': no win condition flags are set`);
+    winCondition = { kind: "not", condition: ALWAYS_TRUE_CONDITION };
+  }
+  const objectiveConditionKind: GameModelExtractedMission["objectiveConditionKind"] =
+    winIncludesQuota && winIncludesStructures
+      ? "resourceOrStructures"
+      : winIncludesQuota
+        ? "resourceAtLeast"
+        : winIncludesStructures
+          ? "structuresDestroyed"
+          : "entityDefeated";
+  const victory: GameModelOutcome = {
+    mode: "all",
+    conditions: [{ kind: "objectiveComplete", objectiveId: "primary" }],
+  };
+  const defeat: GameModelOutcome = {
+    mode: "any",
+    conditions: [
+      combineAll([
+        finishCondition,
+        { kind: "not", condition: { kind: "objectiveComplete", objectiveId: "primary" } },
+      ]),
+    ],
+  };
+  const detail = [
+    "decoded=genesis-scenario-v1",
+    `placements=${placements.length}`,
+    `spawns=${spawns.length}`,
+    `credits=${startingCredits ?? "?"}`,
+    `quota=${quota}`,
+    `winFlags=${winFlags}`,
+    `loseFlags=${loseFlags}`,
+    `teams=${parsed.teams.length}`,
+    `choam=${parsed.choam.length}`,
+  ].join("; ");
+  return {
+    placements,
+    spawns,
+    ...(resources !== undefined ? { resources } : {}),
+    objectiveCondition: winCondition,
+    objectiveConditionKind,
+    victory,
+    defeat,
+    ...(quota > 0 ? { quotaAmount: quota } : {}),
+    ...(startingCredits !== undefined ? { startingCredits } : {}),
+    placementsCount: placements.length,
+    spawnsCount: spawns.length,
+    loseFlags,
+    winFlags,
+    detail,
+  };
+}
+
 function extractMissions(
   rom: Uint8Array,
   config: GameModelExtractionConfig,
@@ -1036,6 +1449,8 @@ function extractMissions(
   dataMap: DataMapReport | null,
   warnings: string[],
   autoResources: Set<string>,
+  units: Record<string, GameModelUnitType>,
+  buildings: Record<string, GameModelBuildingType>,
 ): {
   missions: Record<string, GameModelMission>;
   missionReports: GameModelExtractedMission[];
@@ -1184,25 +1599,66 @@ function extractMissions(
       }
       const briefing = textByRole.get("briefing") ?? textSlice[0];
       const hintText = textByRole.get("hint");
-      const quota = extractQuotaAmount(
+      const textQuota = extractQuotaAmount(
         [briefing?.text ?? "", hintText?.text ?? ""].filter((value) => value.length > 0),
         plan.quotaKeyword,
       );
+      let decoded: DecodedGenesisScenario | null = null;
+      if (plan.scenarioFormat !== undefined) {
+        const mapConfig = config.maps[plan.mapId];
+        if (mapConfig !== undefined) {
+          try {
+            decoded = decodeGenesisScenarioMission(
+              scenarioData,
+              plan,
+              mapConfig,
+              scenario.file.name,
+              units,
+              buildings,
+              config.entities?.costResource ?? "credits",
+              autoResources,
+              warnings,
+            );
+          } catch (error) {
+            warnings.push(
+              `missions: scenario '${scenario.file.name}': ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+      }
       let objectiveCondition: GameModelCondition;
       let objectiveConditionKind: GameModelExtractedMission["objectiveConditionKind"];
       let quotaAmount: number | undefined;
-      if (quota !== undefined) {
-        objectiveConditionKind = "resourceAtLeast";
-        quotaAmount = quota;
-        objectiveCondition = {
-          kind: "resourceAtLeast",
-          resource: quotaResource,
-          amount: quota,
-        };
-        if (!Object.hasOwn(config.resources, quotaResource)) autoResources.add(quotaResource);
+      let victory: GameModelOutcome;
+      let defeat: GameModelOutcome;
+      if (decoded !== null) {
+        objectiveCondition = decoded.objectiveCondition;
+        objectiveConditionKind = decoded.objectiveConditionKind;
+        quotaAmount = decoded.quotaAmount;
+        victory = decoded.victory;
+        defeat = decoded.defeat;
       } else {
-        objectiveConditionKind = "entityDefeated";
-        objectiveCondition = { kind: "entityDefeated", faction: "enemy", count: 1 };
+        if (textQuota !== undefined) {
+          objectiveConditionKind = "resourceAtLeast";
+          quotaAmount = textQuota;
+          objectiveCondition = {
+            kind: "resourceAtLeast",
+            resource: quotaResource,
+            amount: textQuota,
+          };
+          if (!Object.hasOwn(config.resources, quotaResource)) autoResources.add(quotaResource);
+        } else {
+          objectiveConditionKind = "entityDefeated";
+          objectiveCondition = { kind: "entityDefeated", faction: "enemy", count: 1 };
+        }
+        victory = { mode: "all", conditions: [{ kind: "objectiveComplete", objectiveId: "primary" }] };
+        defeat = {
+          mode: "any",
+          conditions: [
+            { kind: "entityDefeated", faction: "player", count: 1 },
+            { kind: "timeElapsed", ms: plan.missionDurationMs },
+          ],
+        };
       }
       const objectiveDescription = [briefing?.text, hintText?.text]
         .filter((value): value is string => value !== undefined && value.length > 0)
@@ -1216,12 +1672,16 @@ function extractMissions(
       addEvidence(missionEvidence, {
         kind: "rom-bytes",
         ref: `mission:${missionId}`,
-        detail: `objective=${objectiveConditionKind}${quotaAmount !== undefined ? `:${quotaAmount}` : ""}; texts=${textIds.length}`,
+        detail:
+          decoded !== null
+            ? `${decoded.detail}; texts=${textIds.length}`.slice(0, 512)
+            : `objective=${objectiveConditionKind}${quotaAmount !== undefined ? `:${quotaAmount}` : ""}; texts=${textIds.length}`,
       });
       missions[missionId] = {
         name: missionName,
         mapId: plan.mapId,
-        placements: [],
+        placements: decoded?.placements ?? [],
+        ...(decoded?.resources !== undefined ? { resources: decoded.resources } : {}),
         variables: { missionMs: plan.missionDurationMs },
         objectives: [
           {
@@ -1234,15 +1694,9 @@ function extractMissions(
             condition: objectiveCondition,
           },
         ],
-        victory: { mode: "all", conditions: [{ kind: "objectiveComplete", objectiveId: "primary" }] },
-        defeat: {
-          mode: "any",
-          conditions: [
-            { kind: "entityDefeated", faction: "player", count: 1 },
-            { kind: "timeElapsed", ms: plan.missionDurationMs },
-          ],
-        },
-        spawns: [],
+        victory,
+        defeat,
+        spawns: decoded?.spawns ?? [],
         scripts: [],
       };
       missionReports.push({
@@ -1258,6 +1712,17 @@ function extractMissions(
         objectiveId: "primary",
         objectiveConditionKind,
         ...(quotaAmount !== undefined ? { quotaAmount } : {}),
+        ...(decoded?.startingCredits !== undefined
+          ? { startingCredits: decoded.startingCredits }
+          : {}),
+        ...(decoded !== null
+          ? {
+              placements: decoded.placementsCount,
+              spawns: decoded.spawnsCount,
+              loseFlags: decoded.loseFlags,
+              winFlags: decoded.winFlags,
+            }
+          : {}),
         textIds,
         scriptIds: [],
         evidence: missionEvidence,
@@ -1401,6 +1866,8 @@ export function extractGameModel(rom: Uint8Array, options: ExtractGameModelOptio
     dataMap,
     warnings,
     autoResources,
+    units,
+    buildings,
   );
   for (const resourceId of autoResources) {
     if (Object.hasOwn(resources, resourceId)) continue;

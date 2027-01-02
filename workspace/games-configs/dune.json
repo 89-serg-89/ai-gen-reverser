@@ -254,7 +254,7 @@
         "defaultFaction": "player",
         "defaultKind": "unit",
         "costResource": "credits",
-        "buildTimeMsPerTick": 1000,
+        "buildTimeMsPerTick": 50,
         "speedScale": 1,
         "overrides": {
           "Const Yard": { "id": "const_yard", "kind": "building" },
@@ -268,7 +268,7 @@
           "Outpost": { "kind": "building" },
           "Palace": { "kind": "building" },
           "R-Turret": { "kind": "building" },
-          "Refinery": { "kind": "building" },
+          "Refinery": { "kind": "building", "incomePerSecond": { "credits": 300 } },
           "Repair": { "kind": "building" },
           "Spice Silo": { "kind": "building" },
           "Starport": { "kind": "building" },
@@ -294,7 +294,7 @@
         "arrakis": {
           "name": "Arrakis",
           "width": 64,
-          "height": 32,
+          "height": 64,
           "cellWidth": 8,
           "cellHeight": 8,
           "defaultTerrain": "sand",
@@ -320,7 +320,25 @@
         "missionDurationMs": 600000,
         "quotaKeyword": "credits",
         "quotaResource": "credits",
-        "minTextLength": 4
+        "minTextLength": 4,
+        "scenarioFormat": {
+          "kind": "genesis-scenario-v1",
+          "unitTypes": [
+            "carryall", "thopter", "infantry", "troopers", "soldier", "trooper", "saboteur",
+            "launcher", "deviator", "tank", "siege_tank", "devastator", "sonic_tank", "trike",
+            "raider_trike", "quad", "harvester", "mcv", "death_hand", "rocket", "arocket",
+            "grocket", "minirocket", "bullet", "sonic_blast", "sandworm", "frigate"
+          ],
+          "structureTypes": [
+            null, null, "palace", "light_fctry", "heavy_fctry", "hi-tech", "ix", "wor",
+            "const_yard", "windtrap", "barracks", "starport", "refinery", "repair", "wall",
+            "turret", "r-turret", "spice_silo", "outpost"
+          ],
+          "victoryIgnoredBuildings": ["concrete", "concrete4", "wall", "turret", "r-turret"],
+          "houseFactions": ["enemy", "enemy", "enemy", "neutral", "enemy", "enemy"],
+          "spawnTimeMsPerUnit": 1000,
+          "repeatMaxWaves": 1
+        }
       },
       "scenes": {
         "title": "title",
@@ -380,10 +398,10 @@
           "initialState": { "phase": "menu" },
           "events": [{"frame":2300,"buttons":["start"]},{"frame":2305,"buttons":[]},{"frame":2500,"buttons":["c"]},{"frame":2505,"buttons":[]},{"frame":4100,"buttons":["c"]},{"frame":4105,"buttons":[]},{"frame":4250,"buttons":["c"]},{"frame":4255,"buttons":[]},{"frame":4400,"buttons":["c"]},{"frame":4405,"buttons":[]},{"frame":4550,"buttons":["c"]},{"frame":4555,"buttons":[]},{"frame":4700,"buttons":["c"]},{"frame":4705,"buttons":[]},{"frame":4850,"buttons":["c"]},{"frame":4855,"buttons":[]},{"frame":5000,"buttons":["c"]},{"frame":5005,"buttons":[]},{"frame":5150,"buttons":["c"]},{"frame":5155,"buttons":[]},{"frame":5300,"buttons":["c"]},{"frame":5305,"buttons":[]},{"frame":5450,"buttons":["c"]},{"frame":5455,"buttons":[]},{"frame":5600,"buttons":["c"]},{"frame":5605,"buttons":[]},{"frame":5750,"buttons":["c"]},{"frame":5755,"buttons":[]},{"frame":5900,"buttons":["c"]},{"frame":5905,"buttons":[]}],
           "checkpoints": [
-            { "id": "menu", "frame": 2200, "expected": { "phase": "menu", "missionId": "atreides_mission1", "optionIndex": 0, "missionIndex": 0, "cursor": { "x": 0, "y": 0 }, "camera": { "x": 0, "y": 0 }, "selectedEntityId": null, "hud": { "missionName": "House Atreides: Mission 1", "selectedLabel": null } }, "checkFrame": true, "minMatchRatio": 0.99 },
+            { "id": "menu", "frame": 2200, "expected": { "phase": "menu", "missionId": "atreides_mission1", "optionIndex": 0, "missionIndex": 0, "cursor": { "x": 0, "y": 0 }, "camera": { "x": 0, "y": 40 }, "selectedEntityId": null, "hud": { "missionName": "House Atreides: Mission 1", "selectedLabel": null } }, "checkFrame": true, "minMatchRatio": 0.99 },
             { "id": "select", "frame": 2400, "expected": { "phase": "select", "missionId": "atreides_mission1", "optionIndex": 0, "missionIndex": 0 }, "checkFrame": true, "minMatchRatio": 0.99 },
             { "id": "briefing", "frame": 3000, "expected": { "phase": "briefing", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 },
-            { "id": "hud", "frame": 5900, "expected": { "phase": "level", "missionId": "atreides_mission1", "camera": { "x": 0, "y": 0 }, "selectedEntityId": null, "resources": { "credits": 1000 }, "hud": { "missionName": "House Atreides: Mission 1" } }, "checkFrame": true, "minMatchRatio": 0.99 }
+            { "id": "hud", "frame": 5900, "expected": { "phase": "level", "missionId": "atreides_mission1", "camera": { "x": 0, "y": 72 }, "selectedEntityId": "unit_14", "resources": { "credits": 990 }, "hud": { "missionName": "House Atreides: Mission 1" } }, "checkFrame": true, "minMatchRatio": 0.99 }
           ]
         },
         {
@@ -410,9 +428,9 @@
             { "frame": 4105, "buttons": [] }
           ],
           "checkpoints": [
-            { "id": "enter", "frame": 4100, "expected": { "phase": "level", "missionTimeMs": 0, "resources": { "credits": 995 }, "entityCount": 3, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 0, "buildTimeMs": 16000 }], "entities": [{ "id": "yard", "alive": true, "hp": 400 }, { "id": "inf1", "alive": true, "hp": 50, "order": null }, { "id": "raid1", "alive": true, "hp": 80, "faction": "enemy" }] }, "checkFrame": false, "minMatchRatio": 0.99 },
-            { "id": "tick", "frame": 4300, "expected": { "phase": "level", "missionTimeMs": 3400, "resources": { "credits": 995 }, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 3400, "buildTimeMs": 16000 }], "entities": [{ "id": "inf1", "alive": true, "hp": 34, "x": 80, "y": 32 }, { "id": "raid1", "x": 104, "y": 32, "order": { "kind": "attack", "targetId": "inf1" }, "cooldownMs": 119 }] }, "checkFrame": true, "minMatchRatio": 0.99 },
-            { "id": "built", "frame": 5200, "expected": { "phase": "level", "missionTimeMs": 18700, "resources": { "credits": 995 }, "production": [], "entityCount": 4, "entities": [{ "id": "yard", "alive": true, "hp": 382 }, { "id": "inf1", "alive": false, "hp": 0 }, { "id": "raid1", "alive": true, "order": { "kind": "attack", "targetId": "yard" } }, { "id": "concrete_built_1", "type": "concrete", "kind": "building", "built": true, "alive": true, "hp": 20, "x": 32, "y": 24 }] }, "checkFrame": true, "minMatchRatio": 0.99 }
+            { "id": "enter", "frame": 4100, "expected": { "phase": "level", "missionTimeMs": 0, "resources": { "credits": 985 }, "entityCount": 3, "production": [{ "id": "prod_1", "producerId": "yard", "type": "concrete", "kind": "building", "progressMs": 0, "buildTimeMs": 800 }], "entities": [{ "id": "yard", "alive": true, "hp": 400 }, { "id": "inf1", "alive": true, "hp": 50, "order": null }, { "id": "raid1", "alive": true, "hp": 80, "faction": "enemy" }] }, "checkFrame": false, "minMatchRatio": 0.99 },
+            { "id": "tick", "frame": 4300, "expected": { "phase": "level", "missionTimeMs": 3400, "resources": { "credits": 985 }, "production": [], "entities": [{ "id": "inf1", "alive": true, "hp": 34, "x": 80, "y": 32 }, { "id": "raid1", "x": 104, "y": 32, "order": { "kind": "attack", "targetId": "inf1" }, "cooldownMs": 119 }] }, "checkFrame": true, "minMatchRatio": 0.99 },
+            { "id": "built", "frame": 5200, "expected": { "phase": "level", "missionTimeMs": 18700, "resources": { "credits": 985 }, "production": [], "entityCount": 4, "entities": [{ "id": "yard", "alive": true, "hp": 382 }, { "id": "inf1", "alive": false, "hp": 0 }, { "id": "raid1", "alive": true, "order": { "kind": "attack", "targetId": "yard" } }, { "id": "concrete_built_1", "type": "concrete", "kind": "building", "built": true, "alive": true, "hp": 20, "x": 32, "y": 24 }] }, "checkFrame": true, "minMatchRatio": 0.99 }
           ]
         },
         {
@@ -433,7 +451,7 @@
           "region": "ntsc",
           "viewport": { "width": 320, "height": 224 },
           "rules": "auto",
-          "initialState": { "phase": "level", "missionTimeMs": 599990, "resources": { "credits": 1000 } },
+          "initialState": { "phase": "level", "resources": { "credits": 0 }, "entities": [{ "id": "inf1", "type": "infantry", "cell": { "x": 4, "y": 4 } }] },
           "events": [],
           "checkpoints": [
             { "id": "defeat", "frame": 1, "expected": { "phase": "defeat", "missionId": "atreides_mission1" }, "checkFrame": true, "minMatchRatio": 0.99 }
@@ -476,9 +494,8 @@
             "phase": "menu",
             "resources": { "credits": 0 },
             "entities": [
-              { "id": "yard", "type": "const_yard", "cell": { "x": 4, "y": 4 } },
-              { "id": "inf1", "type": "infantry", "cell": { "x": 10, "y": 4 }, "hp": 1 },
-              { "id": "raid1", "type": "raider_trike", "cell": { "x": 12, "y": 4 }, "faction": "enemy" }
+              { "id": "yard", "type": "const_yard", "cell": { "x": 4, "y": 4 }, "hp": 1 },
+              { "id": "raid1", "type": "raider_trike", "cell": { "x": 5, "y": 4 }, "faction": "enemy" }
             ]
           },
           "events": [
@@ -490,8 +507,8 @@
             { "frame": 4105, "buttons": [] }
           ],
           "checkpoints": [
-            { "id": "level", "frame": 4100, "expected": { "phase": "level", "missionId": "atreides_mission1", "entityCount": 3 }, "checkFrame": false, "minMatchRatio": 0.99 },
-            { "id": "defeat", "frame": 5200, "expected": { "phase": "defeat", "missionId": "atreides_mission1", "entities": [{ "id": "yard", "alive": true }, { "id": "inf1", "alive": false }, { "id": "raid1", "alive": true }] }, "checkFrame": false, "minMatchRatio": 0.99 }
+            { "id": "level", "frame": 4100, "expected": { "phase": "level", "missionId": "atreides_mission1", "entityCount": 2 }, "checkFrame": false, "minMatchRatio": 0.99 },
+            { "id": "defeat", "frame": 5200, "expected": { "phase": "defeat", "missionId": "atreides_mission1", "entities": [{ "id": "yard", "alive": false }, { "id": "raid1", "alive": true }] }, "checkFrame": false, "minMatchRatio": 0.99 }
           ]
         }
       ]

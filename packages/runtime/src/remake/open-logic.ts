@@ -618,7 +618,7 @@ export function buildMissionEntities(
         type: placement.type,
         kind: "unit",
         ...(unit.name !== undefined ? { name: unit.name } : {}),
-        faction: unit.faction,
+        faction: placement.faction ?? unit.faction,
         x: position.x,
         y: position.y,
         width: unit.width,
@@ -638,7 +638,7 @@ export function buildMissionEntities(
         type: placement.type,
         kind: "building",
         ...(building.name !== undefined ? { name: building.name } : {}),
-        faction: building.faction,
+        faction: placement.faction ?? building.faction,
         x: position.x,
         y: position.y,
         width: building.footprint.width * cellWidth,
@@ -876,7 +876,13 @@ export class OpenLogicSession {
         ? model.maps[mission.mapId]
         : undefined;
     const resources: Record<string, number> = {};
-    for (const [id, resource] of Object.entries(model.resources)) resources[id] = resource.initial;
+    const missionResources = mission?.resources;
+    for (const [id, resource] of Object.entries(model.resources)) {
+      resources[id] =
+        missionResources !== undefined && Object.hasOwn(missionResources, id)
+          ? missionResources[id]!
+          : resource.initial;
+    }
     if (initial.resources) {
       for (const [id, value] of Object.entries(initial.resources)) {
         if (Object.hasOwn(model.resources, id)) resources[id] = value;
@@ -1433,6 +1439,7 @@ export class OpenLogicSession {
     cellWidth: number,
     cellHeight: number,
     built: boolean,
+    factionOverride?: "player" | "enemy" | "neutral",
   ): OpenLogicEntity | null {
     const used = new Set(this.currentEntities.map((entity) => entity.id));
     if (this.currentEntities.length >= OPEN_LOGIC_MAX_ENTITIES) return null;
@@ -1446,7 +1453,7 @@ export class OpenLogicSession {
         type: typeId,
         kind: "unit",
         ...(unit.name !== undefined ? { name: unit.name } : {}),
-        faction: unit.faction,
+        faction: factionOverride ?? unit.faction,
         x: roundOpenCoordinate(x),
         y: roundOpenCoordinate(y),
         width: unit.width,
@@ -1470,7 +1477,7 @@ export class OpenLogicSession {
       type: typeId,
       kind: "building",
       ...(building.name !== undefined ? { name: building.name } : {}),
-      faction: building.faction,
+      faction: factionOverride ?? building.faction,
       x: roundOpenCoordinate(x),
       y: roundOpenCoordinate(y),
       width: building.footprint.width * cellWidth,
@@ -1581,6 +1588,7 @@ export class OpenLogicSession {
     if (!map) return false;
     let spawnedAny = false;
     const spawnOne = (kind: "unit" | "building", typeId: string, spec: {
+      faction?: "player" | "enemy" | "neutral";
       x?: number;
       y?: number;
       cell?: { x: number; y: number };
@@ -1613,6 +1621,7 @@ export class OpenLogicSession {
         map.cellWidth,
         map.cellHeight,
         false,
+        spec.faction,
       );
       if (!created) return;
       this.currentEntities.push(created);

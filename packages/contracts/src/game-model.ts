@@ -396,6 +396,8 @@ export const gameModelPlacementSchema = z
   .object({
     id: identifierSchema.optional(),
     type: identifierSchema,
+    /** Переопределение фракции экземпляра (по умолчанию — фракция типа). */
+    faction: gameModelFactionSchema.optional(),
     x: z.number().finite().min(0).max(1_000_000).optional(),
     y: z.number().finite().min(0).max(1_000_000).optional(),
     cell: z
@@ -447,6 +449,7 @@ export type GameModelSpawnTrigger = z.output<typeof gameModelSpawnTriggerSchema>
 const spawnUnitSchema = z
   .object({
     unitType: identifierSchema,
+    faction: gameModelFactionSchema.optional(),
     count: z.number().int().min(1).max(256).default(1),
     x: z.number().finite().min(0).max(1_000_000).optional(),
     y: z.number().finite().min(0).max(1_000_000).optional(),
@@ -482,6 +485,7 @@ export type GameModelSpawnUnit = z.output<typeof spawnUnitSchema>;
 const spawnBuildingSchema = z
   .object({
     buildingType: identifierSchema,
+    faction: gameModelFactionSchema.optional(),
     count: z.number().int().min(1).max(64).default(1),
     x: z.number().finite().min(0).max(1_000_000).optional(),
     y: z.number().finite().min(0).max(1_000_000).optional(),
@@ -641,6 +645,13 @@ export const gameModelMissionSchema = z
     mapId: identifierSchema,
     playerUnitType: identifierSchema.optional(),
     placements: z.array(gameModelPlacementSchema).max(1024).default([]),
+    /** Переопределение стартовых ресурсов миссии поверх `model.resources.<id>.initial`. */
+    resources: boundedRecord(
+      identifierSchema,
+      z.number().finite().min(0).max(1_000_000_000),
+      128,
+      "resources",
+    ).optional(),
     variables: boundedRecord(identifierSchema, finiteNumberSchema, 128, "variables").default({}),
     objectives: z.array(gameModelObjectiveSchema).max(64).default([]),
     victory: gameModelOutcomeSchema,
@@ -899,6 +910,16 @@ export const gameModelSchema = z
           ["missions", missionId, "playerUnitType"],
           `unit '${mission.playerUnitType}' is not declared in units`,
         );
+      }
+      if (mission.resources !== undefined) {
+        for (const resourceId of Object.keys(mission.resources)) {
+          if (!resourceIds.has(resourceId)) {
+            add(
+              ["missions", missionId, "resources", resourceId],
+              `resource '${resourceId}' is not declared in resources`,
+            );
+          }
+        }
       }
       const placementIds = new Set<string>();
       mission.placements.forEach((placement, index) => {
@@ -1442,10 +1463,9 @@ export function createInitialGameModelContext(
   model: GameModel,
   missionId?: string,
 ): GameModelEvaluationContext {
-  const resources: Record<string, number> = {};
-  for (const [id, resource] of Object.entries(model.resources)) resources[id] = resource.initial;
   let variables: Record<string, number> = {};
   let objectives: Record<string, GameModelObjectiveStatus> = {};
+  let missionResources: Record<string, number> | undefined;
   if (missionId !== undefined) {
     const mission = Object.hasOwn(model.missions, missionId)
       ? model.missions[missionId]
@@ -1455,6 +1475,14 @@ export function createInitialGameModelContext(
     }
     variables = { ...mission.variables };
     objectives = Object.fromEntries(mission.objectives.map((objective) => [objective.id, "pending"]));
+    missionResources = mission.resources;
+  }
+  const resources: Record<string, number> = {};
+  for (const [id, resource] of Object.entries(model.resources)) {
+    resources[id] =
+      missionResources !== undefined && Object.hasOwn(missionResources, id)
+        ? missionResources[id]!
+        : resource.initial;
   }
   return {
     elapsedMs: 0,

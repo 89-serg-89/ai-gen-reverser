@@ -175,6 +175,21 @@ const tableConfigSchema = z
     }
   });
 
+function boundedNumberRecord(
+  valueSchema: z.ZodTypeAny,
+  label: string,
+  maxKeys = 64,
+): z.ZodType<Record<string, number>> {
+  return z.record(identifierSchema, valueSchema).superRefine((record, ctx) => {
+    if (Object.keys(record).length > maxKeys) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `${label} declares more than ${maxKeys} entries`,
+      });
+    }
+  }) as z.ZodType<Record<string, number>>;
+}
+
 const entityOverrideSchema = z
   .object({
     id: identifierSchema.optional(),
@@ -198,6 +213,14 @@ const entityOverrideSchema = z
     tags: z.array(identifierSchema).max(16).optional(),
     requires: z.array(identifierSchema).max(32).optional(),
     produces: z.array(identifierSchema).max(32).optional(),
+    storage: boundedNumberRecord(
+      z.number().int().min(0).max(1_000_000_000),
+      "storage",
+    ).optional(),
+    incomePerSecond: boundedNumberRecord(
+      z.number().finite().min(0).max(1_000_000),
+      "incomePerSecond",
+    ).optional(),
   })
   .strict();
 
@@ -323,6 +346,18 @@ const missionHouseSchema = z
     });
   });
 
+const scenarioFormatConfigSchema = z
+  .object({
+    kind: z.literal("genesis-scenario-v1"),
+    unitTypes: z.array(identifierSchema.nullable()).min(1).max(256),
+    structureTypes: z.array(identifierSchema.nullable()).min(1).max(256),
+    victoryIgnoredBuildings: z.array(identifierSchema).max(256).default([]),
+    houseFactions: z.array(gameModelFactionSchema).min(1).max(8),
+    spawnTimeMsPerUnit: z.number().int().min(1).max(60_000).default(1000),
+    repeatMaxWaves: z.number().int().min(1).max(1000).default(64),
+  })
+  .strict();
+
 const missionPlanSchema = z
   .object({
     houses: z.array(missionHouseSchema).min(1).max(8),
@@ -331,6 +366,7 @@ const missionPlanSchema = z
     quotaKeyword: z.string().min(1).max(32).default("credits"),
     quotaResource: identifierSchema.default("credits"),
     minTextLength: z.number().int().min(1).max(512).default(4),
+    scenarioFormat: scenarioFormatConfigSchema.optional(),
   })
   .strict()
   .superRefine((plan, ctx) => {
@@ -386,6 +422,23 @@ export const gameModelExtractionConfigSchema = z
       });
     }
     const resourceIds = new Set(Object.keys(config.resources));
+    for (const [row, override] of Object.entries(overrides)) {
+      for (const [field, record] of [
+        ["storage", override.storage],
+        ["incomePerSecond", override.incomePerSecond],
+      ] as const) {
+        if (record === undefined) continue;
+        for (const resourceId of Object.keys(record)) {
+          if (!resourceIds.has(resourceId)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["entities", "overrides", row, field, resourceId],
+              message: `resource '${resourceId}' is not declared in resources`,
+            });
+          }
+        }
+      }
+    }
     if (config.missions !== undefined) {
       if (!Object.hasOwn(config.maps, config.missions.mapId)) {
         ctx.addIssue({
@@ -540,8 +593,18 @@ const extractedMissionSchema = z
     scenarioBytes: z.number().int().min(1).max(16_000_000),
     scenarioSha256: sha256Schema,
     objectiveId: identifierSchema,
-    objectiveConditionKind: z.enum(["resourceAtLeast", "entityDefeated"]),
+    objectiveConditionKind: z.enum([
+      "resourceAtLeast",
+      "entityDefeated",
+      "structuresDestroyed",
+      "resourceOrStructures",
+    ]),
     quotaAmount: z.number().int().min(0).max(1_000_000_000).optional(),
+    startingCredits: z.number().int().min(0).max(1_000_000_000).optional(),
+    placements: z.number().int().min(0).max(1024).optional(),
+    spawns: z.number().int().min(0).max(64).optional(),
+    loseFlags: z.number().int().min(0).max(65_535).optional(),
+    winFlags: z.number().int().min(0).max(65_535).optional(),
     textIds: z.array(identifierSchema).max(16),
     scriptIds: z.array(identifierSchema).max(16),
     evidence: z.array(gameModelExtractionEvidenceSchema).min(1).max(64),

@@ -32,9 +32,16 @@
   Id юнитов и зданий не должны пересекаться; `produces`/`requires` ссылаются на
   существующие типы, `cost`/`storage`/`incomePerSecond` — на ресурсы.
 - **Миссии** `missions.<id>`: `name?`, `mapId`, `playerUnitType?`, `placements[]`,
-  `variables`, `objectives[]`, `victory`, `defeat`, `spawns[]`, `scenes?`.
-  - `placements[]`: `{ id?, type, stats?, x+y | cell | zoneId }` — ровно одна форма
-    позиции (взаимоисключающие); `type` из units/buildings; id размещений уникальны
+  `resources?`, `variables`, `objectives[]`, `victory`, `defeat`, `spawns[]`, `scripts[]`,
+  `scenes?`.
+  - `resources?` (20.3): переопределение стартовых ресурсов миссии поверх
+    `model.resources.<id>.initial` (ключи должны быть объявлены в `resources`, значения
+    0..1e9; лимит 128 ключей). Используется `OpenLogicSession` и
+    `createInitialGameModelContext(model, missionId)`.
+  - `placements[]`: `{ id?, type, faction?, stats?, x+y | cell | zoneId }` — ровно одна
+    форма позиции (взаимоисключающие); `type` из units/buildings; `faction?` (20.3)
+    переопределяет фракцию экземпляра (по умолчанию — фракция типа, это позволяет одному
+    типу юнита/здания быть и player, и enemy, и neutral); id размещений уникальны
     в миссии; `x/y` — пиксели в границах карты, `cell` — клетка, `zoneId` — зона.
   - `objectives[]`: `{ id, title?, description?, kind: primary|bonus, condition,
     failCondition? }`, id уникальны. Условие цели может ссылаться на
@@ -54,7 +61,8 @@
     условий проверяются preflight-ом и для скриптов. Исполнение — в `knowledge/open-logic.md`.
   - `spawns[]`: `{ id, trigger, units[]?, buildings[]?, repeat? }`. `trigger`:
     `{ kind: "time", atMs }` | `{ kind: "condition", condition }` |
-    `{ kind: "manual" }`. Записи волны — `unitType`/`buildingType`, `count`,
+    `{ kind: "manual" }`. Записи волны — `unitType`/`buildingType`, `faction?` (20.3,
+    переопределение фракции заспавненного экземпляра), `count`,
     позиция (`x+y | cell | zoneId`), `delayMs`. `repeat { everyMs, maxWaves }`.
     На миссию — не более 4096 юнитов и 512 зданий суммарно по спавнам.
 - **Кооперация сцен**: `scenes` (`title/menu/select/briefing/hud/level/victory/
@@ -107,7 +115,8 @@
   defeat, status: pending|victory|defeat, victoryConditions, defeatConditions }`;
   поражение приоритетнее победы.
 - `createInitialGameModelContext(model, missionId?)` — стартовый контекст (ресурсы
-  из `initial`); с `missionId` добавляет переменные миссии и цели в статусе `pending`.
+  из `initial`); с `missionId` добавляет `mission.resources`-переопределения, переменные
+  миссии и цели в статусе `pending`.
 
 ## Интеграция в пак и рантайм (17.1)
 

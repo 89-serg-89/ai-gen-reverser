@@ -42,9 +42,11 @@
 - `entities?` — `{ defaultFaction?, defaultKind?, costResource?, buildTimeMsPerTick? (1000),
   speedScale?, overrides?: Record<строка, { id?, name?, kind?, sprite?, animation?,
   faction?, movement?, width?, height?, footprint?, costResource?, buildTimeMsPerTick?,
-  tags?, requires?, produces? }>, ignoreRows? }`. Строка без валидного `hp >= 1`
-  пропускается с warning; `id` — slug строки или `override.id`; `cost` — `{ [costResource]: cost }`,
-  `buildTimeMs = buildTimeTicks * buildTimeMsPerTick` (clamp 0..10 000 000).
+  tags?, requires?, produces?, storage?, incomePerSecond? }>, ignoreRows? }`. Строка без
+  валидного `hp >= 1` пропускается с warning; `id` — slug строки или `override.id`;
+  `cost` — `{ [costResource]: cost }`, `buildTimeMs = buildTimeTicks * buildTimeMsPerTick`
+  (clamp 0..10 000 000); `storage`/`incomePerSecond` override переносятся в тип здания
+  (ключи ресурсов должны быть объявлены в `resources`, лимит 64 ключа).
 - `resources`, `economy`, `maps` — `resources` (`initial/max/color`), `economy.buildQueueMax`,
   `maps.<id>` (`width/height/cellWidth/cellHeight/terrain/zones`, `cells` или
   `defaultTerrain` для заполнения сетки). `resources` дополняется автоматически
@@ -52,13 +54,38 @@
   не объявлены; иной `quotaResource` должен быть объявлен в конфиге (иначе ошибка схемы).
 - `missions?` — `{ houses[]: { id, label, filePrefix, textRange {start,end}, roles?
   (["briefing","victory","defeat","hint"]) }, mapId, missionDurationMs? (600000),
-  quotaKeyword? ("credits"), quotaResource? ("credits"), minTextLength? (4) }`.
+  quotaKeyword? ("credits"), quotaResource? ("credits"), minTextLength? (4),
+  scenarioFormat? }`.
   Файлы миссий — `<filePrefix><NNN>.INI` из каталога; тексты — непрерывные печатные
   ASCII-серии (`0x20..0x7E`), разделённые NUL/непечатаемыми байтами, в `textRange` ROM
   по `roles.length` на миссию. Квота ищется без regex: число перед
   `quotaKeyword` в briefing/hint → цель `resourceAtLeast`; иначе цель `entityDefeated`
   (враг). Победа — `objectiveComplete`, поражение — гибель игрока или `timeElapsed`.
   Без `missions` создаётся одна fallback-миссия `mission1` (confidence `low`).
+- `missions.scenarioFormat?` (20.3) — декодер бинарных сценариев
+  `genesis-scenario-v1` (`services/extractor/src/core/scenario-genesis.ts`):
+  `{ kind: "genesis-scenario-v1", unitTypes[], structureTypes[] (индекс → id сущности
+  или null), victoryIgnoredBuildings? (id зданий, не считаемых для условия «нет
+  построек»; по умолчанию []), houseFactions[] (индекс дома сценария →
+  player/enemy/neutral), spawnTimeMsPerUnit? (1000), repeatMaxWaves? (64) }`.
+  Формат: big-endian записи basic-заголовка (3 строки-картинки + 6 чисел), секция 1
+  (`S` — номер сценария, `B` — bloom-позиции), дома 2..5 (`Q` квота, `C` стартовые
+  кредиты, `B` мозг `H`/`C`, `M` лимит юнитов), CHOAM (6), команды (7), юниты (8:
+  индекс, дом, тип, hp, packed-позиция `(y<<6)|x`, ориентация, действие), структуры
+  `ID` (9 `0x49`: id, дом, тип, hp, позиция) и `GEN` (9 `0x47`: позиция, дом, тип),
+  подкрепления (10: дом, тип, локация 6=ENEMYBASE/7=HOMEBASE, время, флаг `+`=repeat),
+  терминатор `0xffff`.
+  Из сценария в миссию попадают: `placements[]` с `faction` (игрок — дом с `B=H`;
+  остальные по `houseFactions`), `resources` (стартовые кредиты игрока), `spawns[]`
+  (`trigger: time` из времени × `spawnTimeMsPerUnit`, `repeat.everyMs` и
+  `maxWaves = repeatMaxWaves`, спавн у базы дома/противника или центра зоны
+  `start`/`spawn`), реальные `objectives`/`victory`/`defeat` из `Q` и флагов
+  `LoseFlags` (ключ 7: 1 — враг без построек, 2 — у игрока есть постройки,
+  4 — квота, 8 — таймаут) и `WinFlags` (ключ 8: 1 — враг без построек, 2 — игрок без
+  построек, 4 — квота, 8 — таймаут; знание `0x10` не моделируется): условие победы
+  выражается `allOf`/`anyOf`/`not`/`entityAlive` по считаемым типам зданий,
+  поражение — `finish AND NOT objectiveComplete`. Ошибка разбора — warning и
+  text-fallback без размещений.
 - `scenes?` — кооперация фаз `game-model` с id сцен пака; `startMission?` — стартовая миссия
   (проверяется по извлечённым миссиям); `scriptPatterns?` (`["*.EMC","SCEN*.INI"]`) —
   glob с ровно одной `*` для отбора файлов в `scripts[]` (`emc`/`scenario`/`ini`/`other`,
@@ -74,8 +101,9 @@ evidence, confidence }, entities[] { id, kind, name, rowKey, tableId, combatTabl
 stats, cost, evidence, confidence }, texts[] { id, missionId?, role?, address,
 byteLength, text, dataMapId?, runtimeReads, evidence, confidence }, missions[] { id,
 name, house, index, mapId, scenarioFile, scenarioAddress, scenarioBytes, scenarioSha256,
-objectiveId, objectiveConditionKind, quotaAmount?, textIds, scriptIds, evidence,
-confidence }, scripts[] { id, file, kind, address, byteLength, sha256, missionId?,
+objectiveId, objectiveConditionKind ("resourceAtLeast"|"entityDefeated"|"structuresDestroyed"|"resourceOrStructures"),
+quotaAmount?, startingCredits?, placements?, spawns?, loseFlags?, winFlags?, textIds,
+scriptIds, evidence, confidence }, scripts[] { id, file, kind, address, byteLength, sha256, missionId?,
 evidence, confidence }, summary { tables, entities, texts, missions, scripts,
 high/medium/lowConfidence }, warnings[] }`. Схема проверяет уникальность id, ссылки
 `textIds`/`scriptIds`/`missionId` и согласованность `summary` с массивами.
@@ -106,13 +134,35 @@ high/medium/lowConfidence }, warnings[] }`. Схема проверяет уни
   скрипты `*.EMC` + `*.INI` (37 файлов, включая `BUILD/PLAYER/TEAM/UNIT.EMC`). Извлекается
   27 юнитов, 19 зданий, 108 текстов, 27 миссий, 37 скриптов; все элементы получают
   `high` (трасса + data-map/структура).
+- **20.3: реальные данные кампании Dune.** `missions.scenarioFormat` декодирует все
+  27 `SCEN*.INI` (`genesis-scenario-v1`): размещения юнитов (секция 8), структур `ID`
+  и `GEN` (секция 9; `GEN`-плиты типов 0/1 не размещаются как сущности, стены типа 14
+  размещаются, но не считаются для условия «нет построек»), подкрепления (секция 10)
+  в `spawns[]`, стартовые кредиты дома-игрока в `resources` миссии, квоту и реальные
+  `LiftFlags`/`WinFlags` в `victory`/`defeat`/`objectives`. Типы сценария маппятся на
+  id юнитов/зданий массивами `unitTypes`/`structureTypes`, дома — `houseFactions`
+  (дом 3 — Sandworm — `neutral`). Декодер отдаёт 19..203 размещения и 0..15 спавнов
+  на миссию, стартовые кредиты 990..2500, квоты 1000/2700 для миссий 1–2 и
+  `structuresDestroyed` для 3–9; `warnings: []`. Карта `arrakis` — 64×64.
+  Для кампанийного прогона в конфиге явно заданы модельные параметры (не из ROM,
+  evidence `config`): `entities.overrides.Refinery.incomePerSecond.credits = 300`
+  (пассивный аналог добычи спайса харвестерами), `buildTimeMsPerTick = 50`
+  (масштаб тиков постройки) и `repeatMaxWaves = 1` (однократные подкрепления:
+  волна `+` в Genesis-данных ограничена одной). Детерминированный локальный прогон
+  всех 27 миссий трёх домов до финала — `tests/dune-campaign.test.ts`
+  (skipIf без ROM; автоигрок `tests/helpers/dune-campaign-runner.ts`).
 
 ## Ограничения
 
-- Извлекаются таблицы/метаданные и тексты; размещения юнитов, скриптовые команды
-  сценариев (байткод `SCEN*.INI`/EMC) и полная семантика миссий не декодируются —
-  это открытые функции/правила следующих шагов (17.3–17.5). Сценарий учитывается как
-  скрипт (адрес/размер/sha256) и привязывается к миссии.
+- Извлекаются таблицы/метаданные, тексты и (с 20.3 при `scenarioFormat`) размещения,
+  спавны, стартовые кредиты и условия победы/поражения из бинарных сценариев; команды
+  `.EMC` и байткод сценарных скриптов по-прежнему не транслируются (сценарий
+  учитывается как скрипт с адресом/размером/sha256). Флаги CHOAM/команды (секции 6/7)
+  декодируются парсером, но в модель не переносятся; бит `0x10` флагов и таймаут
+  (`0x8`) не моделируются (warning при встрече). Дом-игрок определяется по `B=H`,
+  остальные — по `houseFactions`; плиты `GEN` типов 0/1 (SLAB) не создают сущностей,
+  чтобы уложиться в лимит 256 сущностей `open-logic` (реальные миссии содержат до
+  219 `GEN`-записей).
 - Построение характеристик опирается на соглашение об именах колонок `construct`/
   `combat`; нестандартные таблицы требуют конфига `columns`/`overrides`.
 - `buildTimeMs` — масштабирование `buildTimeTicks` конфигом (`buildTimeMsPerTick`), не
