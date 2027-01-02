@@ -88,7 +88,7 @@
 
 ## Гейты
 
-- `npm test`: 1376 passed / 20 skipped (111 файлов passed, 1 skipped; включая `tests/dune-campaign.test.ts` с реальным ROM Dune — 3 теста, `tests/game-model-extraction.test.ts` — 11, `tests/open-logic.test.ts` — 18).
+- `npm test`: 1377 passed / 20 skipped (111 файлов passed, 1 skipped; включая `tests/dune-campaign.test.ts` с реальным ROM Dune — 3 теста, `tests/game-model-extraction.test.ts` — 11, `tests/open-logic.test.ts` — 18).
 - `npm run typecheck`: без ошибок.
 - `npm run build`: без ошибок.
 - `npm run check:boundaries`: 14/14 passed.
@@ -96,6 +96,6 @@
 
 ## Процесс и безопасность
 
-- **Reviewer:** APPROVE (P0/P1 нет). P2 закрыты сразу: пересчитана сводка open в `docs/tech-debt.md` (дефект 22, всего 117), уточнена семантика сырых `LoseFlags`/`WinFlags` (ключ 7 — условие победы, ключ 8 — завершение/поражение), упрощён `decodeGenesisScenarioMission`, удалено неиспользуемое `victoryIgnoredStructureTypes`, добавлены негативные/лимитные тесты декодера (truncated/trailing/unknown marker/subtype/house field, строки >256, bloom >4096, `MAX_RECORDS`, repeat-флаг, text-fallback, дом вне `houseFactions`, неподдерживаемая локация, позиция вне карты), тесты `createInitialGameModelContext`/`mission.resources` (неизвестный ресурс, лимит 128), `storage`-override и лимит 64 ключей, пустой `scenarioFormat`; комментарий к константам автоигрока.
+- **Reviewer:** APPROVE (P0/P1 нет). P2 закрыты сразу: пересчитана сводка open в `docs/tech-debt.md` (дефект 23, hardening 47, тесты 30, улучшение 15, доки 4; всего 119), уточнена семантика сырых `LoseFlags`/`WinFlags` (ключ 7 — условие победы, ключ 8 — завершение/поражение), упрощён `decodeGenesisScenarioMission`, удалено неиспользуемое `victoryIgnoredStructureTypes`, добавлены негативные/лимитные тесты декодера (truncated/trailing/unknown marker/subtype/house field, строки >256, bloom >4096, `MAX_RECORDS`, repeat-флаг, text-fallback, дом вне `houseFactions`, неподдерживаемая локация, позиция вне карты), тесты `createInitialGameModelContext`/`mission.resources` (неизвестный ресурс, лимит 128), `storage`-override и лимит 64 ключей, пустой `scenarioFormat`; комментарий к константам автоигрока.
 - **Security:** P0/P1 нет, отчёт `docs/process/security-opencode-20270102-134116.md`. P2 закрыты сразу: `noStructuresCondition` группирует `allOf` по 16 условий (лимит схемы), предупреждения декодера сценария ограничены 64 на миссию, цикл миссий автоигрока ограничен `totalMissions`, убраны `victoryIgnoredStructureTypes` и плейсхолдеры из истории, добавлены тесты `MAX_RECORDS`/129 ресурсов/пустого `scenarioFormat`.
-- **Финальные гейты после P2-правок:** `npm test` 1376 passed / 20 skipped, `npm run typecheck`, `npm run build`, `npm run check:boundaries` 14/14, `npm run docs:check` — зелёные.
+- **Финальные гейты после P2-правок:** `npm test` 1377 passed / 20 skipped, `npm run typecheck`, `npm run build`, `npm run check:boundaries` 14/14, `npm run docs:check` — зелёные.

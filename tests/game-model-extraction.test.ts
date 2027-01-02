@@ -752,6 +752,96 @@ describe("genesis-scenario decoder: negatives and limits (20.3)", () => {
     }
     manyRecords.writeUInt16BE(0xffff, 46 + 8193 * 4);
     expect(() => parseGenesisScenario(manyRecords)).toThrow(/too many records/);
+    const fakeTail = Buffer.from(valid.subarray(0, valid.length - 2));
+    fakeTail[fakeTail.length - 2] = 0xff;
+    fakeTail[fakeTail.length - 1] = 0xff;
+    expect(() => parseGenesisScenario(fakeTail)).toThrow(/0xffff is missing/);
+  });
+
+  it("ограничивает предупреждения сценария 64 на миссию и группирует условия при >16 типах зданий", () => {
+    workspace = makeTmpWorkspace();
+    const rom = buildGameDataRom();
+    const config = syntheticConfig();
+    const unitsBuffer = Buffer.alloc(46 + 100 * 14 + 2);
+    valid.copy(unitsBuffer, 0, 0, 46);
+    for (let index = 0; index < 100; index++) {
+      const offset = 46 + index * 14;
+      unitsBuffer[offset] = 8;
+      unitsBuffer[offset + 1] = index + 1;
+      unitsBuffer.writeUInt16BE(1, offset + 2);
+      unitsBuffer.writeUInt16BE(99, offset + 4); // unknown unit type
+      unitsBuffer.writeUInt16BE(256, offset + 6);
+      unitsBuffer.writeUInt16BE(65, offset + 8);
+      unitsBuffer.writeUInt16BE(0, offset + 10);
+      unitsBuffer.writeUInt16BE(3, offset + 12);
+    }
+    unitsBuffer.writeUInt16BE(0xffff, unitsBuffer.length - 2);
+    rom.fill(0, SCENARIO_DATA, SCENARIO_END);
+    unitsBuffer.copy(rom, SCENARIO_DATA);
+    (config.files as Record<string, unknown>).fileEnds = {
+      "SCENA001.INI": `0x${(SCENARIO_DATA + unitsBuffer.length).toString(16).padStart(6, "0")}`,
+    };
+    (config.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, "soldier"],
+      structureTypes: ["barracks"],
+      houseFactions: ["enemy", "enemy"],
+    };
+    const capped = extractGameModel(rom, {
+      game: "dune",
+      config,
+      outputDir: path.join(workspace.root, "extracted", "dune", "capped-warnings"),
+    });
+    const scenarioWarnings = capped.report.warnings.filter((warning) =>
+      warning.startsWith("missions: scenario 'SCENA001.INI':"),
+    );
+    expect(scenarioWarnings).toHaveLength(64);
+    expect(scenarioWarnings.some((warning) => warning.includes("human house is not declared"))).toBe(
+      true,
+    );
+
+    const romMany = buildGameDataRom();
+    const rows = Array.from({ length: 20 }, (_, index) => `B${index}= 100, 16, 100, 1, 0, 0, 50, 2`);
+    const profileIni = [
+      "[CONSTRUCT]",
+      ...rows,
+      "[COMBAT]",
+      "Soldier= 2, 3, 45, 5",
+      "[RANKING]",
+      "Recruit=100",
+      "",
+    ].join("\r\n");
+    Buffer.from(profileIni, "latin1").copy(romMany, PROFILE_DATA);
+    romMany[PROFILE_DATA + profileIni.length] = 0;
+    romMany.fill(0, SCENARIO_DATA, SCENARIO_END);
+    valid.copy(romMany, SCENARIO_DATA);
+    const manyConfig = syntheticConfig();
+    const overrides = (manyConfig.entities as Record<string, unknown>).overrides as Record<
+      string,
+      Record<string, unknown>
+    >;
+    for (let index = 0; index < 20; index++) {
+      overrides[`B${index}`] = { kind: "building", id: `b${index}` };
+    }
+    (manyConfig.files as Record<string, unknown>).fileEnds = {
+      "SCENA001.INI": `0x${(SCENARIO_DATA + valid.length).toString(16).padStart(6, "0")}`,
+    };
+    (manyConfig.missions as Record<string, unknown>).scenarioFormat = {
+      kind: "genesis-scenario-v1",
+      unitTypes: [null, null, null, null, null],
+      structureTypes: Array.from({ length: 9 }, (_, index) => (index === 8 ? "b0" : null)),
+      houseFactions: ["enemy", "enemy"],
+    };
+    const many = extractGameModel(romMany, {
+      game: "dune",
+      config: manyConfig,
+      outputDir: path.join(workspace.root, "extracted", "dune", "many-buildings"),
+    });
+    expect(many.report.warnings).toEqual([]);
+    expect(Object.keys(many.model.buildings).length).toBeGreaterThan(16);
+    expect(many.model.missions.atreides_mission1?.placements.some((placement) => placement.type === "b0")).toBe(
+      true,
+    );
   });
 
   it("предупреждает о неизвестном repeat-флаге и падает в text-fallback при битом сценарии", () => {

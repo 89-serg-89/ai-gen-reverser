@@ -172,6 +172,7 @@ export function parseGenesisScenario(data: Uint8Array): GenesisScenarioData {
   const mapParts: GenesisScenarioMapPart[] = [];
   const reinforcements: GenesisScenarioReinforcement[] = [];
   let records = 0;
+  let terminated = false;
 
   while (reader.remaining > 0) {
     if (++records > MAX_RECORDS) {
@@ -186,6 +187,7 @@ export function parseGenesisScenario(data: Uint8Array): GenesisScenarioData {
       if (reader.remaining !== 0) {
         throw new Error(`unexpected trailing bytes after terminator (${reader.remaining})`);
       }
+      terminated = true;
       break;
     }
     if (marker === 1) {
@@ -295,7 +297,7 @@ export function parseGenesisScenario(data: Uint8Array): GenesisScenarioData {
     }
     throw new Error(`unknown record marker 0x${marker.toString(16)} at offset ${reader.position - 1}`);
   }
-  if (records === 0 || data[data.length - 2] !== 0xff || data[data.length - 1] !== 0xff) {
+  if (!terminated) {
     throw new Error("scenario terminator 0xffff is missing");
   }
   houses.sort((a, b) => a.id - b.id);
