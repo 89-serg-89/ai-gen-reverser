@@ -5,15 +5,7 @@
 
 ## Карта документации
 
-Полная карта — [docs/README.md](docs/README.md). Коротко:
-
-- `docs/architecture.md` — границы сервисов, контракты Base Pack/Project/SDK, инварианты безопасности.
-- `knowledge/README.md` — единственный индекс тематических доков (технические форматы, подсистемы, ограничения — канон).
-- `docs/cli.md` — справочник CLI, **генерируется** из `src/cli-commands.ts` (`npm run docs:cli`, проверка `npm run docs:check`), руками не править.
-- `ROADMAP.md` — статусы/план этапов; `docs/history.md` — архив подробностей «Реализовано» (исторические формулировки, не канон текущих форматов).
-- `docs/process/` — логи ревью/аудита/безопасности (`review-*.md`, `audit-*.md`, `security-*.md`); `docs/tech-debt.md` — единственный реестр отложенного долга.
-- `README.md` — только пользовательское: обзор, быстрый старт, разработка, правовые ограничения.
-- `.opencode/agents/{reviewer,auditor,security}.md` — агенты процесса (read-only).
+Полная карта — [docs/README.md](docs/README.md). Канон: [knowledge/README.md](knowledge/README.md) — технические форматы/подсистемы/ограничения; [docs/architecture.md](docs/architecture.md) — границы сервисов и контракты; [ROADMAP.md](ROADMAP.md) — статусы и план; [docs/cli.md](docs/cli.md) — CLI (генерируется из `src/cli-commands.ts`, руками не править); [docs/tech-debt.md](docs/tech-debt.md) — долг; [docs/history.md](docs/history.md) — архив выполненных этапов; [docs/process/](docs/process/) — логи проверок; [README.md](README.md) — пользовательское; `.opencode/agents/{reviewer,auditor,security}.md` — агенты процесса.
 
 ## Команды
 

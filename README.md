@@ -52,6 +52,8 @@
 
 Нужны Node.js ≥ 22 (в Docker — Node 24) и собственный ROM в `workspace/roms/<game>/`. LLM (`OPENAI_API_KEY` или OpenAI-совместимый API в `.env`) нужен для LLM-fallback веток и ИИ-ассистента Studio; детерминированные команды работают без него.
 
+> **Статус:** точная копия (`fidelity`) работает; полноценный ремастер (свой игровой UI, анимации, геймплей всех 27 миссий, публикуемая сборка) — [этап 21 ROADMAP](ROADMAP.md) (запланирован; текущее состояние и пробелы зафиксированы в оговорке к этапу 20).
+
 ### Коротко: запустить игру в браузере через менеджер
 
 ```bash
@@ -81,7 +83,7 @@ Studio хранит правки слоями в `workspace/extracted/<game>/rem
 | Скрипты миссий | «Логика и регрессия» → миссия → «Скрипты»: `atMs`, `everyMs`, `maxRuns`, действия `setVariable`/`addResource`/`collectResource`/`message` | Слой `patches`; правка проверяется регрессией сценариев «до/после», игра — после публикации |
 | Звук | «Редактор звука» → метаданные трека (title/loop/duration, слой `data`); «Привязки звука» (слой `bindings`) | Подмена трека/SFX без изменения логики; в игре — после публикации |
 
-Предпросмотр в Studio показывает PNG-превью уровней/палитр/текстов и регрессию открытой логики до публикации; для правок логики (`patches`/`overrides`) регрессия запускается автоматически после сохранения. Правки существующих значений модели и скриптов не требуют программирования; произвольная замена открытой функции кодом — отдельный продвинутый слой `overrides` в той же панели (в режиме кампании по `game-model` слои `overrides` и SDK-хуки пока не исполняются в опубликованной игре — см. [реестр техдолга](docs/tech-debt.md), TD-149). Сквозные пользовательские сценарии правок и публикации проверяются E2E в реальном Chromium на синтетической модели (реальные данные Dune — этап 20, [TD-148](docs/tech-debt.md)) — см. [knowledge/browser-testing.md](knowledge/browser-testing.md) (сценарии 6–7).
+Предпросмотр в Studio показывает PNG-превью уровней/палитр/текстов и регрессию открытой логики до публикации; для правок логики (`patches`/`overrides`) регрессия запускается автоматически после сохранения. Правки существующих значений модели и скриптов не требуют программирования; произвольная замена открытой функции кодом — отдельный продвинутый слой `overrides` в той же панели (в режиме кампании по `game-model` слои `overrides` и SDK-хуки пока не исполняются в опубликованной игре — см. [реестр техдолга](docs/tech-debt.md), TD-149). Сквозные пользовательские сценарии правок и публикации проверяются E2E в реальном Chromium — см. [knowledge/browser-testing.md](knowledge/browser-testing.md) (сценарии 6–7); остаточные ограничения — [docs/tech-debt.md](docs/tech-debt.md).
 
 В Docker:
 
@@ -114,62 +116,11 @@ node dist/index.js extract-graphics "./workspace/roms/dune/Dune - The Battle for
 
 ## 🛠️ Как это работает
 
-Полный синтаксис и опции команд — [docs/cli.md](docs/cli.md); технические форматы и ограничения — [knowledge/README.md](knowledge/README.md).
+Конвейер: ROM → `extract-all` (инспекция, графика/уровни/тексты/звук, логика, игровая модель, точное ядро, lifted/rules, `remake/pack.json`) → `build-remake <game>` (Base + Project → `remake/web/{index.html,runtime.js,build.json}`) → браузер. Полный синтаксис и опции всех команд — [docs/cli.md](docs/cli.md); технические форматы и ограничения — [knowledge/README.md](knowledge/README.md).
 
-| Что нужно | Команда | Что получается |
-| --- | --- | --- |
-| Всё сразу | `extract-all <rom>` | `manifest.json`, `report.md`, графика/уровни/тексты/звук/логика/gameplay/игровая модель, `core/` (AOT), `analysis/mutability_markup.json`, `lifted/`, `gameplay/generated-rules.json`, `remake/pack.json` |
-| Заголовок/конфиг | `inspect <rom>` | `header.md`, сопоставление с `games-configs/<game>.json` |
-| Графика и уровни | `extract-graphics`, `extract-sprites`, `extract-levels`, `extract-palette` | `graphics/`, `levels/` (PNG + JSON) |
-| Звук | `extract-sounds`, `extract-midi`, `extract-music`, `extract-audio` | `sounds/{driver.json,*.mid,sound_bank.json,rendered/*.wav}` |
-| Логика и данные | `analyze-function`, `analyze-logic`, `analyze-gameplay`, `extract-data-table` | `logic/*.ts`, `logic/program.json`, `gameplay/gameplay.json` |
-| Точное ядро (AOT) | `recompile <rom> [--link [--run <frames>]]` | IR/TS/WASM, `native-core.json`/`linked-core.json`, `exact-core.json`, `program.linked.rom` (локально, base-only в Base Pack) |
-| Авторазбор без конфига | `code-map`, `data-map`, `sound-map`, `extract-vdp-assets`, `autoconfig`, `mutability-markup`, `corpus-metrics` | отчёты `* v1`, PNG сцен/спрайт-листа, черновик конфига с evidence/confidence, разметка изменяемости, метрики корпуса |
-| Подъём/миграция/правила | `lift-ir`, `migrate-subsystems`, `generate-rules`, `semantic-coverage` | `lifted/lifted-program.json` + TS, `lifted/subsystem-migration.json`, `gameplay/generated-rules.json`, `analysis/semantic-coverage.json` |
-| Ремейк и Studio | `build-remake [game] [--project] [--local\|--publish\|--own-rom] [--serve]`, `web [port] [host]`, `play` | `remake/{base,pack.json,assets,web}`, менеджер игр и Studio UI `/studio/<game>/` |
-| Очередь и качество | `process-all`, `quality-passport`, `legal-contour` | `extracted/queue/{report.json,cache.json}`, `extracted/corpus/passport.json` (грейды A/B/C/D, кластеры, очередь доработок), `extracted/legal/report.json` (правовой контур) |
-| Бюджеты и версии контрактов | `game-budgets [game]... [--config] [--usage] [--output] [--strict]`, `game-budgets record <game> ...`, `migrate-contracts [--game] [--write] [--check] [--output]` | `extracted/budgets/report.json` (время/размер/стоимость ИИ по играм), `extracted/telemetry/usage.json`, `extracted/contracts/migrations.json` (проверка/миграции версий контрактов) |
-| Валидация и dev-эталон | `emulate`, `render-vdp`, `render-audio`, `hardware-trace`; `oracle`, `diff-bench`, `equivalence`, `vdp-golden`, `corpus` | состояние эмулятора/PNG/WAV/трассы; сверка с Genesis Plus GX (dev-only, в продукт не входит) и корпусный прогон |
+Результаты пишутся только в gitignored `workspace/extracted/<game>/`: `graphics/`, `levels/`, `texts/`, `sounds/`, `logic/`, `gameplay/`, `game-model/`, `lifted/`, `core/`, `analysis/`, `remake/{base,pack.json,assets,web}/`. Форматы и назначение подсистем — [knowledge/README.md](knowledge/README.md).
 
-Эмулятор и VDP/звук/HLE-стек Runtime описаны в [knowledge/emulator.md](knowledge/emulator.md), [knowledge/vdp-renderer.md](knowledge/vdp-renderer.md), [knowledge/audio-hardware.md](knowledge/audio-hardware.md), [knowledge/native-scenes.md](knowledge/native-scenes.md), [knowledge/input-regions-saves.md](knowledge/input-regions-saves.md), [knowledge/runtime-performance.md](knowledge/runtime-performance.md). Точность: скомпилированные ядра/HLE используют точные тайминги GPGX, `M68kState`-эмулятор — приближённые; звук sample-based (эквивалентность по объективным метрикам, не побайтовая).
-
-### Результаты в `workspace/extracted/`
-
-Все производные данных попадают в `workspace/extracted/<game>/` (каталог в `.gitignore` — не коммитится):
-
-```text
-workspace/extracted/dune/
-├── header.md                 # отчёт инспектора
-├── report.md / manifest.json # полный реверс (full-reverse)
-├── graphics/
-│   ├── title_screen.png, palette.json
-│   ├── screens/screens.json + <scene>.png
-│   ├── tilesets/tilesets.json + <id>.json
-│   └── sprites/<name>.{png,json}
-├── levels/<name>.{json,png}
-├── texts/{texts.json,font.json}  # строки и шрифт игры (16.2)
-├── sounds/
-│   ├── driver.json, main_theme.mid
-│   ├── sound_bank.json, rendered/*.wav
-│   ├── remake_audio.json, sound_map.json, trace_audio.wav
-│   └── midi/*.mid            # GEMS-песни из sound-map
-├── logic/
-│   ├── <name>.ts, program.json, data_tables.json
-├── gameplay/gameplay.json, generated-rules.json  # данные игры + автогенерация правил (14.3)
-├── game-model/{game_model.json,extraction.json}  # data-driven модель + evidence/confidence (17.2)
-├── vdp/ / analysis/          # отчёты авторазбора (vdp-assets, code-map, data-map, autoconfig, mutability_markup, semantic-coverage)
-├── corpus/metrics.json       # метрики авторазбора по корпусу (corpus-metrics)
-├── core/                     # AOT M68k-ядро: *.core.{ir.json,ts,wasm} + native-core.json; program.linked.{json,ts,wasm} + program.linked.rom + linked-core.json + exact-core.json (recompile / --link)
-├── lifted/                   # автоаннотация/подъём IR (14.1): lifted-program.json + runtime.ts, <subsystem>.ts, index.ts (lift-ir / extract-all); subsystem-migration.json (14.2, migrate-subsystems)
-└── remake/
-    ├── base/base.json + base/assets/   # неизменяемая Base Pack v2 (assets/core/ — точное ядро локально)
-    ├── project.json                    # слои правок Project (создаётся при первом экспорте)
-    ├── project-export.json             # экспорт проекта (JSON-слои) отдельно от базы (export-project / Studio)
-    ├── pack.json + assets/             # итоговый Remake Pack («Base + Project»)
-    └── web/{index.html,runtime.js,build.json}  # статическая сборка для публикации (build-remake / кнопка Studio)
-```
-
-Открыть `remake/web/index.html` можно напрямую (`file://`) или раздачей через `web`; `?demo=1` проигрывает скриптованный демо-реплей (а в режиме кампании по `game-model` автоматически подтверждает экраны до финала), `?mode=fidelity` (или кнопка режима на странице) запускает точную копию ROM, `?headless=1&frames=N` — синхронный headless-прогон точной копии без Canvas/RAF/сети (отчёт в `__remakeDebug.getHeadlessReport()`), `?mode=remake` — ремейк (по умолчанию). `build.json` содержит `budgets` (лимиты/факт/`withinBudget`) для `runtime.js`/`index.html`/встроенных data URL. Подробности форматов — [knowledge/browser-remake.md](knowledge/browser-remake.md), [knowledge/native-scenes.md](knowledge/native-scenes.md) и [knowledge/runtime-performance.md](knowledge/runtime-performance.md).
+Флаги страницы (`?demo=1`, `?mode=fidelity`, `?mode=remake`, `?headless=1&frames=N`) и формат `build.json` (`budgets`, `legal`, `functionDispatch`) — [knowledge/browser-remake.md](knowledge/browser-remake.md), [knowledge/native-scenes.md](knowledge/native-scenes.md), [knowledge/runtime-performance.md](knowledge/runtime-performance.md), [knowledge/legal-contour.md](knowledge/legal-contour.md).
 
 ---
 
@@ -179,35 +130,29 @@ workspace/extracted/dune/
 
 ## 🧑‍💻 Разработка
 
-Зависимости и версии — в `package.json` (источник правды). Node.js ≥ 22 (Docker: 24).
+Node.js ≥ 22 (в Docker — 24); версии зависимостей — `package.json`. Гейты, процесс и конвенции для AI-агентов — [AGENTS.md](AGENTS.md).
 
 ```bash
 npm install
-npm test                    # vitest: синтетика всегда; r2/dune/oracle-сьюты — при наличии
-npm run typecheck           # tsc по packages/services + src + tests
-npm run build               # project references → dist/index.js
-npm run check:boundaries    # только тест границ монорепозитория
-npm run e2e:install         # dev-only Chromium Playwright в gitignored workspace/browsers/
-npm run test:e2e            # E2E продукта в настоящем браузере (без браузера — skipIf)
-npm run docs:cli            # обновить docs/cli.md из src/cli-commands.ts
-npm run docs:check          # проверить, что docs/cli.md актуален
-npm run build:web           # статическая сборка dist/web (по умолчанию dune)
-npm run play                # собрать и открыть браузерный ремейк
-
-# Интеграционные тесты с radare2 и реальным ROM — в контейнере:
-docker-compose run --rm --entrypoint npm ai-reverser test
+npm test                  # vitest (r2/dune/oracle-сьюты — при наличии)
+npm run typecheck
+npm run build
+npm run check:boundaries
+npm run e2e:install       # dev-only Chromium в gitignored workspace/browsers/
+npm run test:e2e          # браузерный E2E (без браузера — skipIf)
+npm run docs:cli          # обновить docs/cli.md из src/cli-commands.ts
+npm run docs:check
+npm run build:web         # статическая сборка dist/web (по умолчанию dune)
+npm run play
+docker-compose run --rm --entrypoint npm ai-reverser test  # r2 + реальный ROM
 ```
 
-- Golden-сверка декодеров Sonic 1: байты реальных ассетов не коммитятся. Положите `Flowers at Ending.kos`, `Sega Logo (REV00).nem` и `Sega Logo (REV00).eni` в `workspace/roms/sonic/golden/` (gitignored) или задайте `SONIC_GOLDEN_PATH`; без файлов golden-тесты скипаются, в CI гоняется синтетика.
-- Dev-only оракул (Genesis Plus GX WASM, некоммерческая лицензия, **не входит в продукт**): `npm run oracle:install` ставит внешний пакет в gitignored `workspace/oracle/`; без него интеграционные тесты с оракулом скипаются. Границы и лицензия — [knowledge/oracle.md](knowledge/oracle.md).
-- Векторы стандартного набора MC68000 — `npm run fetch:m68000-tests` (gitignored `workspace/test-suites/`).
-- Dev-only E2E в настоящем браузере (Playwright Chromium, Apache-2.0, **не входит в продукт/сборки**): `npm run e2e:install` ставит браузер в gitignored `workspace/browsers/`, `npm run test:e2e` проверяет `remake/web`/`dist/web`/Studio на синтетической фикстуре; без браузера сценарии скипаются. Подробности — [knowledge/browser-testing.md](knowledge/browser-testing.md).
+Dev-only инструменты (вне продукта/сборок) и их данные лежат в gitignored `workspace/`; установка, ограничения и условия `skipIf` — [knowledge/oracle.md](knowledge/oracle.md), [knowledge/browser-testing.md](knowledge/browser-testing.md). Секреты/LLM — через `.env` (см. `.env.example`); детерминированный маршрут работает без LLM.
 
 ### Правовые ограничения
 
-- ROM-файлы, извлечённые ассеты (`workspace/extracted/`), кэш трасс (`workspace/traces/`), оракул (`workspace/oracle/`) и тестовые векторы не коммитятся.
-- ROM и производные (Base Pack, точное ядро, ROM-образ `program.linked.rom`, рекомпилированный код, извлечённые данные) хранятся только локально в gitignored `workspace/` и не публикуются.
-- Публикуется **проект-ремейк** (`build-remake <game> --publish` или кнопка Studio с режимом «Проект-ремейк»: `build.json.legal.publication = "remake-project"`, без ROM-образа, точного ядра, native-сцен и рекомпилированного кода; все игровые функции обязаны быть `open`, override допустим только поверх open, иначе сборка отклоняется ошибкой `Function dispatch violation`) либо **пользовательская сборка из своего ROM** (`build-remake <game> --own-rom` или явный режим Studio «Сборка из своего ROM»: `own-rom-build` с декларацией `ownRomAttestation`). Локальная сборка по умолчанию (`--local`/`local-build`) помечена `local-only` и для распространения не предназначена. Проверка — `legal-contour` (отчёт `extracted/legal/report.json`); подробности — [knowledge/legal-contour.md](knowledge/legal-contour.md), [knowledge/function-dispatch.md](knowledge/function-dispatch.md).
-- `project-export.json` (особенно слои `patches`/`overrides`) может содержать фрагменты производного кода и хранится только локально в gitignored `workspace/extracted/`.
+- ROM, извлечённые данные (`workspace/extracted/`), кэш трасс (`workspace/traces/`), оракул (`workspace/oracle/`), тестовые векторы и golden-байты не коммитятся; всё производное от ROM хранится только локально.
+- По умолчанию `build-remake` собирает `local-only` (`local-build`). Публикуется только проект-ремейк (`--publish` / Studio «Проект-ремейк»: без ROM-образа, точного ядра, native-сцен и рекомпилированного кода, все игровые функции `open`) или явная сборка из своего ROM (`--own-rom`, `own-rom-build` с `ownRomAttestation`). Проверка — `legal-contour`.
+- Подробности правового контура, режимов публикации и `build.json.legal` — [knowledge/legal-contour.md](knowledge/legal-contour.md), [knowledge/function-dispatch.md](knowledge/function-dispatch.md).
 
 Конвенции и команды для AI-агентов — в [AGENTS.md](AGENTS.md).
